@@ -87,10 +87,12 @@ export function createApp(opts = {}) {
     controllers: new JsonFile(file("controllers.json"), { controllers: [] }, { log }).load(),
     schedules: new JsonFile(file("schedules.json"), { schedules: [] }, { log }).load(),
     settings: new JsonFile(file("settings.json"), { location: null, ha: null }, { log }).load(),
-    layouts: new JsonFile(file("layouts.json"), { layouts: [] }, { log }).load(),
+    // shallow + compact: Layouts/Effects only replace, push or splice items, and
+    // layouts.json can be tens of MB of photos (see JsonFile)
+    layouts: new JsonFile(file("layouts.json"), { layouts: [] }, { log, shallow: true, compact: true }).load(),
     devices: new JsonFile(file("devices.json"), { devices: [] }, { log }).load(),
     views: new JsonFile(file("views.json"), { views: [] }, { log }).load(),
-    effects: new JsonFile(file("effects.json"), { effects: [] }, { log }).load(),
+    effects: new JsonFile(file("effects.json"), { effects: [] }, { log, shallow: true }).load(),
   };
   for (const [k, s] of Object.entries(stores)) {
     const key = k === "settings" ? null : k;
@@ -520,7 +522,9 @@ export function createApp(opts = {}) {
         }
         if (m === "PUT") {
           const im = String(req.headers["if-match"] || "").trim().replace(/^W\//, "").replace(/^"(.*)"$/, "$1");
-          return ok(await layouts.put(b, await readJson(req, MAX_LAYOUT_BYTES), { ifMatch: im && im !== "*" ? im : null }));
+          const l = await layouts.put(b, await readJson(req, MAX_LAYOUT_BYTES), { ifMatch: im && im !== "*" ? im : null });
+          // gzipped (a layout with its photo is MBs) and cached for the GETs that follow
+          return sendJsonFor(req, res, 200, l, { cacheKey: `layout:${b}:${l.updatedAt}` });
         }
         if (m === "DELETE") {
           await layouts.remove(b);

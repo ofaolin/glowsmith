@@ -11,22 +11,13 @@
 // answer wins. Sliders send at most one request at a time while dragging (and
 // the final value on release).
 import { api } from "./api.js";
-import { icon, esc, h, toast, sliderFill, sleep } from "./ui.js";
+import { icon, esc, h, toast, sliderFill } from "./ui.js";
 import { view, statusLabel, caps, entityColor, deviceIcon, entityIcon, shortNames, rgbToHex, hexToRgb, kelvinToRgb, kelvinGradient,
-  QUICK_COLORS, WARM_WHITE_K, COOL_WHITE_K, domainOf } from "./device-util.js";
+  QUICK_COLORS, WARM_WHITE_K, COOL_WHITE_K, domainOf, liveSender } from "./device-util.js";
 
-/** latest-value sender: one request at a time, at most one every `gap` ms; the last value is always sent */
-function liveSender(fn, gap = 350) {
-  let busy = false, has = false, next, last = 0;
-  async function pump() {
-    if (busy || !has) return;
-    busy = true;
-    const wait = last + gap - Date.now(); if (wait > 0) await sleep(wait);
-    const v = next; has = false; last = Date.now();
-    try { await fn(v); } finally { busy = false; pump(); }
-  }
-  return v => { next = v; has = true; pump(); };
-}
+// write only what changed: status events arrive often (every HA state change)
+const setHTML = (box, html) => { if (box._html !== html) { box._html = html; box.innerHTML = html; } };
+const setText = (box, t) => { if (box.textContent !== t) box.textContent = t; };
 
 let seq = 0;
 export function makeDeviceCard(device, { onEdit, colorSets = () => [] } = {}) {
@@ -105,22 +96,22 @@ export function makeDeviceCard(device, { onEdit, colorSets = () => [] } = {}) {
   const v = () => view(shown, target);
   function render() {
     const s = shown;
-    el.style.setProperty("--dev", dev.color || "#6aa8ff");
-    q(".dev-name").textContent = dev.name;
+    if (el.style.getPropertyValue("--dev") !== (dev.color || "#6aa8ff")) el.style.setProperty("--dev", dev.color || "#6aa8ff");
+    setText(q(".dev-name"), dev.name);
     q("[data-edit]").setAttribute("aria-label", `Edit ${dev.name}`);
     q("[data-edit]").title = "Edit device";
     const kind = s?.kind || (dev.entities.every(id => domainOf(id) === "light") ? "light" : "switch");
     el.dataset.kind = kind;
     const [state, label] = inflight && s ? (s.on ? ["online", statusLabel(s)[1]] : ["off", "Off"]) : statusLabel(s);
     q(".status-dot").dataset.state = state;
-    q(".dev-state").innerHTML = `<b>${esc(label)}</b>`;
+    setHTML(q(".dev-state"), `<b>${esc(label)}</b>`);
     el.classList.toggle("is-unavailable", !!s && !s.available);
     el.classList.toggle("is-off", !s?.on);
     // the glow: what the light looks like now
     const all = view(s), col = s?.on ? (kind === "light" ? (all.rgb ? rgbToHex(all.rgb) : all.kelvin ? rgbToHex(kelvinToRgb(all.kelvin)) : "#ffd9a0") : "var(--good)") : null;
     const glow = q(".dev-glow");
-    glow.innerHTML = icon(deviceIcon(dev, s), { size: 24 });
-    glow.style.setProperty("--glow", col || "var(--faint)");
+    setHTML(glow, icon(deviceIcon(dev, s), { size: 24 }));
+    if (glow.style.getPropertyValue("--glow") !== (col || "var(--faint)")) glow.style.setProperty("--glow", col || "var(--faint)");
     glow.classList.toggle("is-lit", !!col);
     // power
     sw.checked = !!s?.on;
@@ -170,17 +161,18 @@ export function makeDeviceCard(device, { onEdit, colorSets = () => [] } = {}) {
     // brightness
     q(".dev-bri").hidden = !on || !x.supports.brightness;
     bri.setAttribute("aria-label", `Brightness${target ? " of the selected part" : ""}, ${dev.name}`);
-    if (x.brightness != null && !dragging.has(bri)) { bri.value = x.brightness; sliderFill(bri); }
-    q(".dev-bri output").textContent = x.on && x.brightness != null ? Math.round(+bri.value / 255 * 100) + "%" : "Off";
+    if (x.brightness != null && !dragging.has(bri) && bri._v !== x.brightness) { bri._v = x.brightness; bri.value = x.brightness; sliderFill(bri); }
+    setText(q(".dev-bri output"), x.on && x.brightness != null ? Math.round(+bri.value / 255 * 100) + "%" : "Off");
     // white temperature
     q(".dev-white").hidden = !on || !x.supports.kelvin;
     if (x.supports.kelvin) {
       kel.min = x.min_kelvin; kel.max = x.max_kelvin;
-      kel.style.setProperty("--track", kelvinGradient(x.min_kelvin, x.max_kelvin));
+      const track = kelvinGradient(x.min_kelvin, x.max_kelvin);
+      if (kel._track !== track) { kel._track = track; kel.style.setProperty("--track", track); }
       if (x.kelvin && !dragging.has(kel)) kel.value = x.kelvin;
       kel.setAttribute("aria-label", `White temperature, ${dev.name}`);
       kel.setAttribute("aria-valuetext", `${kel.value} kelvin`);
-      q(".dev-white output").textContent = x.on && x.kelvin ? `${Math.round(+kel.value / 50) * 50} K` : "—";
+      setText(q(".dev-white output"), x.on && x.kelvin ? `${Math.round(+kel.value / 50) * 50} K` : "—");
     }
     renderColors(on && x.supports.rgb, x);
     renderSets(on && x.supports.rgb);
@@ -246,7 +238,7 @@ export function makeDeviceCard(device, { onEdit, colorSets = () => [] } = {}) {
   }
   const sendBri = liveSender(b => command({ brightness: b, ...(target ? { entity_id: target } : {}) }, { what: "set the brightness" }));
   bri.addEventListener("input", () => {
-    sliderFill(bri); q(".dev-bri output").textContent = Math.round(+bri.value / 255 * 100) + "%";
+    bri._v = null; sliderFill(bri); q(".dev-bri output").textContent = Math.round(+bri.value / 255 * 100) + "%";
     sendBri(+bri.value);
   });
   const sendK = liveSender(k => command({ kelvin: k, ...(target ? { entity_id: target } : {}) }, { what: "set the white temperature" }));

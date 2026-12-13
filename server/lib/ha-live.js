@@ -172,7 +172,7 @@ export class HaLive {
       this.#retry(gen);
     };
     ws.addEventListener("message", ev => {
-      if (gen !== this.gen) return;
+      if (gen !== this.gen || closed) return;   // closed: a dropped socket that still delivers
       let m;
       try { m = JSON.parse(typeof ev.data === "string" ? ev.data : Buffer.from(ev.data).toString()); } catch { return; }
       const msgs = Array.isArray(m) ? m : [m];     // HA may coalesce messages
@@ -187,7 +187,7 @@ export class HaLive {
         } else if (msg.type === "auth_ok") {
           authed = true;
           clearTimeout(connectTimer); this.timers.delete(connectTimer);
-          this.#onAuthed(gen, ws);
+          this.#onAuthed(gen, ws, onClose);
         } else if (msg.type === "event" && msg.event?.event_type === "state_changed") {
           const d = msg.event.data || {};
           if (typeof d.entity_id === "string") this.#applyOne(d.entity_id, d.new_state || null);
@@ -222,7 +222,11 @@ export class HaLive {
     });
   }
 
-  async #onAuthed(gen, ws) {
+  // `drop`: the connection's close handler. ws.close() on a socket whose peer
+  // vanished (HA host gone, Wi-Fi dropped) only starts the closing handshake;
+  // its "close" event can take minutes, and until then the cache would claim
+  // to be live. So a dead socket is also dropped right away.
+  async #onAuthed(gen, ws, drop) {
     try {
       await this.request({ type: "subscribe_events", event_type: "state_changed" });
       const list = await this.request({ type: "get_states" }, Math.max(this.timeoutMs, 15000));
@@ -235,15 +239,16 @@ export class HaLive {
       this.log?.info?.(`Home Assistant: live (WebSocket), ${Array.isArray(list) ? list.length : 0} entities`);
       if (Array.isArray(list)) this.#applyMany(list, { replace: true });
       this.#reachability();
-      this.#keepalive(gen, ws);
+      this.#keepalive(gen, ws, drop);
     } catch (e) {
       if (gen !== this.gen) return;
       this.wsError = `Home Assistant WebSocket: ${e.message}`;
       try { ws.close(); } catch {}
+      drop();
     }
   }
 
-  #keepalive(gen, ws) {
+  #keepalive(gen, ws, drop) {
     this.#timer(async () => {
       if (gen !== this.gen || this.ws !== ws) return;
       try { await this.request({ type: "ping" }, this.pongTimeoutMs); }
@@ -251,9 +256,10 @@ export class HaLive {
         if (gen !== this.gen || this.ws !== ws) return;
         this.wsError = "Home Assistant stopped answering pings";
         try { ws.close(); } catch {}
+        drop();
         return;
       }
-      this.#keepalive(gen, ws);
+      this.#keepalive(gen, ws, drop);
     }, this.pingMs);
   }
 

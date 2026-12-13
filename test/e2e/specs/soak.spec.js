@@ -20,7 +20,10 @@ test("soak: pages open, live views streaming, scripted actions", async ({ newPag
   await dash.goto("/");
   await studio.goto(`/studio.html?c=${stack.ctl.mtrx.id}`);
   await expect(studio.locator("#status")).toContainText("256 LEDs", { timeout: 30000 });
-  await studio.locator("#anim").check();
+  // V3: the Animate toggle lives on the stage (the old #anim checkbox is hidden)
+  const animBtn = studio.locator("[data-animbtn]").first();
+  if ((await animBtn.getAttribute("aria-pressed")) !== "true") await animBtn.click();
+  await expect(animBtn).toHaveAttribute("aria-pressed", "true");
   await lay.goto(`/layout.html?id=${layout.id}`);
   await lay.waitForFunction(() => !!window.__layoutEditor?.S.layout);
   await lay.locator('#modeSeg [data-mode="live"]').click();

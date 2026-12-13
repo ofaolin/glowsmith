@@ -128,16 +128,24 @@ export class PreviewSource {
     const mod = await loadEngine();
     if (!this.running) return;
     await this._makeEngine(mod);
+    if (!this.running) return;
     this._set(this.engine?.fallback ? "engine-fallback" : "preview", this.state ? "" : "Controller offline — showing a sample effect");
     this._loop();
   }
+  // The old engine keeps rendering until the new one is ready (instantiating wasm takes a
+  // frame or more; a null engine meanwhile made the render loop throw and stop the preview).
+  // Overlapping calls (quick effect changes, state updates): only the newest one is kept.
   async _makeEngine(mod = null) {
+    const gen = (this._gen = (this._gen || 0) + 1);
     mod = mod || (await loadEngine());
-    try { this.engine?.destroy?.(); } catch {}
-    this.engine = null;
-    if (mod) { try { this.engine = await mod.createEngine({ ledCount: this.ledCount }); } catch (e) { console.warn("engine", e); } }
-    if (!this.engine) this.engine = createFallbackEngine(this.ledCount);
+    let eng = null;
+    if (mod) { try { eng = await mod.createEngine({ ledCount: this.ledCount }); } catch (e) { console.warn("engine", e); } }
+    if (!eng) eng = createFallbackEngine(this.ledCount);
+    if (gen !== this._gen || !this.running) { try { eng.destroy?.(); } catch {} return; }
+    const old = this.engine;
+    this.engine = eng;
     this._applyState();
+    if (old && old !== eng) { try { old.destroy?.(); } catch {} }
   }
   _applyState() {
     const st = this.override ? overrideState(this.override, this.ledCount) : this._mapState(this.state) || DEFAULT_PREVIEW_STATE;
@@ -162,13 +170,13 @@ export class PreviewSource {
     const tick = ts => {
       if (!this.running) return;
       this._raf = requestAnimationFrame(tick);
-      if (document.hidden || ts - this._last < 1000 / this.fps - 2) return;
+      if (document.hidden || !this.engine || ts - this._last < 1000 / this.fps - 2) return;
       this._last = ts;
       try { this.onFrame(this.engine.render(performance.now()), this.ledCount); } catch (e) { console.warn("render", e); this.stop(); this._set("offline", "Preview failed"); }
     };
     this._raf = requestAnimationFrame(tick);
   }
-  stop() { this.running = false; cancelAnimationFrame(this._raf); try { this.engine?.destroy?.(); } catch {} this.engine = null; this._set("stopped"); }
+  stop() { this.running = false; this._gen = (this._gen || 0) + 1; cancelAnimationFrame(this._raf); try { this.engine?.destroy?.(); } catch {} this.engine = null; this._set("stopped"); }
 }
 
 function overrideState(o, n) {

@@ -33,7 +33,7 @@ async function patternGroups(page, ctlId) {
   // the color sets of the layer editor's Pattern look
   await page.evaluate(() => { L = [newLayer()]; renderAll(); });
   await page.locator('#editor [data-kind="pattern"]').click();
-  await page.locator('#editor [data-pa="sets"]').click();
+  await page.locator('#editor [data-act="sets"]').click();
   await expect(page.locator("#psetdlg")).toBeVisible();
   await expect(page.locator("#setgroups .gi").first()).toBeVisible();
   await page.waitForFunction(() => typeof setsLoaded !== "undefined" && setsLoaded === true);

@@ -4,7 +4,7 @@
 import { mountShell, setPageActions } from "./shell.js";
 import { api, wled } from "./api.js";
 import { subscribe } from "./sse.js";
-import { icon, esc, h, toast, fmt, withBusy, debounce, sliderFill, rafThrottle } from "./ui.js";
+import { icon, esc, h, toast, fmt, withBusy, sliderFill, rafThrottle } from "./ui.js";
 import { drawStrip } from "./live.js";
 import { watchLive } from "./live-hub.js";
 import { createLayoutView } from "./layout-view.js";
@@ -13,6 +13,7 @@ import { triggerText, actionText, actionIcon, triggerIcon } from "./schedule-uti
 import { openControllerDialog } from "./controller-dialog.js";
 import { makeDeviceCard } from "./device-card.js";
 import { openDeviceDialog } from "./device-dialog.js";
+import { liveSender } from "./device-util.js";
 import { studioGroups } from "./colorsets/index.js";
 
 const main = mountShell({ page: "dashboard", title: "Dashboard", subtitle: "Every controller in the house, at a glance." });
@@ -167,9 +168,15 @@ if (!loaded) cardsEl.innerHTML = Array.from({ length: skCount }, (_, i) => i).ma
   <div class="ctl-head"><div class="sk-line lg" style="width:45%"></div><div class="sk-block" style="width:52px;height:30px;border-radius:999px"></div></div>
   <div class="sk-block" style="height:12px;margin:14px 16px 0"></div><div class="card-body stack"><div class="sk-line" style="width:60%"></div><div class="sk-line" style="width:90%"></div></div></div>`).join("");
 
+// write markup only when it changed: status and live-state updates arrive often, and
+// rewriting identical HTML costs layout, drops focus/hover and restarts transitions
+const setHTML = (box, html) => { if (box._html !== html) { box._html = html; box.innerHTML = html; } };
+const setText = (box, t) => { if (box.textContent !== t) box.textContent = t; };
+
 const visible = new IntersectionObserver(es => { for (const e of es) e.target._card?.setVisible(e.isIntersecting); }, { rootMargin: "80px" });
 
 function makeCard(ctl) {
+  let briHeld = false, briAt = 0;
   let c = ctl, st = null, pending = null, liveMode = "idle", frame = null, presets = cachedPresets(ctl.id)?.list || null, isVisible = false, presetsLoaded = false, presetsError = null;
   const el = h("article", { class: "card ctl-card", "data-id": ctl.id, "aria-labelledby": "cn-" + ctl.id });
   el._card = null;
@@ -202,7 +209,7 @@ function makeCard(ctl) {
       <button class="icon-btn icon-btn-sm ghost" type="button" data-edit aria-label="Edit controller">${icon("edit")}</button>
     </div>`;
   const q = s => el.querySelector(s);
-  const sw = q(".switch"), bri = q(".slider"), out = q("output"), cv = q("canvas"), note = q(".ctl-strip-note");
+  const sw = q(".switch"), bri = q(".slider"), out = q("output"), cv = q("canvas"), note = q(".ctl-strip-note"), stateEl = q(".ctl-state"), nameEl = q(".ctl-name");
   const paint = rafThrottle(() => drawStrip(cv, frame));
   // shared with the layout view: one websocket per controller (live-hub.js)
   const link = watchLive(ctl.id, {
@@ -224,9 +231,9 @@ function makeCard(ctl) {
       liveMode === "elsewhere" ? "Live view is open on another device" : liveMode === "error" ? "Live view unavailable" :
       liveMode === "connecting" && !frame ? "Connecting…" : "";
     note.hidden = !msg;
-    note.innerHTML = msg ? `<span>${esc(msg)}</span>${liveMode === "elsewhere" ? `<button class="btn btn-xs btn-subtle" type="button" data-take>Watch here</button>` : ""}` : "";
-    note.querySelector("[data-take]")?.addEventListener("click", () => link.take());
+    setHTML(note, msg ? `<span>${esc(msg)}</span>${liveMode === "elsewhere" ? `<button class="btn btn-xs btn-subtle" type="button" data-take>Watch here</button>` : ""}` : "");
   }
+  note.addEventListener("click", e => { if (e.target.closest("[data-take]")) link.take(); });
   async function maybeLoadPresets() {
     if (presetsLoaded || !online()) return;
     presetsLoaded = true; presetsError = null;
@@ -239,17 +246,16 @@ function makeCard(ctl) {
     box.hidden = !!st && !online();
     if (!online() || !presets) {
       // never a skeleton that hangs around: loading, an error with a retry, or nothing
-      box.innerHTML = !online() ? "" : presetsError ? `<span class="small dim">Couldn't load scenes.</span> <button type="button" class="btn btn-xs btn-ghost" data-reload>${icon("refresh")}<span>Retry</span></button>`
-        : presetsLoaded ? `<span class="sk-line" style="width:60%"></span>` : "";
-      box.querySelector("[data-reload]")?.addEventListener("click", () => maybeLoadPresets());
+      setHTML(box, !online() ? "" : presetsError ? `<span class="small dim">Couldn't load scenes.</span> <button type="button" class="btn btn-xs btn-ghost" data-reload>${icon("refresh")}<span>Retry</span></button>`
+        : presetsLoaded ? `<span class="sk-line" style="width:60%"></span>` : "");
       return;
     }
     // quick-load presets first (WLED's own "ql" labels), then playlists, then scenes
     const list = presets.slice().sort((a, b) => (!!b.ql - !!a.ql) || (b.playlist - a.playlist)).slice(0, 6);
     const cur = st?.state?.pl > 0 ? st.state.pl : st?.state?.ps;
-    box.innerHTML = list.map(p => `<button type="button" class="chip" data-ps="${p.id}" aria-pressed="${p.id === cur}" title="${esc(p.playlist ? "Playlist: " : "Scene: ")}${esc(p.name)}">${p.playlist ? icon("list") : ""}<span>${esc(p.name)}</span></button>`).join("")
+    setHTML(box, list.map(p => `<button type="button" class="chip" data-ps="${p.id}" aria-pressed="${p.id === cur}" title="${esc(p.playlist ? "Playlist: " : "Scene: ")}${esc(p.name)}">${p.playlist ? icon("list") : ""}<span>${esc(p.name)}</span></button>`).join("")
       + (presets.length > 6 ? `<a class="chip" href="studio.html?c=${encodeURIComponent(ctl.id)}" title="All scenes and playlists in the studio">+${presets.length - 6}</a>` : "")
-      || `<span class="small dim">No scenes yet: build one in the studio.</span>`;
+      || `<span class="small dim">No scenes yet: build one in the studio.</span>`);
   }
   // an offline card says why and what to do, instead of an empty body
   function renderOffline(state) {
@@ -281,13 +287,13 @@ function makeCard(ctl) {
       if (name) chips.push(`<span class="chip chip-accent" title="Playing now">${icon(s.state.pl > 0 ? "list" : "play")}<span>${esc(name)}</span></span>`);
       else chips.push(`<span class="chip" title="Showing a look that isn't saved as a preset">${icon("sparkle")}<span>Custom look</span></span>`);
     }
-    box.innerHTML = chips.join("");
+    setHTML(box, chips.join(""));
     box.hidden = !chips.length;
   }
   function render() {
     const s = st, power = pending?.power || s?.power || "unknown", on = pending ? pending.on : !!(s?.online && s.state?.on);
-    el.style.setProperty("--ctl", c.color || "#6aa8ff");
-    q(".ctl-name").textContent = c.name;
+    if (el.style.getPropertyValue("--ctl") !== (c.color || "#6aa8ff")) el.style.setProperty("--ctl", c.color || "#6aa8ff");
+    setText(nameEl, c.name);
     const [state, label] = !s ? ["unknown", "Checking…"]
       : power === "booting" ? ["booting", pending ? "Turning on…" : "Booting…"]
       : power === "shutting-down" ? ["booting", "Turning off…"]
@@ -298,7 +304,7 @@ function makeCard(ctl) {
     q(".status-dot").dataset.state = state;
     const extra = s?.online ? [s.info?.leds?.count && `${s.info.leds.count} LEDs`, s.latencyMs != null && `${s.latencyMs} ms`].filter(Boolean).join(" · ")
       : state === "offline" ? (s?.lastSeen ? `last seen ${fmt.relTime(s.lastSeen)}` : (s?.error || "")) : "";
-    q(".ctl-state").innerHTML = `<b>${esc(label)}</b>${extra ? `<span class="dim"> · ${esc(extra)}</span>` : ""}`;
+    setHTML(stateEl, `<b>${esc(label)}</b>${extra ? `<span class="dim"> · ${esc(extra)}</span>` : ""}`);
     el.classList.toggle("is-offline", state === "offline");
     el.classList.toggle("is-off", !on);
     // power switch: works when online, or offline-with-outlet (it powers the outlet first)
@@ -310,8 +316,8 @@ function makeCard(ctl) {
     sw.title = !s ? "" : !s.online && !c.outlet ? `${c.name} isn't answering` : on ? "Turn off" : "Turn on";
     // brightness
     const b = s?.state?.bri;
-    if (b != null && document.activeElement !== bri) { bri.value = b; sliderFill(bri); }
-    out.textContent = b != null ? fmt.pct(+bri.value) : "—";
+    if (b != null && !briHeld && Date.now() - briAt > 800 && +bri.value !== b) { bri.value = b; sliderFill(bri); }
+    setText(out, b != null ? fmt.pct(+bri.value) : "—");
     bri.disabled = !(s?.online && on);
     q("[data-studio]").href = "studio.html?c=" + encodeURIComponent(c.id);
     q("[data-wled]").href = "http://" + c.host + "/";
@@ -333,15 +339,21 @@ function makeCard(ctl) {
       toast(`${c.name}: ${e.message}`, { kind: "error", action: { label: "Retry", onClick: () => { sw.checked = on; sw.dispatchEvent(new Event("change")); } } });
     }
   });
-  const sendBri = debounce(async v => {
+  // while dragging, the lights follow (one request at a time); echoes don't move the thumb
+  const sendBri = liveSender(async v => {
     try { await wled(c.id).setState({ bri: v }); }
     catch (e) { toast(`${c.name}: couldn't set brightness (${e.message})`, { kind: "error" }); }
-  }, 120);
-  bri.addEventListener("input", () => { sliderFill(bri); out.textContent = fmt.pct(+bri.value); if (st?.state) st.state.bri = +bri.value; sendBri(+bri.value); });
+  }, 150);
+  bri.addEventListener("pointerdown", () => { briHeld = true; });
+  for (const ev of ["pointerup", "pointercancel", "change", "blur"]) bri.addEventListener(ev, () => { briHeld = false; briAt = Date.now(); });
+  bri.addEventListener("input", () => { sliderFill(bri); setText(out, fmt.pct(+bri.value)); briAt = Date.now(); if (st?.state) st.state.bri = +bri.value; sendBri(+bri.value); });
   q(".ctl-presets").addEventListener("click", async e => {
+    if (e.target.closest("[data-reload]")) { maybeLoadPresets(); return; }
     const b = e.target.closest("[data-ps]"); if (!b) return;
     const ps = +b.dataset.ps;
-    q(".ctl-presets").querySelectorAll("[data-ps]").forEach(x => x.setAttribute("aria-pressed", x === b));
+    const box = q(".ctl-presets");
+    box.querySelectorAll("[data-ps]").forEach(x => x.setAttribute("aria-pressed", x === b));
+    box._html = null;   // patched by hand: the next render rewrites it
     try {
       await withBusy(b, wled(c.id).setState({ ps, on: true }));
       if (st?.state) { const p = presets?.find(x => x.id === ps); st.state.on = true; st.state.ps = ps; st.state.pl = p?.playlist ? ps : -1; }

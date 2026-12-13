@@ -15,6 +15,20 @@ export const FILTERS = [
 ];
 export const MAX_ENTITIES = 16;
 
+/** latest-value sender for sliders: one request at a time, at most one every `gap` ms,
+ *  and the last value is always sent (a drag follows on the lights without flooding them) */
+export function liveSender(fn, gap = 350) {
+  let busy = false, has = false, next, last = 0;
+  async function pump() {
+    if (busy || !has) return;
+    busy = true;
+    const wait = last + gap - Date.now(); if (wait > 0) await new Promise(r => setTimeout(r, wait));
+    const v = next; has = false; last = Date.now();
+    try { await fn(v); } catch { /* fn reports its own errors */ } finally { busy = false; pump(); }
+  }
+  return v => { next = v; has = true; pump(); };
+}
+
 export const domainOf = id => String(id || "").split(".")[0];
 /** "light" when every entity is a light, otherwise "switch" (same rule as the server) */
 export const kindOf = ids => ids.length && ids.every(id => domainOf(id) === "light") ? "light" : "switch";

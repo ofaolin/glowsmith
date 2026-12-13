@@ -46,6 +46,11 @@
 .ctl-off-text { color: var(--dim); font-size: var(--fs-sm); overflow-wrap: anywhere; }
 .ctl-offline .btn { justify-self: start; }
 .ctl-card.is-skeleton { min-height: 260px; }
+/* off-screen cards skip style, layout and paint (on a phone most of the dashboard is
+   off-screen; opening a dialog or a live update then only lays out what is visible).
+   Both cards clip their overflow already, so the paint containment changes nothing. */
+.ctl-card:not(.is-skeleton) { content-visibility: auto; contain-intrinsic-size: auto 300px; }
+.dev-card { content-visibility: auto; contain-intrinsic-size: auto 200px; }
 .ctl-card.is-skeleton .ctl-head { justify-content: space-between; align-items: center; }
 .dash-empty { padding: var(--s7) var(--s5) calc(var(--s7) + 8px); }
 

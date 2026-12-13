@@ -22,7 +22,7 @@
 // <html> before first paint by the inline script in each page's <head>.
 
 import { icon, esc, h } from "./ui.js";
-import { onConnection } from "./sse.js";
+import { onConnection, subscribe } from "./sse.js";
 import { api } from "./api.js";
 import { THEMES, getTheme, setTheme, isCollapsed, setCollapsed } from "./theme.js";
 
@@ -261,7 +261,7 @@ function makeSwitcher({ current = null, href = id => "studio.html?c=" + encodeUR
   render();
   const load = () => api.controllers.list().then(d => { list = d.controllers.slice().sort((a, b) => (a.order ?? 0) - (b.order ?? 0)); render(); }).catch(() => {});
   load();
-  import("./sse.js").then(({ subscribe }) => subscribe("controllers", d => { list = (Array.isArray(d) ? d : d?.controllers || list).slice().sort((a, b) => (a.order ?? 0) - (b.order ?? 0)); render(); }));
+  subscribe("controllers", d => { list = (Array.isArray(d) ? d : d?.controllers || list).slice().sort((a, b) => (a.order ?? 0) - (b.order ?? 0)); render(); });
 
   btn.onclick = () => {
     if (openMenu?.btn === btn) return closeMenus();

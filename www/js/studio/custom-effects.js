@@ -134,14 +134,14 @@ function effById(id) {
   return EFFECTS_LIB.find(e => e.id === id) || null;
 }
 async function loadEffectsLib() {
-  if (!SERVER_MODE) { EFFECTS_LIB = (store.effects || []).map(legacyAsLib); effLibLoaded = true; renderEffects(); return; }
+  if (!SERVER_MODE) { EFFECTS_LIB = (store.effects || []).map(legacyAsLib); effLibLoaded = true; callIf("renderEffects"); return; }
   try {
     const r = await fetch("/api/effects", { headers: { Accept: "application/json" } });
     if (!r.ok) throw new Error("HTTP " + r.status);
     EFFECTS_LIB = (await r.json()).effects || []; effLibLoaded = true;
     cacheSet("effectsLib", EFFECTS_LIB);
   } catch (e) { if (!effLibLoaded) status("Couldn't load the effects library (" + e.message + ")", true); }
-  renderEffects();
+  callIf("renderEffects");          // library.js (loaded after this file) may not have run yet when this first fires
   if (typeof drawBuild === "function") drawBuild();
 }
 if (cache.effectsLib && SERVER_MODE) EFFECTS_LIB = cache.effectsLib;
@@ -178,15 +178,20 @@ const customCache = new Map();      // effectId|updatedAt → full effect (frame
 function customEffCached(layer) {
   const id = layer?.custom?.effectId, e = id && effById(id); if (!e) return null;
   const k = id + "|" + (e.updatedAt || "") + "|" + (e.frames?.length || 0);
-  let x = customCache.get(k); if (!x) { x = effFull(e); customCache.clear(); customCache.set(k, x); }
+  // a few entries (not one): two custom layers in a build would otherwise rebuild each other's frames for every LED
+  let x = customCache.get(k); if (!x) { x = effFull(e); if (customCache.size >= 16) customCache.delete(customCache.keys().next().value); customCache.set(k, x); }
   return x;
 }
 // The layer's ranges, cached per target (the preview asks for every LED of every frame)
 let rangeCache = { k: "", rs: [] };
 function layerRanges(layer) {
   if (typeof resolveTarget !== "function") return COUNT ? [[0, COUNT]] : [];
+  // same layer, target, lights and build version as the last call (every LED of a frame asks): no re-keying
+  const bv = typeof buildVer === "undefined" ? -1 : buildVer;
+  if (rangeCache.layer === layer && rangeCache.target === layer.target && rangeCache.bv === bv && rangeCache.lights === (typeof LIGHTS === "undefined" ? null : LIGHTS) && rangeCache.count === COUNT) return rangeCache.rs;
   const lights = typeof LIGHTS === "undefined" ? null : LIGHTS, k = layer.id + "|" + JSON.stringify(layer.target || []) + "|" + COUNT + "|" + (lights?.__v ?? (lights ? lights.layouts?.length + ":" + (lights.used || []).length : 0));
   if (rangeCache.k !== k || rangeCache.lights !== lights) rangeCache = { k, lights, rs: resolveTarget(layer, lights, COUNT) };
+  Object.assign(rangeCache, { layer, target: layer.target, bv, count: COUNT });
   return rangeCache.rs;
 }
 /**
@@ -201,12 +206,18 @@ function customColorAt(layer, pos, tSec) {
   const rs = layerRanges(layer);
   if (rs.length > 1) for (const [a, b] of rs) { if (q < b - a) break; q -= b - a; }
   const P = e.block + e.gap; q = ((q % P) + P) % P;
-  return effMixer(e, tSec == null ? 0 : tSec, true)[2](q);
+  return seeMixer(e, tSec == null ? 0 : tSec)(q);
+}
+// one mixer per effect and moment: a frame asks it for every LED
+let seeMix = { e: null, t: NaN, fn: null };
+function seeMixer(e, t) {
+  if (seeMix.e !== e || seeMix.t !== t) seeMix = { e, t, fn: effMixer(e, t, true)[2] };
+  return seeMix.fn;
 }
 /** Same, for an LED index and the layer's resolved ranges. */
 function customColorAtLed(layer, led, ranges, tSec) {
   const e = customEffCached(layer); if (!e || !e.frames.length) return null;
-  for (const [a, b] of ranges) if (led >= a && led < b) { const P = e.block + e.gap; return effMixer(e, tSec == null ? 0 : tSec, true)[2]((led - a) % P); }
+  for (const [a, b] of ranges) if (led >= a && led < b) { const P = e.block + e.gap; return seeMixer(e, tSec == null ? 0 : tSec)((led - a) % P); }
   return null;
 }
 /** Segments of frame `frameIdx` of a custom layer on `ranges` (every frame has the same count). */
@@ -762,6 +773,6 @@ function effOwned() {
 
 // The playlist running on the lights (WLED's state.pl, -1 = none), for the Now playing mark
 let fxPlayingPl = -1;
-function setPlaying(pl) { pl = pl ?? -1; if (pl === fxPlayingPl) return; fxPlayingPl = pl; renderEffects(); if (typeof renderScenes === "function") renderScenes(); }
+function setPlaying(pl) { pl = pl ?? -1; if (pl === fxPlayingPl) return; fxPlayingPl = pl; callIf("renderEffects"); if (typeof renderScenes === "function") renderScenes(); }
 // v2: the build strip previewed a saved effect; previews now play in the Effects card
 function stopPreview() { if (typeof libFxPrevStop === "function") libFxPrevStop(); }

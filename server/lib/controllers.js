@@ -85,7 +85,7 @@ export class Controllers {
     this.statuses = new Map();
     this.transient = new Map();     // id → "booting" | "shutting-down"
     this.powerChains = new Map();   // id → { chain, gen }
-    this.polling = new Set();
+    this.polling = new Map();       // id → the poll in flight
     this.nextPoll = new Map();
     this.lastHaPoll = 0;
     this.timer = null;
@@ -150,6 +150,7 @@ export class Controllers {
     this.links.delete(id);
     this.statuses.delete(id);
     this.nextPoll.delete(id);
+    this.powerChains.delete(id);     // a power change in flight keeps its own reference and finishes
     this.#changed();
   }
 
@@ -220,12 +221,20 @@ export class Controllers {
     }
   }
 
-  // Polls /json/si through the controller's queue.
-  async poll(id) {
+  // Polls /json/si through the controller's queue. A poll already in flight
+  // is shared (GET …/status?refresh=1 gets its result, not the old status).
+  poll(id) {
     const link = this.links.get(id);
-    if (!link || this.polling.has(id)) return this.status(id);
-    if (this.outletOff(id)) { this.#setStatus(id, { online: false, error: "powered off" }); return this.status(id); }
-    this.polling.add(id);
+    if (!link) return Promise.resolve(this.status(id));
+    const inflight = this.polling.get(id);
+    if (inflight) return inflight;
+    if (this.outletOff(id)) { this.#setStatus(id, { online: false, error: "powered off" }); return Promise.resolve(this.status(id)); }
+    const p = this.#poll(id, link).finally(() => { if (this.polling.get(id) === p) this.polling.delete(id); });
+    this.polling.set(id, p);
+    return p;
+  }
+
+  async #poll(id, link) {
     const t0 = Date.now();
     try {
       let si;
@@ -246,7 +255,7 @@ export class Controllers {
         // still answering, only busy: keep it online and look again soon
         this.nextPoll.set(id, Date.now() + 1000);
       } else this.#setStatus(id, { online: false, error: e.message, latencyMs: null });
-    } finally { this.polling.delete(id); }
+    }
     return this.status(id);
   }
 
@@ -315,8 +324,12 @@ export class Controllers {
     try {
       if (on) {
         if (c.outlet) {
-          const st = this.statuses.get(id)?.outlet?.state;
+          let st = this.statuses.get(id)?.outlet?.state;
           this.transient.set(id, "booting"); this.#emitStatus(id);
+          // "on" in the cache but the controller isn't answering: the outlet may
+          // have been switched off since (HA not live, poll not due yet). Ask
+          // HA, or the boot wait below runs into the timeout for nothing.
+          if (st === "on" && !this.statuses.get(id)?.online) st = await ha.getState(outletName).catch(() => st);
           if (st !== "on") {
             await ha.setPower(outletName, true).catch(e => { throw new HttpError(502, `could not switch on ${outletName}: ${e.message}`); });
             this.#setStatus(id, { outlet: { entity_id: outletName, state: "on" } }, { quiet: true });

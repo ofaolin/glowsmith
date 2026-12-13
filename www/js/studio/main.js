@@ -2,23 +2,7 @@
 // Ported from the v1 single-page app (www/index.html). Classic script: the
 // studio files share one global scope and load in order (see studio.html).
 "use strict";
-// ---------- popups lock the page behind them ----------
-// iOS Safari scrolls the page under a modal <dialog> until something inside it
-// is tapped. While any popup is open the page is pinned in place (position:
-// fixed at its current scroll offset) and restored when the last one closes.
-let lockedY = null;
-function syncScrollLock() {
-  const anyOpen = !!document.querySelector("dialog[open]");
-  if (anyOpen && lockedY === null) {
-    lockedY = scrollY;
-    Object.assign(document.body.style, { position: "fixed", top: -lockedY + "px", left: "0", right: "0" });
-  } else if (!anyOpen && lockedY !== null) {
-    Object.assign(document.body.style, { position: "", top: "", left: "", right: "" });
-    scrollTo(0, lockedY); lockedY = null;
-  }
-}
-const dlgObserver = new MutationObserver(syncScrollLock);
-document.querySelectorAll("dialog").forEach(d => dlgObserver.observe(d, { attributes: true, attributeFilter: ["open"] }));
+// (popups lock the page behind them: shared, html:has(dialog:modal) in components.css)
 
 // ---------- header ----------
 function renderPower() {
@@ -27,8 +11,16 @@ function renderPower() {
 }
 const POWER_ICON = `<svg class="icon" aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" shape-rendering="crispEdges"><path d="M7 1h2v7H7zM3 2h1v1H3zM12 2h1v1h-1zM2 3h2v1H2zM12 3h2v1h-2zM1 4h2v2H1zM13 4h2v2h-2zM1 6h2v4H1zM13 6h2v4h-2zM2 10h2v1H2zM12 10h2v1h-2zM2 11h3v1H2zM11 11h3v1h-3zM3 12h10v1H3zM5 13h6v1H5z"/></svg>`;
 $("#power").onclick = async () => { try { await api("/json/state", { on: !power }); power = !power; renderPower(); } catch (e) { status(e.message, true); } };
-let briT;
-$("#bri").oninput = e => { clearTimeout(briT); briT = setTimeout(() => api("/json/state", { bri: +e.target.value }).catch(() => {}), 80); };
+// Brightness follows the slider while it's dragged: one request at a time, always the latest value
+// (a debounce only sent it once the finger stopped; queueing every value would swamp the ESP32).
+let briBusy = false, briWant = null, briErrAt = 0;
+function sendBri() {
+  if (briBusy || briWant === null) return;
+  const v = briWant; briWant = null; briBusy = true;
+  api("/json/state", { bri: v }).catch(e => { if (!e.poweredOff && Date.now() - briErrAt > 5000) { briErrAt = Date.now(); status("Couldn't set the brightness: " + e.message, true); } })
+    .finally(() => { briBusy = false; sendBri(); });
+}
+$("#bri").oninput = e => { briWant = +e.target.value; sendBri(); };
 $("#tt").onchange = e => api("/json/state", { transition: Math.round((+e.target.value || 0) * 10) }).catch(() => {});
 addEventListener("beforeunload", e => { if (dirty) e.preventDefault(); });
 

@@ -76,3 +76,30 @@ test("cleanTmp removes leftover tmp files only", () => {
   cleanTmp(dir);
   assert.deepEqual(fs.readdirSync(dir), ["x.json"]);
 });
+
+test("the .bak keeps the previous content (hard link), also with shallow + compact stores", async () => {
+  const dir = tmpDir();
+  const f = path.join(dir, "h.json");
+  const s = new JsonFile(f, { items: [] }, { log: silent, shallow: true, compact: true }).load();
+  await s.update(d => { d.items.push({ v: 1 }); });
+  const before = s.get();
+  await s.update(d => { d.items[0] = { v: 2 }; d.items.push({ v: 3 }); });
+  assert.deepEqual(before.items, [{ v: 1 }], "the previous snapshot is not mutated");
+  assert.deepEqual(JSON.parse(fs.readFileSync(f + ".bak", "utf8")), { items: [{ v: 1 }] });
+  assert.equal(fs.readFileSync(f, "utf8"), '{"items":[{"v":2},{"v":3}]}');
+  await assert.rejects(s.update(d => { d.items.splice(0, 1); throw new Error("nope"); }), /nope/);
+  assert.deepEqual(s.get().items, [{ v: 2 }, { v: 3 }], "a failed update changes nothing");
+  assert.deepEqual(fs.readdirSync(dir).filter(x => x.includes(".tmp-")), []);
+  // writing again doesn't touch the old backup's content through the link
+  await s.update(d => { d.items.length = 0; });
+  assert.deepEqual(JSON.parse(fs.readFileSync(f + ".bak", "utf8")), { items: [{ v: 2 }, { v: 3 }] });
+});
+
+test("missing main file: the first write keeps the .bak it was restored from", async () => {
+  const f = path.join(tmpDir(), "i.json");
+  fs.writeFileSync(f + ".bak", JSON.stringify({ v: 7 }));
+  const s = new JsonFile(f, { v: 0 }, { log: silent }).load();
+  await s.update(d => { d.v = 8; });
+  assert.equal(JSON.parse(fs.readFileSync(f + ".bak", "utf8")).v, 7);
+  assert.equal(JSON.parse(fs.readFileSync(f, "utf8")).v, 8);
+});

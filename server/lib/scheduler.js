@@ -166,6 +166,8 @@ export function validateSchedule(input, { controllerIds, deviceKinds, partialOf 
 
 // ---------- the scheduler ----------
 
+const DEFER_MAX_MS = 15 * 60000;
+
 export class Scheduler {
   // store: JsonFile with { schedules: [] }
   // execute(schedule) → { ok, detail }   (does the work, never throws)
@@ -181,6 +183,7 @@ export class Scheduler {
     this.graceMs = graceMs;
     this.lastTick = clock.now() - graceMs;
     this.running = new Map();    // schedule id → promise
+    this.deferred = new Map();   // schedule id → window start kept while it was still running
     this.timer = null;
     this.warnedNoLocation = false;
   }
@@ -188,12 +191,22 @@ export class Scheduler {
   start() {
     if (this.timer) return;
     this.lastTick = Math.max(this.lastTick, this.clock.now() - this.graceMs);
-    this.timer = setInterval(() => this.tick().catch(e => this.log?.error("scheduler tick failed:", e)), this.tickMs);
-    this.timer.unref?.();
+    // Ticks land just after multiples of tickMs (15 s divides a minute), so a
+    // 17:30 schedule runs at 17:30:00, not up to 15 s late.
+    const next = () => {
+      const now = this.clock.now();
+      this.timer = setTimeout(() => {
+        if (!this.timer) return;
+        this.tick().catch(e => this.log?.error("scheduler tick failed:", e));
+        if (this.timer) next();
+      }, this.tickMs - (((now % this.tickMs) + this.tickMs) % this.tickMs) + 20);
+      this.timer.unref?.();
+    };
+    next();
     setImmediate(() => this.tick().catch(e => this.log?.error("scheduler tick failed:", e)));
   }
 
-  stop() { clearInterval(this.timer); this.timer = null; }
+  stop() { clearTimeout(this.timer); this.timer = null; }
 
   // Waits for runs in progress.
   async idle() { await Promise.allSettled([...this.running.values()]); }
@@ -206,18 +219,32 @@ export class Scheduler {
     const loc = this.getLocation();
     const started = [];
     for (const s of this.store.get().schedules) {
-      if (!s.enabled || this.running.has(s.id)) continue;
+      if (!s.enabled) { this.deferred.delete(s.id); continue; }
+      if (this.running.has(s.id)) {
+        // Still busy with an earlier run (a power-on can wait minutes for a
+        // boot): keep the window open so an occurrence that comes due
+        // meanwhile runs as soon as it's done, instead of being skipped.
+        if (!this.deferred.has(s.id)) this.deferred.set(s.id, from);
+        continue;
+      }
+      // (at most DEFER_MAX_MS late: a run stuck for hours mustn't fire a stale occurrence)
+      const sFrom = this.deferred.has(s.id) ? Math.min(from, Math.max(this.deferred.get(s.id), now - DEFER_MAX_MS)) : from;
+      this.deferred.delete(s.id);
       if (s.trigger?.type === "sun" && !loc) {
         if (!this.warnedNoLocation) { this.warnedNoLocation = true; this.log?.warn("sun schedules need a location (Settings)"); }
         continue;
       }
       let occ;
-      try { occ = occurrencesBetween(s, from, now, loc); } catch (e) { this.log?.error(`schedule ${s.id}:`, e); continue; }
+      try { occ = occurrencesBetween(s, sFrom, now, loc); } catch (e) { this.log?.error(`schedule ${s.id}:`, e); continue; }
       const lastSlot = s.lastSlot ? Date.parse(s.lastSlot) : -Infinity;
       occ = occ.filter(t => t.getTime() > lastSlot);
       if (!occ.length) continue;
       const slot = occ[occ.length - 1];
       started.push(this.#run(s.id, slot));
+    }
+    if (this.deferred.size) {
+      const ids = new Set(this.store.get().schedules.map(s => s.id));
+      for (const id of this.deferred.keys()) if (!ids.has(id)) this.deferred.delete(id);
     }
     return Promise.all(started);
   }

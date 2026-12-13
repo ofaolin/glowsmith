@@ -133,5 +133,9 @@ export function record(file, data) {
   let all = {};
   try { all = JSON.parse(fs.readFileSync(f, "utf8")); } catch {}
   Object.assign(all, data);
-  fs.writeFileSync(f, JSON.stringify(all, null, 1));
+  // tmp + rename: a reader (or another run's record()) never sees a half-written
+  // file, whose failed parse used to make the next record() drop every earlier entry
+  const tmp = `${f}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(all, null, 1));
+  fs.renameSync(tmp, f);
 }

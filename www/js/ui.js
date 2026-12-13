@@ -1290,34 +1290,32 @@ export function toast(msg, { kind = "info", timeout, action } = {}) {
 /* ------------------------------------------------------------------ */
 /* dialogs                                                             */
 /* ------------------------------------------------------------------ */
-// iOS Safari scrolls the page under a modal <dialog>; pin the page while any is open.
-let lockedY = null;
-function syncScrollLock() {
-  const anyOpen = !!document.querySelector("dialog[open]");
-  if (anyOpen && lockedY === null) {
-    lockedY = scrollY;
-    Object.assign(document.body.style, { position: "fixed", top: -lockedY + "px", left: "0", right: "0" });
-  } else if (!anyOpen && lockedY !== null) {
-    Object.assign(document.body.style, { position: "", top: "", left: "", right: "" });
-    scrollTo(0, lockedY); lockedY = null;
-  }
-}
-const dlgObserver = typeof MutationObserver !== "undefined" ? new MutationObserver(syncScrollLock) : null;
-const watched = new WeakSet();
-export function watchDialog(d) { if (dlgObserver && !watched.has(d)) { watched.add(d); dlgObserver.observe(d, { attributes: true, attributeFilter: ["open"] }); } }
+// The page under a modal <dialog> must not scroll (iOS Safari would): components.css
+// locks it with `html:has(dialog:modal) { overflow: hidden }`, for every modal dialog,
+// however it was opened. (This used to pin <body> with position: fixed from JS, which
+// re-laid out the whole page on every open and close and jumped the scroll position.)
+/** kept for compatibility: the scroll lock is pure CSS now */
+export function watchDialog() {}
 /** showModal with scroll lock, backdrop-click close and focus restore. */
 export function openDialog(d, { backdropClose = true } = {}) {
-  watchDialog(d);
-  const prev = document.activeElement;
   if (!d._wired) {
     d._wired = true;
-    d.addEventListener("click", e => { if (e.target === d && d._backdropClose) d.close("backdrop"); });
-    d.addEventListener("close", () => { try { d._prev?.focus?.(); } catch {} });
+    // a click whose press started inside the dialog (e.g. selecting text and releasing
+    // on the backdrop) isn't a backdrop click
+    d.addEventListener("pointerdown", e => { d._downOnBackdrop = e.target === d; });
+    d.addEventListener("click", e => { if (e.target === d && d._backdropClose && d._downOnBackdrop !== false && outside(d, e)) d.close("backdrop"); });
+    d.addEventListener("close", () => { const p = d._prev; d._prev = null; if (p?.isConnected) try { p.focus({ preventScroll: true }); } catch {} });
   }
-  d._backdropClose = backdropClose; d._prev = prev;
-  if (!d.open) d.showModal();
+  d._backdropClose = backdropClose;
+  if (!d.open) { d._prev = document.activeElement; d.showModal(); }
   return d;
 }
+// clicks on the dialog's own padding/border also target the dialog: only count the backdrop
+const outside = (d, e) => {
+  if (!e.clientX && !e.clientY) return true;              // keyboard-initiated click
+  const r = d.getBoundingClientRect();
+  return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+};
 export function closeDialog(d, v) { if (d.open) d.close(v); }
 
 function buildDialog({ title, body, foot, cls = "" }) {
@@ -1405,7 +1403,8 @@ export function sliderFill(input) {
   input.style.setProperty("--fill", ((+input.value - min) / (max - min)) * 100 + "%");
 }
 if (typeof document !== "undefined") {
-  document.addEventListener("input", e => { if (e.target.matches?.("input[type=range].slider")) sliderFill(e.target); }, true);
+  // the same selector as the filled track in components.css
+  document.addEventListener("input", e => { if (e.target.type === "range" && e.target.matches("input.slider, .field input")) sliderFill(e.target); }, { capture: true, passive: true });
 }
 
 /** iOS home-screen app: the status bar needs extra room (see base.css .ios-app). */

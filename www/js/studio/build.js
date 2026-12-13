@@ -50,7 +50,7 @@ function selectLayers(ids, fid) {
   focusId = fid && layerById(fid) ? fid : ids[0] ?? null;
   if (focusId) selIds.add(focusId);
   focus = Math.max(0, layerIndex(focusId));
-  callIf("renderLayers"); callIf("renderEditor"); drawBuild(); emitSelect();
+  callIf("renderLayers"); callIf("renderEditor"); redrawBuild(); emitSelect();
 }
 /** select one layer (an id; a number is taken as an index into L, for older code) */
 function setFocus(id) {
@@ -84,7 +84,10 @@ function edit(fn, { merge = false, light = false } = {}) {
   let r;
   try { r = fn(); } finally { editDepth--; }
   syncSel();
-  if (light) { drawBuild(); renderAllSoon(); emitSelectIfChanged(); } else renderAll();
+  // "held": the editor keeps its controls (a slider drag, typing) and refreshes its own bits;
+  // the strips / stage / draft follow at once, the layer list a moment later.
+  if (light === "held") { buildVer++; drawBuild(); renderDraft(); renderListSoon(); emitSelectIfChanged(); }
+  else if (light) { drawBuild(); renderAllSoon(); emitSelectIfChanged(); } else renderAll();
   changed();
   return r;
 }
@@ -245,7 +248,16 @@ function animatedNow() {
 }
 const ownerAt = led => StudioModel.ownerAtIn(getCompiled(), led);
 /** colors of any list of layers (pattern / effect previews): still or animated */
-function previewColors(layers, t = null) { return renderLayerColors(layers, { count: COUNT, t, lights: LIGHTS }); }
+// Animated previews of other layer sets (the effect picker) get their own engine (WledSim.fork):
+// sharing the build's would swap its segments back and forth every frame.
+let prevSim = null, prevSimOf = null;
+function previewSim() {
+  const main = window.WledSim;
+  if (!main || typeof main.fork !== "function") return main;
+  if (prevSimOf !== main) { prevSimOf = main; try { prevSim = main.fork(); } catch { prevSim = null; } }
+  return prevSim && prevSim.engine ? prevSim : main;     // the main one until the fork's wasm is up
+}
+function previewColors(layers, t = null) { return renderLayerColors(layers, { count: COUNT, t, lights: LIGHTS, sim: t === null ? null : previewSim() }); }
 // v2 helpers used by older previews: color of LED p in a list of WLED-style segments
 function colorAt(layers, p) { for (let i = layers.length - 1; i >= 0; i--) if (layers[i].on && layers[i].stop !== undefined && covers(layers[i], p)) return layers[i].col[0]; return null; }
 const buildColorAt = p => renderBuild()[p] || null;
@@ -311,9 +323,10 @@ if (SERVER_MODE && CID) {
 const needsLights = () => L.some(l => l.target.some(p => p.k !== "leds"));
 
 // ---------- rendering ----------
-let renderSoonT = 0;
+let renderSoonT = 0, listSoonT = 0;
+function renderListSoon() { if (!listSoonT) listSoonT = setTimeout(() => { listSoonT = 0; callIf("renderLayers"); }, 150); }
 function renderAll() {
-  clearTimeout(renderSoonT); renderSoonT = 0;
+  clearTimeout(renderSoonT); renderSoonT = 0; clearTimeout(listSoonT); listSoonT = 0;
   syncSel(); buildVer++;
   callIf("renderLayers"); callIf("renderEditor");
   drawBuild(); renderDraft(); emitSelectIfChanged();
@@ -541,8 +554,10 @@ function stripRow(ctx, W, y, h, colorAt) {
 }
 let rafL = 0, rafB = 0;
 function drawLive() { if (cvLive && !rafL) rafL = requestAnimationFrame(() => { rafL = 0; drawLiveNow(); }); }
-function drawBuild() { buildVer++; if (!rafB) rafB = requestAnimationFrame(() => { rafB = 0; drawBuildNow(); emitBuild(); }); }
-function draw() { drawLive(); drawBuild(); }
+function drawBuild() { buildVer++; redrawBuild(); }
+// redraw the strip / stage without invalidating the compiled build (selection changes: the bar under the strip, the stage outline)
+function redrawBuild() { if (!rafB) rafB = requestAnimationFrame(() => { rafB = 0; drawBuildNow(); emitBuild(); }); }
+function draw() { drawLive(); redrawBuild(); }   // resize / theme: same build, just repaint
 function drawLiveNow() {
   if (!cvLive || (cvWidth.has(cvLive) && !cvWidth.get(cvLive))) return;   // hidden (phones: the stage shows the live view)
   const [ctx, W] = sizeCanvas(cvLive, STRIP_H); if (!COUNT) return;
@@ -584,20 +599,21 @@ cvBuild?.addEventListener("pointermove", e => {
   cvBuild.title = `LED ${p}` + (ly ? ` · ${layerName(ly, L.indexOf(ly))} (click to select it)` : " · dark");
 });
 addEventListener("resize", draw);
-// ~30 fps animation of the draft strip while it's on screen
-let lastAnim = 0;
+// ~30 fps animation of the draft strip, only while Animate is on and the page is visible
+// (no idle rAF wake-ups; the effect picker's preview has its own loop in editor.js).
+let lastAnim = 0, animRaf = 0;
 function animLoop(ts) {
-  requestAnimationFrame(animLoop);
-  if (document.hidden || !COUNT || ts - lastAnim < 33) return;
-  const fxOn = typeof animFx !== "undefined" && animFx && $("#fxdlg")?.open && typeof drawFxPrev === "function";
-  if (!animate && !fxOn && !effPrev) return;
+  animRaf = 0;
+  if (document.hidden || !(animate || effPrev)) return;          // visibilitychange / setAnimate restart it
+  animRaf = requestAnimationFrame(animLoop);
+  if (!COUNT || ts - lastAnim < 33) return;
   lastAnim = ts;
   // (the stage keeps its own ~30 fps loop while studioBuild.animating: no per-frame change event)
-  if (animate || effPrev) drawBuildNow();
-  if (fxOn) drawFxPrev();
+  drawBuildNow();
 }
-requestAnimationFrame(animLoop);
-function setAnimate(v) { animate = !!v; if ($("#anim")) $("#anim").checked = animate; drawBuild(); }
+function startAnimLoop() { if (!animRaf && (animate || effPrev) && !document.hidden) animRaf = requestAnimationFrame(animLoop); }
+document.addEventListener("visibilitychange", startAnimLoop);
+function setAnimate(v) { animate = !!v; if ($("#anim")) $("#anim").checked = animate; redrawBuild(); startAnimLoop(); }
 if ($("#anim")) $("#anim").onchange = e => { setAnimate(e.target.checked); ui.animate = e.target.checked; saveUi(); };
 setAnimate(!!ui.animate);   // off unless you've turned it on in this browser
 

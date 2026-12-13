@@ -22,10 +22,15 @@ export class ApiError extends Error {
 // Optional base for a server on another origin (tests): <meta name="studio-api" content="http://host:port">
 const ORIGIN = (typeof document !== "undefined" && document.querySelector('meta[name="studio-api"]')?.content) || "";
 
-/**
- * request(method, path, body?, { timeout = 10000, signal, raw }) → parsed JSON (or Response if raw)
- */
-export async function request(method, path, body, { timeout = 10000, signal, raw = false, headers = {} } = {}) {
+// the page is going away (navigation): requests the browser cancels then aren't worth a retry
+let leaving = false;
+if (typeof addEventListener === "function") {
+  addEventListener("pagehide", () => { leaving = true; });
+  addEventListener("pageshow", () => { leaving = false; });
+}
+const inflight = new Map();         // "GET path" → Promise<{ ok, status, text }> (identical GETs share one fetch)
+
+async function send(method, path, body, { timeout, signal, raw, headers }) {
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(new DOMException("timeout", "TimeoutError")), timeout);
   const onAbort = () => ac.abort(signal.reason);
@@ -35,15 +40,41 @@ export async function request(method, path, body, { timeout = 10000, signal, raw
     if (body instanceof FormData || body instanceof Blob) opt.body = body;
     else { opt.headers["Content-Type"] = "application/json"; opt.body = JSON.stringify(body); }
   }
-  let r;
-  try { r = await fetch(ORIGIN + path, opt); }
-  catch (e) {
-    const aborted = ac.signal.aborted && !signal?.aborted;
+  try {
+    const r = await fetch(ORIGIN + path, opt);
+    if (raw) return r;
+    // the body too: a timeout while it streams is still a timeout
+    return { ok: r.ok, status: r.status, text: await r.text().catch(() => "") };
+  } catch (e) {
     if (signal?.aborted) throw e;
-    throw new ApiError(aborted ? "The request timed out. Check that the studio server is running" : "Can't reach the studio server", { status: 0, path });
+    const timedOut = ac.signal.aborted;
+    throw new ApiError(timedOut ? "The request timed out. Check that the studio server is running" : "Can't reach the studio server", { status: 0, path });
   } finally { clearTimeout(timer); signal?.removeEventListener("abort", onAbort); }
-  if (raw) return r;
-  const text = await r.text().catch(() => "");
+}
+
+/**
+ * request(method, path, body?, { timeout = 10000, signal, raw }) → parsed JSON (or Response if raw)
+ * Identical GETs in flight at the same time share one fetch (each caller gets its own parsed
+ * copy); a GET that couldn't reach the server (not a timeout) is retried once.
+ */
+export async function request(method, path, body, { timeout = 10000, signal, raw = false, headers = {} } = {}) {
+  const o = { timeout, signal, raw, headers };
+  let res;
+  if (method === "GET" && !raw && !signal && !Object.keys(headers).length) {
+    const key = method + " " + path;
+    let p = inflight.get(key);
+    if (!p) {
+      p = send(method, path, body, o).catch(async e => {
+        if (!(e instanceof ApiError) || e.status !== 0 || /timed out/.test(e.message) || leaving) throw e;
+        await new Promise(r => setTimeout(r, 400));
+        return send(method, path, body, o);
+      }).finally(() => inflight.delete(key));
+      inflight.set(key, p);
+    }
+    res = await p;
+  } else res = await send(method, path, body, o);
+  if (raw) return res;
+  const { text } = res, r = res;
   let data = null;
   if (text) { try { data = JSON.parse(text); } catch { data = null; } }
   if (!r.ok) {

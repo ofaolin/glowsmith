@@ -302,3 +302,41 @@ test("controller switcher and the matrix controller", async ({ page, stack }) =>
   await expect(page).toHaveURL(/c=c_roof/);
   await expect(page.locator("#status")).toContainText("300 LEDs", { timeout: 20000 });
 });
+
+test("editor: a slider drag keeps the control, one undo step, list follows; brightness follows the drag; idle = no animation loop", async ({ page, stack }) => {
+  await openStudio(page, stack);
+  await page.evaluate(() => { L = [newLayer({ n: "Slider", fx: 8 }), newLayer({ n: "Other" })]; hist = []; redoHist = []; renderAll(); setFocus(L[0].id); });
+  const r = await page.evaluate(() => {
+    const el = document.querySelector('#editor input[data-k="sx"]'); el.__mark = 1;
+    const h0 = hist.length, t = performance.now();
+    for (let v = 1; v <= 120; v++) { el.value = String(v); el.dispatchEvent(new Event("input", { bubbles: true })); }
+    const ms = performance.now() - t;
+    // the old path rebuilt the layer list on every input event: same 120 edits through renderAll, for the record
+    const t2 = performance.now();
+    ED.hold = true; for (let v = 1; v <= 120; v++) edit(() => { focusLayer().ix = v; }, { merge: true }); ED.hold = false;
+    const msOld = performance.now() - t2;
+    return { same: document.querySelector('#editor input[data-k="sx"]')?.__mark === 1, sx: focusLayer().sx, steps: hist.length - h0, ms, msOld };
+  });
+  console.log(`slider: 120 input events ${r.ms.toFixed(1)} ms (list rebuilt each time: ${r.msOld.toFixed(1)} ms)`);
+  expect(r.same).toBe(true);                // the slider under the finger wasn't replaced
+  expect(r.sx).toBe(120);
+  expect(r.steps).toBeLessThanOrEqual(2);   // the drag (+ the comparison edits) collapse into one undo step each
+  await page.evaluate(() => undo());
+  expect(await page.evaluate(() => focusLayer().ix)).toBe(128);
+  // brightness: dragged quickly, the lights end at the last value (one request at a time, latest wins)
+  await page.evaluate(() => { const b = document.querySelector("#bri"); for (let v = 10; v <= 250; v += 10) { b.value = String(v); b.dispatchEvent(new Event("input", { bubbles: true })); } });
+  await until(async () => (await stack.emuState(KEY)).state.bri === 250, { message: "brightness reached the lights" });
+  // nothing animating: no rAF loop running for the draft strip; Animate starts it, turning it off stops it
+  await page.evaluate(() => setAnimate(false));
+  await page.waitForTimeout(100);
+  expect(await page.evaluate(() => animRaf)).toBe(0);
+  await page.evaluate(() => setAnimate(true));
+  expect(await page.evaluate(() => animRaf)).not.toBe(0);
+  await page.evaluate(() => setAnimate(false));
+  await page.waitForTimeout(100);
+  expect(await page.evaluate(() => animRaf)).toBe(0);
+  // the Library opened straight onto Effects runs its preview
+  await page.evaluate(() => { ui.libTab = "effects"; openLibrary("effects"); });
+  expect(await page.evaluate(() => libFxRaf)).not.toBe(0);
+  await closeLib(page);
+});

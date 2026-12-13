@@ -272,7 +272,6 @@ function setTool(t) {
   if (t === "pan" && st.mode !== "layout") t = "select";
   if (st.pick && t !== "select" && t !== "pan") return;   // picking: only select / pan
   st.tool = t; cancelGesture(); renderTools(); updateCursor();
-  if (stripWrap) stripWrap.dataset.tool = t;
 }
 function setView(v) {
   if (!["draft", "live", "split"].includes(v)) return;
@@ -292,6 +291,9 @@ function updateCursor() {
   const c = st.tool === "pan" ? "grab" : st.tool === "select" ? "default" : "crosshair";
   if (view) view.canvas.style.cursor = c;
   if (stripCv) stripCv.style.cursor = st.tool === "select" ? "default" : "crosshair";
+  // touch-action follows the tool (CSS): paint / erase drags paint, select lets the strip scroll.
+  // Every path that changes st.tool (pick, end of pick, strip mode) ends here.
+  if (stripWrap) stripWrap.dataset.tool = st.tool;
 }
 function fit() {
   st.userView = false;

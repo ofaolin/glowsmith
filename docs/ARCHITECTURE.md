@@ -305,9 +305,13 @@ Rules (inherited from v1's Caddy config, ESP32s are fragile):
 
 ### Scheduler
 
-Ticks every 15 s, computes due runs (local time, `TZ`), handles DST, does not
+Ticks every 15 s, aligned to the clock (:00, :15, :30, :45, so a schedule
+runs on its minute), computes due runs (local time, `TZ`), handles DST, does not
 double-run after restart (persists lastRun), and does not run missed
-schedules older than 2 minutes on start. Sunrise/sunset from `location`
+schedules older than 2 minutes on start. An occurrence that comes due while
+the same schedule is still running (a manual run, a slow boot) runs right
+after it instead of being skipped (if that is within 15 minutes of when it
+was due). Sunrise/sunset from `location`
 (NOAA algorithm in `lib/sun.js`, no deps). Results go to the log + SSE.
 
 ## Home Assistant devices (lights, switches, outlets)

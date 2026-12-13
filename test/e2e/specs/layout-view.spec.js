@@ -332,7 +332,10 @@ test("screenshots in every theme + render cost with 3 layouts (backgrounds, live
   await page.goto("/");
   await ready(page);
   await page.locator(LV).scrollIntoViewIfNeeded();
-  await until(() => E(page, () => window.__layoutView.view.frames.size >= 2), { message: "frames from both controllers", timeout: 20000 });
+  // Ten page loads in a row: the previous page's socket can still be open when this one
+  // connects, so a controller may first report "watched elsewhere" and only take the live
+  // view at LiveLink's next probe (every 10 s, first one at ~3 s): allow two probe cycles.
+  await until(() => E(page, () => window.__layoutView.view.frames.size >= 2), { message: "frames from both controllers", timeout: 35000 });
   // live: draws per second + average draw cost
   const live = await E(page, async () => {
     const v = window.__layoutView.view, f0 = v.stats.frames, t0 = performance.now();

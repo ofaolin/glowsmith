@@ -54,7 +54,7 @@ test("tablets start with the collapsed rail", async ({ newPage }) => {
   expect(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
-test("theme: picked in Settings, persists, and is on <html> before first paint", async ({ page }) => {
+test("theme: picked in Settings, persists, and is on <html> before first paint", async ({ page, stack }) => {
   await page.goto("/settings.html#appearance");
   const ember = page.locator('.theme-card:has(input[value="ember"])');
   await ember.click();
@@ -69,7 +69,8 @@ test("theme: picked in Settings, persists, and is on <html> before first paint",
       if (document.body && !window.__themeAtBody) { window.__themeAtBody = document.documentElement.dataset.theme || "none"; obs.disconnect(); }
     }).observe(document, { childList: true, subtree: true });
   });
-  for (const p of [...PAGES, "/studio.html", "/setup.html"]) {
+  // the studio needs ?c= (without it the page redirects to the first controller, racing the evaluate)
+  for (const p of [...PAGES, `/studio.html?c=${stack.ctl.roof.id}`, "/setup.html"]) {
     await page.goto(p);
     expect(await page.evaluate(() => window.__themeAtBody), p).toBe("ember");
     await expect(page.locator("html")).toHaveAttribute("data-theme", "ember");

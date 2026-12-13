@@ -269,7 +269,11 @@ dialog.dialog {
   overscroll-behavior: contain;
 }
 dialog.dialog[open] { display: flex; animation: dlg-in var(--t) var(--ease); }
-dialog.dialog::backdrop { background: var(--overlay); backdrop-filter: blur(2px); }
+/* no backdrop-filter: blurring the whole page (live strips repaint under it every frame) cost
+   phones a frame or more per open for a 2 px blur nobody could see */
+dialog.dialog::backdrop { background: var(--overlay); }
+/* the page under a modal dialog doesn't scroll (iOS Safari would scroll it) */
+html:has(dialog:modal) { overflow: hidden; }
 dialog.dialog.wide { width: min(760px, calc(100vw - 32px)); }
 @keyframes dlg-in { from { opacity: 0; transform: translateY(8px) scale(.985); } }
 .dialog-head { display: flex; align-items: center; gap: var(--s3); padding: var(--s4) var(--s4) var(--s3) var(--s5); border-bottom: 1px solid var(--line); flex: none; }
@@ -341,16 +345,21 @@ dialog.dialog.sheet[open] { animation: sheet-in var(--t) var(--ease); }
 .empty.compact { padding: var(--s5) var(--s4); }
 
 /* ============================ skeleton loaders ============================ */
+/* the shimmer is a transformed overlay: runs on the compositor, no repaint per frame while a page loads */
 .skeleton, .sk-line, .sk-block, .sk-circle {
-  background: linear-gradient(90deg, var(--panel-2) 0%, var(--panel-3) 40%, var(--panel-2) 80%) 0 0 / 300% 100%;
-  animation: shimmer 1.4s linear infinite; border-radius: var(--r-sm);
+  position: relative; overflow: hidden; background: var(--panel-2); border-radius: var(--r-sm);
+}
+.skeleton::after, .sk-line::after, .sk-block::after, .sk-circle::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(90deg, transparent 0%, var(--panel-3) 50%, transparent 100%);
+  transform: translateX(-100%); animation: shimmer 1.4s linear infinite;
 }
 .sk-line { height: 12px; }
 .sk-line.lg { height: 18px; }
 .sk-block { height: 64px; border-radius: var(--r); }
 .sk-circle { border-radius: 50%; }
-@keyframes shimmer { from { background-position: 100% 0; } to { background-position: -50% 0; } }
-@media (prefers-reduced-motion: reduce) { .skeleton, .sk-line, .sk-block, .sk-circle { animation: none; } }
+@keyframes shimmer { to { transform: translateX(100%); } }
+@media (prefers-reduced-motion: reduce) { .skeleton::after, .sk-line::after, .sk-block::after, .sk-circle::after { animation: none; opacity: 0; } }
 
 /* ============================ tooltips ============================ */
 [data-tip] { position: relative; }

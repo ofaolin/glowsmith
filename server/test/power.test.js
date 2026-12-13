@@ -134,6 +134,25 @@ test("outlet poll picks up a switch turned off in Home Assistant", async () => {
   assert.equal(studio.app.controllers.status(id).outlet.state, "on");
 });
 
+test("power on when the cached outlet state is stale ('on', but switched off elsewhere): asks HA, switches it on", async () => {
+  await setHa();
+  await api(studio.base, `/api/controllers/${id}/power`, "POST", { on: true });
+  // switched off in Home Assistant; the studio hasn't heard yet (no live connection, poll not due)
+  const r0 = await fetch(`${haBase}/api/services/switch/turn_off`, { method: "POST", headers: { authorization: "Bearer " + TOKEN, "content-type": "application/json" }, body: JSON.stringify({ entity_id: "switch.roof_outlet" }) });
+  assert.equal(r0.status, 200);
+  await delay(50);
+  // (the live HA connection would tell the studio right away: make the cache stale by hand)
+  const st = studio.app.controllers.statuses.get(id);
+  st.outlet = { entity_id: "switch.roof_outlet", state: "on" };
+  st.online = false;
+  const t0 = Date.now();
+  const r = await api(studio.base, `/api/controllers/${id}/power`, "POST", { on: true });
+  assert.equal(r.status, 200, r.text());
+  assert.equal(r.json().power, "on");
+  assert.equal(ha.states.get("switch.roof_outlet").state, "on");
+  assert.ok(Date.now() - t0 < 4000, "didn't sit out the boot wait");
+});
+
 test("schedules: power action and preset action (powers on first)", async () => {
   await setHa();
   const s1 = (await api(studio.base, "/api/schedules", "POST", { name: "Off", controllers: [id], trigger: { type: "time", time: "23:00" }, action: { type: "power", on: false } })).json();

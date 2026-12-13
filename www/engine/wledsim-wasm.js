@@ -62,13 +62,25 @@ export function createWledSim({ fallback = null, engine = null, engineOptions = 
     return eng.render(t * 1000);
   }
 
+  const forks = [];
   const sim = {
     __wasm: true,
     ready,
     get engine() { return eng; },
-    setEffects(n) { names = Array.isArray(n) ? n : []; fallback?.setEffects(n); },
-    setPalettes(p) { palx = p; fallback?.setPalettes(p); },
-    setColorMode(fn) { colorModeFn = fn; fallback?.setColorMode(fn); },
+    setEffects(n) { names = Array.isArray(n) ? n : []; fallback?.setEffects(n); for (const f of forks) f.setEffects(n); },
+    setPalettes(p) { palx = p; fallback?.setPalettes(p); for (const f of forks) f.setPalettes(p); },
+    setColorMode(fn) { colorModeFn = fn; fallback?.setColorMode(fn); for (const f of forks) f.setColorMode(fn); },
+    // Another sim with its own engine (and the same effect names / palettes, kept in step): one
+    // engine renders one set of segments, so two previews animating different layers at once
+    // would otherwise re-set its state every frame and restart each other's effects.
+    fork() {
+      const f = createWledSim({ fallback, engineOptions });
+      if (names.length) f.setEffects(names);
+      if (palx) f.setPalettes(palx);
+      if (colorModeFn) f.setColorMode(colorModeFn);
+      forks.push(f);
+      return f;
+    },
     supported(fx) { return engFx(fx) !== undefined || !!fallback?.supported(fx); },
     paletteCss(s) {
       if (fallback) return fallback.paletteCss(s);

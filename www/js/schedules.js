@@ -325,12 +325,15 @@ function openEditor(orig) {
     return a;
   }
   const readSeason = () => ({ from: `${String(q("[data-from-m]").value).padStart(2, "0")}-${String(+q("[data-from-d]").value || 1).padStart(2, "0")}`, to: `${String(q("[data-to-m]").value).padStart(2, "0")}-${String(+q("[data-to-d]").value || 1).padStart(2, "0")}` });
+  let presetsSeq = 0;
   async function renderPresets() {
-    const box = q("[data-preset-f]");
+    const box = q("[data-preset-f]"), seq = ++presetsSeq;
     if (s.action.type !== "preset") return;
     if (!s.controllers.length) { box.innerHTML = `<p class="small dim">Choose a WLED controller first.</p>`; return; }
     box.innerHTML = `<div class="sk-line" style="width:60%"></div>`;
     const lists = await Promise.all(s.controllers.map(id => presetList(id, { maxAgeMs: 30000 }).catch(() => cachedPresets(id)?.list || null)));
+    // the action or the controllers changed while loading: a newer call (or none) owns the box
+    if (seq !== presetsSeq || s.action.type !== "preset") return;
     // one preset number is used on every chosen controller: list each number with its names
     const byId = new Map();
     lists.forEach((l, i) => (l || []).forEach(p => { if (!byId.has(p.id)) byId.set(p.id, []); byId.get(p.id).push({ ctl: s.controllers[i], name: p.name, playlist: p.playlist }); }));

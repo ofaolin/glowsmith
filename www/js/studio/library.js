@@ -143,6 +143,7 @@ function setLibTab(t) {
 function openLibrary(kind) {
   setLibTab(kind || ui.libTab || "scenes");
   if (!libDlg.open) libDlg.showModal();
+  if (ui.libTab === "effects") libFxPrevStart();     // setLibTab ran while the window was still closed
   if (!presetsOk) loadPresets();
   if (!phoneMQ_lib.matches) (kind === "scenes" && !$("#scname").value ? $("#scname") : $("#libsearch")).focus();
 }
@@ -732,14 +733,16 @@ async function saveCurrentAsScene(name, folder) {
 }
 
 // preview strip at the top of the Effects tab (the picked effect, on the length of the lights)
-let libFxRaf = 0, libFxT0 = 0;
+let libFxRaf = 0, libFxT0 = 0, libFxLast = 0;
 function libFxPrevStart() {
   if (libFxRaf || !libDlg.open) return;
   libFxT0 = performance.now();
-  const tick = () => {
+  const tick = ts => {
     libFxRaf = 0;
     if (!libDlg.open || libDlg.querySelector('[data-libpane="effects"]').hidden) return;
     libFxRaf = requestAnimationFrame(tick);
+    if (ts - libFxLast < 33) return;                // ~30 fps, like the other previews
+    libFxLast = ts;
     const src = libFxSel && effById(libFxSel), cv = $("#cvLibFx");
     cv.hidden = !src; if (!src) return;
     const e = customEffCached({ custom: { effectId: src.id } }) || effFull(src), n = Math.max(30, Math.min(COUNT || 150, 300)), P = e.block + e.gap;

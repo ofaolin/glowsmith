@@ -1,7 +1,7 @@
 // JSON file storage.
 //
 // - writes are atomic: write <file>.tmp-*, fsync, keep the old file as
-//   <file>.bak, rename the tmp file over <file>;
+//   <file>.bak (hard link, else copy), rename the tmp file over <file>;
 // - writes to one file are serialized (one at a time, in call order);
 // - a file that exists but can't be parsed is never overwritten: it is
 //   loaded from <file>.bak if that parses (read-only), and every write is
@@ -15,10 +15,17 @@ let tmpSeq = 0;
 export class StoreError extends Error {}
 
 export class JsonFile {
-  constructor(file, defaults, { log } = {}) {
+  // shallow: update() copies only the top level and its arrays, not every
+  // object in them (structuredClone of a file full of layout photos blocks
+  // the event loop for ~100 ms per save). Only for stores whose update
+  // functions never mutate an existing item in place, they replace, push or
+  // splice items (layouts, effects). compact: no indentation (big files).
+  constructor(file, defaults, { log, shallow = false, compact = false } = {}) {
     this.file = file;
     this.defaults = defaults;
     this.log = log;
+    this.shallow = shallow;
+    this.compact = compact;
     this.data = structuredClone(defaults);
     this.corrupt = null;          // message when the file failed to parse
     this.chain = Promise.resolve();
@@ -63,9 +70,9 @@ export class JsonFile {
   update(fn) {
     const run = async () => {
       if (this.corrupt) throw new StoreError(this.corrupt);
-      const next = structuredClone(this.data);
+      const next = this.shallow ? shallowCopy(this.data) : structuredClone(this.data);
       const ret = await fn(next);
-      await writeAtomic(this.file, JSON.stringify(next, null, 1));
+      await writeAtomic(this.file, this.compact ? JSON.stringify(next) : JSON.stringify(next, null, 1));
       this.data = next;
       return ret;
     };
@@ -76,6 +83,12 @@ export class JsonFile {
 
   // Waits for pending writes.
   flush() { return this.chain; }
+}
+
+function shallowCopy(d) {
+  const o = {};
+  for (const [k, v] of Object.entries(d)) o[k] = Array.isArray(v) ? v.slice() : v;
+  return o;
 }
 
 function tryRead(file) {
@@ -96,8 +109,7 @@ export async function writeAtomic(file, text) {
     await fh.writeFile(text, "utf8");
     await fh.sync();
     await fh.close(); fh = null;
-    try { await fsp.copyFile(file, file + ".bak"); }
-    catch (e) { if (e.code !== "ENOENT") throw e; }
+    await keepBackup(file);
     await fsp.rename(tmp, file);
   } catch (e) {
     if (fh) await fh.close().catch(() => {});
@@ -106,6 +118,23 @@ export async function writeAtomic(file, text) {
   }
   // Make the rename durable (best effort; not supported everywhere).
   try { const d = await fsp.open(dir, "r"); try { await d.sync(); } finally { await d.close(); } } catch {}
+}
+
+// <file>.bak = the current <file>. A hard link (no copy: layouts.json can be
+// tens of MB of photos); the rename that follows gives <file> a new inode, so
+// the link keeps the old content. Filesystems without hard links: a copy.
+// (Linked under a tmp name first, then renamed over <file>.bak: an existing
+// backup is only replaced, never lost, e.g. when <file> itself is missing.)
+async function keepBackup(file) {
+  const bak = file + ".bak", tmp = `${file}.tmp-${process.pid}-${++tmpSeq}`;
+  try { await fsp.link(file, tmp); }
+  catch (e) {
+    if (e.code === "ENOENT") return;               // no current file: keep the old backup
+    try { await fsp.copyFile(file, bak); return; }
+    catch (e2) { if (e2.code === "ENOENT") return; throw e2; }
+  }
+  try { await fsp.rename(tmp, bak); }
+  catch (e) { await fsp.unlink(tmp).catch(() => {}); throw e; }
 }
 
 // Removes leftover tmp files from a crash.

@@ -122,6 +122,28 @@ test("a long gap between ticks (sleep) runs only the latest missed occurrence wi
   assert.equal(s.runs.length, 2);
 });
 
+test("an occurrence that comes due while the schedule is still running (manual run, slow boot) runs right after", async () => {
+  const clock = { t: Date.parse("2025-01-10T17:29:00-05:00"), now() { return this.t; } };
+  const store = new JsonFile(path.join(tmpDir(), "schedules.json"), { schedules: [] }, { log: silent }).load();
+  store.data.schedules = [{ id: "s0", name: "x", enabled: true, controllers: ["c1"], season: null, action: { type: "power", on: true }, lastRun: null, trigger: { type: "time", time: "17:30" } }];
+  const runs = [];
+  let release;
+  const sched = new Scheduler({
+    store, clock, log: silent, getLocation: () => null,
+    execute: async (s, { manual }) => { runs.push(manual ? "manual" : new Date(clock.t).toISOString()); if (manual) await new Promise(r => { release = r; }); return { ok: true, detail: "done" }; },
+  });
+  await sched.tick();
+  const manual = sched.runNow("s0");
+  for (let i = 0; i < 12; i++) { clock.t += 15000; await sched.tick(); }   // 17:30 passes while the manual run is busy
+  assert.deepEqual(runs, ["manual"]);
+  release(); await manual;
+  clock.t += 15000; await sched.tick(); await sched.idle();
+  assert.equal(runs.length, 2);
+  assert.equal(store.get().schedules[0].lastSlot, "2025-01-10T22:30:00.000Z");
+  clock.t += 15000; await sched.tick(); await sched.idle();
+  assert.equal(runs.length, 2);   // and only once
+});
+
 test("sun schedule: sunset −15 min in New York on 2024-06-20 (sunset 20:30)", async () => {
   const { runs, runUntil } = setup([{ trigger: { type: "sun", event: "sunset", offsetMin: -15 } }], { start: "2024-06-20T12:00:00-04:00", location: NYC });
   await runUntil("2024-06-20T23:00:00-04:00");
@@ -171,4 +193,20 @@ test("validateSchedule", () => {
     { ...ok, action: { type: "state", state: [] } }, { ...ok, action: { type: "nuke" } }, null, [],
   ];
   for (const b of bad) assert.throws(() => validateSchedule(b, { controllerIds: new Set(["c1"]) }), e => e.status === 400, JSON.stringify(b));
+});
+
+test("start(): ticks land just after multiples of tickMs (on the minute for 15 s)", async () => {
+  const store = new JsonFile(path.join(tmpDir(), "schedules.json"), { schedules: [] }, { log: silent }).load();
+  const sched = new Scheduler({ store, log: silent, getLocation: () => null, execute: async () => ({ ok: true }), tickMs: 200 });
+  const at = [];
+  sched.tick = async () => { at.push(Date.now()); };
+  sched.start();
+  await new Promise(r => setTimeout(r, 700));
+  sched.stop();
+  const timed = at.slice(1);    // the first one is the immediate tick on start
+  assert.ok(timed.length >= 2, JSON.stringify(at));
+  for (const t of timed) assert.ok(t % 200 < 120, `tick at +${t % 200} ms past a multiple of 200`);
+  const n = at.length;
+  await new Promise(r => setTimeout(r, 300));
+  assert.equal(at.length, n, "no ticks after stop()");
 });

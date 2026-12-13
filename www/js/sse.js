@@ -89,13 +89,16 @@ function sharedTransport() {
   try { w = new SharedWorker(new URL("./sse-worker.js", import.meta.url), { name: "wled-studio-events" }); }
   catch { return null; }
   const port = w.port;
-  let fellBack = false;
+  let fellBack = false, pinger = 0;
   const t = {
     names: list => port.postMessage({ t: "names", names: list }),
     visible: v => port.postMessage({ t: "vis", visible: v }),
     reconnect: () => port.postMessage({ t: "reconnect" }),
-    bye: () => { try { port.postMessage({ t: "bye" }); } catch {} },
+    // leaving (maybe into the back/forward cache): the worker may be gone by the time this
+    // page comes back, so a restored page starts over with a fresh connection (see pageshow)
+    bye: () => { t.stale = true; clearInterval(pinger); try { port.postMessage({ t: "bye" }); port.close(); } catch {} },
     rejoin: () => port.postMessage({ t: "hi", names: [...listeners.keys()], visible: visibleNow() }),
+    stale: false,
   };
   port.onmessage = ev => {
     const m = ev.data || {};
@@ -105,7 +108,7 @@ function sharedTransport() {
   };
   w.onerror = () => { if (!fellBack) { fellBack = true; transport = lockTransport() || directTransport(); transport.rejoin(); } };
   port.start();
-  setInterval(() => port.postMessage({ t: "ping", visible: visibleNow() }), 20000);
+  pinger = setInterval(() => port.postMessage({ t: "ping", visible: visibleNow() }), 20000);
   return t;
 }
 
@@ -175,7 +178,10 @@ function start() {
 if (typeof document !== "undefined") {
   document.addEventListener("visibilitychange", () => transport?.visible(visibleNow()));
   addEventListener("pagehide", () => { transport?.bye(); });
-  addEventListener("pageshow", e => { if (e.persisted) transport?.rejoin(); });
+  addEventListener("pageshow", e => {
+    if (!e.persisted || !transport) return;
+    if (transport.stale) { transport = null; start(); } else transport.rejoin();
+  });
 }
 
 export function subscribe(name, fn) {

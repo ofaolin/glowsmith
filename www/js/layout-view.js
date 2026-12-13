@@ -38,7 +38,7 @@ export function createLayoutView(el, { controllers = () => [], status = () => nu
   let saved = null;                // the server's view, or null (never saved: derived default)
   let items = [];                  // what's drawn now (the edit's working copy while editing)
   let editing = false, hist = null, base = null, sel = null, drag = null, guides = [], hover = null, conflict = false, remote = false;
-  let view = null, comp = null, visible = false, loadSeq = 0, menu = null;
+  let view = null, comp = null, visible = false, loadSeq = 0, menu = null, ro = null;
   const cache = new Map();         // composeView cache
   const watchers = new Map();      // controllerId → watcher
   el.classList.add("lv");
@@ -371,16 +371,33 @@ export function createLayoutView(el, { controllers = () => [], status = () => nu
     }
     drag.moved = true;
     items = items.map(it => (it.layoutId === drag.id ? { ...it, ...patch } : it));
-    render();
+    dragRender();
   }
+  // pointermove can fire several times per display frame (and 120+ Hz on phones): recompose
+  // and redraw once per frame, and leave the toolbar alone while dragging (it doesn't change)
+  let dragRaf = 0;
+  function dragRender() {
+    if (dragRaf) return;
+    dragRaf = requestAnimationFrame(() => {
+      dragRaf = 0;
+      if (!view) return;
+      comp = composeView(live(), layouts, { cache });
+      view.setLayout(comp);        // same layouts and controllers: no watcher / legend changes
+      view.setOptions({ itemLabels: live().map(it => ({ text: nameOf(it.layoutId), corners: itemCorners(it, lbOf(it)) })) });
+      renderHead();
+    });
+  }
+  function flushDrag() { if (dragRaf) { cancelAnimationFrame(dragRaf); dragRaf = 0; } }
   function onUp(e) {
     if (!drag || e.pointerId !== drag.pointer) return;
+    flushDrag();
     const d = drag; drag = null; guides = [];
     if (d.moved) hist.push(items); else view.invalidate();
     render();
   }
   function cancelDrag() {
     if (!drag) return;
+    flushDrag();
     const d = drag; drag = null; guides = [];
     if (d.moved) { items = items.map(it => (it.layoutId === d.id ? d.start : it)); render(); }
   }
@@ -432,9 +449,13 @@ export function createLayoutView(el, { controllers = () => [], status = () => nu
       c.addEventListener("pointerup", onUp);
       c.addEventListener("pointercancel", e => { if (drag && e.pointerId === drag.pointer) cancelDrag(); });
       c.addEventListener("pointerleave", () => { if (hover) { hover = null; view.invalidate(); } });
-      new ResizeObserver(() => { if (!editing) view?.fit(); }).observe(el.querySelector(".lv-stage"));
-      io.observe(el.querySelector(".lv-stage"));
-      el.addEventListener("click", onClick);
+      // the card is rebuilt after an error / the empty invite: watch only the new stage (a detached
+      // old one reporting "not intersecting" would stop streaming; old observers would leak)
+      const stage = el.querySelector(".lv-stage");
+      ro?.disconnect(); io.disconnect();
+      ro = new ResizeObserver(() => { if (!editing) view?.fit(); });
+      ro.observe(stage); io.observe(stage);
+      el.removeEventListener("click", onClick); el.addEventListener("click", onClick);   // el outlives rebuilds: once
     }
     renderHead(); renderTools(); renderBanner(); renderHint();
   }
@@ -576,7 +597,8 @@ export function createLayoutView(el, { controllers = () => [], status = () => nu
     });
     const unplaced = saved && !editing ? (list || []).filter(l => !items.some(i => i.layoutId === l.id)).length : 0;
     if (unplaced) rows.push(`<button class="btn btn-xs btn-ghost lv-more" type="button" data-act="edit" data-add="1">${icon("plus")}<span>${unplaced} more layout${unplaced > 1 ? "s" : ""} to place</span></button>`);
-    box.innerHTML = rows.join("") || `<span class="dim small">${live().length ? "These layouts have no lights mapped to a controller yet." : ""}</span>`;
+    const html = rows.join("") || `<span class="dim small">${live().length ? "These layouts have no lights mapped to a controller yet." : ""}</span>`;
+    if (box.__html !== html) { box.__html = html; box.innerHTML = html; }   // refresh() runs on every status event: skip identical rewrites
   }
   function renderEmpty() {
     if (editing) exitEdit();

@@ -347,7 +347,8 @@ function ledsToRs(leds) { const s = [...new Set(leds)].sort((a, b) => a - b), ou
 // rebuilt when the change is done (change events, clicks).
 function edEdit(fn, { merge = true, rerender = false } = {}) {
   ED.hold = !rerender;
-  try { edit(fn, { merge }); } finally { ED.hold = false; }
+  // held: no list / editor rebuild per input event (a slider drag sends dozens a second; phones feel it)
+  try { edit(fn, { merge, light: rerender ? false : "held" }); } finally { ED.hold = false; }
   if (!rerender) lightRefresh();
 }
 function forSel(fn) { return () => { for (const l of edSel()) fn(l); }; }

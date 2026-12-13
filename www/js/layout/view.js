@@ -45,10 +45,12 @@ const DEFAULTS = {
   minBulbPx: 1.2,                  // smallest bulb radius on screen (the studio uses more, so painted bulbs stay visible)
   maxDpr: 2,                       // backing-store resolution cap: 3× phones draw at 2× (≈2.25× fewer pixels to fill and
                                    // composite every frame; soft glowing bulbs look the same)
+  liveMaxDpr: 2,                   // the cap while animating (live / preview), even when maxDpr is higher: canvas 2D
+                                   // rasterizes after draw() returns, so pixels, not draw calls, decide the frame rate
 };
 const SPRITE = 32;                 // glow sprite size (px)
-const GLOW_RES = 0.5;
-const FRAME_MS = 32;               // live/preview frames redraw at most ~30 fps              // glow layer resolution (× CSS px)
+const GLOW_RES = 0.5;              // glow layer resolution (× CSS px)
+const FRAME_MS = 32;               // live/preview frames redraw at most ~30 fps
 /** Theme tokens (CSS custom property → fallback: the dark look). */
 export const CANVAS_TOKENS = Object.freeze({
   bg: ["--canvas-bg", "#0c0e13"], line: ["--canvas-line", "#2a303c"], frame: ["--canvas-frame", "#2a303c"],
@@ -97,6 +99,7 @@ export class LayoutView {
     this._imgs = new Map();        // image data URL → { img, ready } (photo and wireframe)
     this._bgShown = new Map();     // photo src → last image drawn for it (kept while the next one decodes)
     this._pointers = new Map(); this._pan = null; this._space = false;
+    this._tick = ts => this._onTick(ts);
     this._bind();
     this._resize();
   }
@@ -126,6 +129,7 @@ export class LayoutView {
     this.mode = mode === "live" || mode === "preview" ? mode : "off";
     if (this.mode !== "off") this._prewarm();
     this.invalidate();
+    this._resize();               // the resolution cap depends on the mode
   }
   setOptions(o) { Object.assign(this.opts, o); this._invalidateStatic(); }
   /** Re-read the theme's canvas colors (also done on the document's "themechange" event). */
@@ -164,7 +168,7 @@ export class LayoutView {
   startPan(e) { this._pan = { id: e.pointerId, x: e.clientX, y: e.clientY }; try { this.canvas.setPointerCapture(e.pointerId); } catch {} this.opts.onGesture?.(); this.canvas.style.cursor = "grabbing"; }
   get panning() { return !!this._pan || this._pointers.size > 1; }
   destroy() {
-    cancelAnimationFrame(this._raf); clearTimeout(this._frameT);
+    cancelAnimationFrame(this._raf); this._raf = 0; this._visible = false;
     for (const [t, ev, fn, o] of this._listeners) t.removeEventListener(ev, fn, o);
     this._ro?.disconnect(); this._io?.disconnect();
     if (this.canvas.parentElement === this.el && this.el !== this.canvas) this.canvas.remove();
@@ -204,19 +208,27 @@ export class LayoutView {
   _viewChanged() { this._invalidateStatic(); this.opts.onViewChange?.(this); }
   _invalidateStatic() { this._staticDirty = true; this.invalidate(); }
   _schedule() {
+    this._urgent = true;
     if (this._raf || !this._visible) return;
-    clearTimeout(this._frameT); this._frameT = 0;
-    this._raf = requestAnimationFrame(() => { this._raf = 0; if (this._dirty) this.draw(); });
+    this._raf = requestAnimationFrame(this._tick);
   }
   // New LED colors: redraw at most ~30 times a second. Several controllers each sending ~20
   // frames/s would otherwise redraw on nearly every display frame; pan/zoom/overlay changes
-  // (invalidate) still draw on the very next frame.
+  // (invalidate) still draw on the very next frame. The cap is checked on display frames
+  // (rAF timestamps), not with a timer: a timer that wakes up just after a vsync pushes the
+  // draw one more frame out, which turned a 30 fps source into ~20-25 fps on screen.
   _invalidateFrame() {
     this._dirty = true;
-    if (this._raf || this._frameT || !this._visible) return;
-    const wait = (this._lastDraw || 0) + FRAME_MS - performance.now();
-    if (wait <= 0) return this._schedule();
-    this._frameT = setTimeout(() => { this._frameT = 0; if (this._dirty) this._schedule(); }, wait);
+    if (this._raf || !this._visible) return;
+    this._raf = requestAnimationFrame(this._tick);
+  }
+  _onTick(ts) {
+    this._raf = 0;
+    if (!this._dirty || !this._visible) return;
+    // FRAME_MS minus a margin for rAF timestamp jitter: every 2nd frame at 60 Hz, every 4th at 120 Hz
+    if (!this._urgent && ts - (this._lastTick || 0) < FRAME_MS - 7) { this._raf = requestAnimationFrame(this._tick); return; }
+    this._lastTick = ts;
+    this.draw();
   }
   _on(t, ev, fn, o) { t.addEventListener(ev, fn, o); this._listeners.push([t, ev, fn, o]); }
   _bind() {
@@ -246,7 +258,8 @@ export class LayoutView {
   _setVisible(v) { this._visible = v; if (v) { this._dirty = true; this._schedule(); } }
   _resize() {
     const r = this.el.getBoundingClientRect();
-    const w = Math.max(1, Math.round(r.width)), h = Math.max(1, Math.round(r.height)), dpr = Math.min(this.opts.maxDpr || 3, window.devicePixelRatio || 1);
+    const cap = Math.min(this.opts.maxDpr || 3, this.mode !== "off" ? this.opts.liveMaxDpr || 3 : 3);
+    const w = Math.max(1, Math.round(r.width)), h = Math.max(1, Math.round(r.height)), dpr = Math.min(cap, window.devicePixelRatio || 1);
     if (w === this.w && h === this.h && dpr === this.dpr) return;
     const ow = this.w, oh = this.h;
     this.w = w; this.h = h; this.dpr = dpr;
@@ -478,7 +491,7 @@ export class LayoutView {
   draw() {
     const t0 = performance.now();
     this._lastDraw = t0;
-    this._dirty = false;
+    this._dirty = false; this._urgent = false;
     const ctx = this.ctx, dpr = this.dpr;
     if (this._staticDirty) { this._drawStatic(); this._staticDirty = false; }
     ctx.setTransform(1, 0, 0, 1, 0, 0);

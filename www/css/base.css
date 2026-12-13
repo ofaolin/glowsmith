@@ -31,7 +31,9 @@ body {
   color: var(--text);
   font: 400 var(--fs-md)/1.5 var(--font);
   -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale;
-  overflow-x: hidden;
+  /* clip, not hidden: <body> never becomes a scroll container (sticky headers keep
+     working while a dialog locks the page's scrolling) */
+  overflow-x: hidden; overflow-x: clip;
 }
 img, svg, canvas, video { display: block; max-width: 100%; }
 button, input, select, textarea { font: inherit; color: inherit; }
@@ -219,9 +221,10 @@ html[data-sidebar=collapsed] .sidebar .switcher-btn { width: 40px; padding: 0 0 
     display: block; position: sticky; top: 0; z-index: 40; padding-top: var(--sat);
     background:
       radial-gradient(circle at 1px 1px, var(--dots) 1px, transparent 1.2px) 0 0 / 6px 6px,
-      color-mix(in srgb, var(--chrome-bg) 94%, transparent);
+      var(--chrome-bg);
     border-bottom: 1px solid var(--line);
-    backdrop-filter: saturate(140%) blur(10px); -webkit-backdrop-filter: saturate(140%) blur(10px);
+    /* opaque, no backdrop-filter: at 94 % opacity the blur was invisible, but it made
+       the GPU re-blur the strip under the bar on every scroll frame and live update */
   }
   /* the faint rainbow "LED strip" along the top bar's lower edge */
   .app-header::after {
@@ -240,8 +243,7 @@ html[data-sidebar=collapsed] .sidebar .switcher-btn { width: 40px; padding: 0 0 
     display: grid; grid-auto-flow: column; grid-auto-columns: 1fr;
     position: fixed; left: 0; right: 0; bottom: 0; z-index: 40;
     height: calc(var(--tabbar-h) + var(--sab)); padding-bottom: var(--sab);
-    background: color-mix(in srgb, var(--chrome-bg) 95%, transparent); border-top: 1px solid var(--line);
-    backdrop-filter: saturate(140%) blur(12px); -webkit-backdrop-filter: saturate(140%) blur(12px);
+    background: var(--chrome-bg); border-top: 1px solid var(--line);
   }
   .tab-link {
     display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px;

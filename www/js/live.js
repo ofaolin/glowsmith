@@ -14,33 +14,40 @@
 
 const MAX_ACTIVE = 6;
 const active = new Set();
+const waiting = new Set();          // wanted, but MAX_ACTIVE sockets are already open: started when one stops
 
 export class LiveLink {
   constructor(url, { onFrame, onState, onMode } = {}) {
     this.url = url; this.onFrame = onFrame; this.onState = onState; this.onMode = onMode;
     this.ws = null; this.mode = "idle"; this.want = false; this.lastMsg = 0; this.lastFrame = 0; this.lastProbe = 0; this.failures = 0;
-    this.timer = 0; this.tick = 0; this.lvAsked = false;
+    this.timer = 0; this.tick = 0; this.qTimer = 0; this.lvAsked = false;
   }
   setMode(m) { if (m !== this.mode) { this.mode = m; this.onMode?.(m); } }
   start() {
-    if (this.want) return;
-    if (active.size >= MAX_ACTIVE) { this.setMode("idle"); return; }
-    this.want = true; active.add(this); this.connect();
+    if (this.want || waiting.has(this)) return;
+    if (active.size >= MAX_ACTIVE) { waiting.add(this); this.setMode("idle"); return; }
+    this.want = true; this.failures = 0; active.add(this); this.connect();
     this.tick = setInterval(() => this.watch(), 3000);
   }
   stop() {
+    if (waiting.delete(this)) return;
+    if (!this.want) return;
     this.want = false; active.delete(this); clearInterval(this.tick); clearTimeout(this.timer);
     this.drop(); this.setMode("idle");
+    // a socket is free: start the longest-waiting link
+    const next = waiting.values().next().value;
+    if (next) { waiting.delete(next); next.start(); }
   }
   take() { this.send({ lv: true }); this.lvAsked = true; this.lastFrame = performance.now(); this.setMode("live"); }
   send(o) { try { if (this.ws?.readyState === 1) this.ws.send(JSON.stringify(o)); } catch {} }
-  drop() { const w = this.ws; this.ws = null; if (w) { w.onclose = w.onmessage = w.onerror = null; try { if (w.readyState === 1 && this.lvAsked) w.send('{"lv":false}'); w.close(); } catch {} } this.lvAsked = false; }
+  drop() { clearTimeout(this.qTimer); this.qTimer = 0; const w = this.ws; this.ws = null; if (w) { w.onclose = w.onmessage = w.onerror = null; try { if (w.readyState === 1 && this.lvAsked) w.send('{"lv":false}'); w.close(); } catch {} } this.lvAsked = false; }
   connect() {
     if (!this.want) return;
     this.drop(); this.setMode("connecting");
     let ws; try { ws = new WebSocket(this.url); } catch { return this.retry(); }
     this.ws = ws; ws.binaryType = "arraybuffer";
     const opened = performance.now();
+    let quick = 0;   // fast re-checks used on this socket
     ws.onopen = () => { if (this.ws !== ws) return; this.lastMsg = this.lastFrame = performance.now(); this.send({ v: true }); };
     ws.onmessage = ev => {
       if (this.ws !== ws) return;
@@ -49,7 +56,15 @@ export class LiveLink {
         let d; try { d = JSON.parse(ev.data); } catch { return; }
         if (d.state) this.onState?.(d.state, d.info);
         if (d.info && !this.lvAsked) {
-          if ((d.info.ws ?? 1) <= 1) this.take(); else this.setMode("elsewhere");
+          if ((d.info.ws ?? 1) <= 1) this.take();
+          else {
+            this.setMode("elsewhere");
+            // the other socket is often a just-reloaded page still closing: re-check after 1, 2 and 4 s
+            // before the 10 s probe takes over
+            if (quick < 3 && !this.qTimer) {
+              this.qTimer = setTimeout(() => { this.qTimer = 0; if (this.ws === ws && !this.lvAsked) { this.lastProbe = performance.now(); this.send({ v: true }); } }, 1000 << quick++);
+            }
+          }
         } else if (d.info && this.lvAsked && performance.now() - this.lastFrame > 6000) {
           // frames stopped: the view went to another device. Take it back once that one's gone.
           if ((d.info.ws ?? 1) <= 1) this.take(); else { this.lvAsked = false; this.setMode("elsewhere"); }
