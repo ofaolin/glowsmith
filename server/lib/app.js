@@ -28,6 +28,11 @@ function readVersion() {
   try { return JSON.parse(fs.readFileSync(path.join(REPO, "package.json"), "utf8")).version || "dev"; } catch { return "dev"; }
 }
 
+// the WLED release the effect previews are compiled from (www/engine/version.json, written by engine/build.sh)
+function readEngineVersion() {
+  try { const v = JSON.parse(fs.readFileSync(path.join(REPO, "www/engine/version.json"), "utf8")); return v && typeof v.wled === "string" ? { wled: v.wled, commit: String(v.commit || "").slice(0, 7) } : null; } catch { return null; }
+}
+
 const JSON_LIMIT = 256 * 1024;
 const bad = msg => { throw new HttpError(400, msg); };
 
@@ -77,6 +82,7 @@ export function createApp(opts = {}) {
   };
   const { log } = o;
   const version = readVersion();
+  const engineVersion = readEngineVersion();
   const started = Date.now();
   fs.mkdirSync(o.dataDir, { recursive: true });
   cleanTmp(o.dataDir);
@@ -305,7 +311,7 @@ export function createApp(opts = {}) {
     if ((a === "health" || a === "events") && seg.length === 1 && m !== "GET" && m !== "HEAD") return notAllowed();
     if (a === "health" && seg.length === 1) {
       const warnings = Object.values(stores).map(s => s.corrupt).filter(Boolean);
-      return ok({ ok: true, version, uptime: Math.round((Date.now() - started) / 1000), ...(warnings.length ? { warnings } : {}) });
+      return ok({ ok: true, version, ...(engineVersion ? { engine: engineVersion } : {}), node: process.versions.node, uptime: Math.round((Date.now() - started) / 1000), ...(warnings.length ? { warnings } : {}) });
     }
     if (a === "events" && seg.length === 1) return sse.handle(req, res);
 

@@ -1,4 +1,4 @@
-// WLED Studio — studio page: the layer model (v3). See docs/STUDIO-V3.md.
+// Glowsmith — studio page: the layer model (v3). See docs/STUDIO-V3.md.
 //
 // A layer covers a TARGET (sections and runs from the layouts, typed LED
 // ranges, bulbs picked on the drawing; [] = every LED), stays linked to the

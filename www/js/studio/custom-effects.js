@@ -1,4 +1,4 @@
-// WLED Studio — studio page: custom (frame-by-frame) effects
+// Glowsmith — studio page: custom (frame-by-frame) effects
 // Classic script: the studio files share one global scope and load in order
 // (see studio.html and docs/STUDIO-V3.md).
 //
@@ -243,8 +243,9 @@ function buildFrames(compiled) {
   if (n > MAXSEG) throw new Error(`with its custom effect the build needs ${n} segments; this controller allows ${MAXSEG}`);
   return { layer, e, frames, holds: e.frames.map(f => f.hold) };
 }
-const DRAFT_TAG = "⟳ Studio draft";
-const isDraftPreset = p => p && typeof p.n === "string" && p.n.startsWith(DRAFT_TAG);
+const DRAFT_TAG = "⟳ Forge draft";
+// (presets made before the rename are still "⟳ Studio draft": recognized, and reused)
+const isDraftPreset = p => p && typeof p.n === "string" && (p.n.startsWith(DRAFT_TAG) || p.n.startsWith("⟳ Studio draft"));
 // The playlist object that loops frame presets
 const loopPl = (ids, holds, smooth, time) => ({ ps: ids, dur: holds.map(h => Math.max(1, Math.round(h * 10))), transition: holds.map(() => smooth ? Math.round(time * 10) : 0), repeat: 0, end: 0 });
 /** Send a build that contains a custom layer: its frames go into the reused "Studio draft" presets, and their playlist starts. */
@@ -343,7 +344,7 @@ function effDlgEl() {
         <button id="efftry" title="Play it on the real lights from this page (stops when you close this window)">▶ Try on lights</button>
         <span class="grow"></span>
         <button id="effsavenew" hidden title="Save as a separate new effect, leaving the original as it was">Save as new</button>
-        <button id="effsave" class="primary" title="Save it in the studio's effects library">Save to library</button>
+        <button id="effsave" class="primary" title="Save it in Glowsmith's effects library">Save to library</button>
       </div>
     </div>
   </div>`;
@@ -354,7 +355,6 @@ function setDlgEl() {
   if (!d) { d = document.createElement("dialog"); d.id = "setdlg"; document.body.append(d); }
   d.className = "dlg";
   d.innerHTML = `<div class="dlghead"><h2>Color sets</h2><span class="grow"></span>
-    <button id="esetsave" class="mini" title="Save the effect's current colors as one of your own sets (shown under ★ My sets)">Save current as my set…</button>
     <button id="esetclose" class="mini" title="Close without changing colors (Esc)" autofocus>✕</button></div>
   <div class="dlgbody">
     <p class="muted" style="margin:0 0 8px">Pick a set to use its colors for the effect, in the order shown.</p>
@@ -466,7 +466,7 @@ function renderEffSets() {
   if (typeof WLED_PALS !== "undefined" && setGroup === WLED_PALS) setGroup = "Everyday";   // palettes are for WLED effects, not custom ones
   $("#esetgroups").innerHTML = groupsHtml();
   $("#esetlist").innerHTML = setsHtml((n, cs) => cs.length === eff.colors.length && cs.every((c, i) => c.toLowerCase() === String(eff.colors[i]).toLowerCase()),
-    "No sets of your own yet. Use Save current as my set… to keep the effect's colors as one.");
+    "No starred sets yet. Tap ☆ on any set to keep it here.");
 }
 $("#effsetbtn").onclick = () => {
   renderEffSets(); $("#setdlg").showModal();
@@ -479,9 +479,9 @@ $("#esetgroups").addEventListener("click", e => {
 });
 $("#esetclose").onclick = () => $("#setdlg").close();
 $("#setdlg").addEventListener("click", e => { if (e.target.id === "setdlg") $("#setdlg").close(); });
+$("#esetlist").addEventListener("keydown", e => { if ((e.key === "Enter" || e.key === " ") && e.target.matches?.("[data-set]")) { e.preventDefault(); e.target.click(); } });
 $("#esetlist").addEventListener("click", e => {
-  const del = e.target.closest("[data-delset]");
-  if (del) { const n = del.dataset.delset; if (confirm(`Delete your set “${n}”?`)) updateStore(st => { st.mySets = st.mySets.filter(x => x.name !== n); }); return; }
+  if (typeof starSetClick === "function" && starSetClick(e)) return renderEffSets();
   const b = e.target.closest("[data-set]"); if (!b) return;
   const n = b.dataset.set, cs = groupSets(setGroup)[n]; if (!cs) return;
   if (!okToRedraw(`Using the “${n}” colors`)) return;
@@ -489,12 +489,6 @@ $("#esetlist").addEventListener("click", e => {
   $("#setdlg").close();
   status(`Using the ${n} colors`);
 });
-$("#esetsave").onclick = () => {
-  const name = (prompt("Name for this color set:", eff.name || "") || "").trim(); if (!name) return;
-  const cs = eff.colors.filter(c => c !== "off"); if (!cs.length) return status("Add a color first", true);
-  updateStore(st => { st.mySets = st.mySets.filter(x => x.name !== name); st.mySets.push({ name, colors: cs }); });
-  setGroup = ui.setGroup = "★ My sets"; saveUi(); renderEffSets();
-};
 $("#effcols").addEventListener("click", e => {
   const del = e.target.closest("[data-edel]");
   if (del) {

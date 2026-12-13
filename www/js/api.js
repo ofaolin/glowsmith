@@ -1,4 +1,4 @@
-// WLED Studio — client for the server API (docs/ARCHITECTURE.md, "Server HTTP API").
+// Glowsmith — client for the server API (docs/ARCHITECTURE.md, "Server HTTP API").
 //
 // Every call returns a Promise. Failures throw ApiError (an Error) whose
 // message is human readable (the server's { error } text when there is one),
@@ -48,7 +48,7 @@ async function send(method, path, body, { timeout, signal, raw, headers }) {
   } catch (e) {
     if (signal?.aborted) throw e;
     const timedOut = ac.signal.aborted;
-    throw new ApiError(timedOut ? "The request timed out. Check that the studio server is running" : "Can't reach the studio server", { status: 0, path });
+    throw new ApiError(timedOut ? "The request timed out. Check that the Glowsmith server is running" : "Can't reach the Glowsmith server", { status: 0, path });
   } finally { clearTimeout(timer); signal?.removeEventListener("abort", onAbort); }
 }
 

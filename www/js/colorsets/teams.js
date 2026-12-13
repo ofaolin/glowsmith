@@ -1,4 +1,4 @@
-// WLED Studio — sports team colors (catalog data).
+// Glowsmith — sports team colors (catalog data).
 //
 // Works both ways, no build step:
 //   classic page:  <script src="js/colorsets/teams.js"></script>   → globalThis.WLED_COLORSETS.teams / .leagues

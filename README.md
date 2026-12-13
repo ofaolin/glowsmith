@@ -1,4 +1,4 @@
-# WLED Studio
+# Glowsmith for WLED
 
 One web app for every [WLED](https://kno.wled.ge) controller in the house: build layered scenes, preview
 them with WLED's **real effect code** running in the browser, run **schedules** on the server (they work with
@@ -14,11 +14,11 @@ at 360 px wide.
 *(to be added)*
 
 - Dashboard with the Layout view (all your layouts on one canvas, every controller live; arrange and save it)
-- Studio: layers, the draft on the drawn shape, the layer editor, painting bulbs
+- Forge: layers, the draft on the drawn shape, the layer editor, painting bulbs
 - Layout designer (drawing a roofline over a photo, sections)
 - Schedules with the 7-day timeline
 - Settings: controllers and Home Assistant outlets
-- Phone: dashboard and studio
+- Phone: dashboard and the Forge
 
 ## Quick start
 
@@ -34,11 +34,11 @@ Open `http://<docker host>:8080/`. The first visit starts a short **setup**: add
 network, or by address), optionally connect Home Assistant and pick each controller's smart outlet, set your
 location for sunrise/sunset schedules, then choose which holidays (the common US ones are preselected; there are
 70+ from many traditions) and which sports teams (NFL, NBA, WNBA, MLB, NHL, MLS, NWSL, college, Premier League and
-more) get ready-made color sets in the studio. Change any of it later in Settings (*Color sets*, *Run setup again*).
+more) get ready-made color sets in the Forge. Change any of it later in Settings (*Color sets*, *Run setup again*).
 Give each controller a DHCP reservation so its address doesn't change.
 Images are published for `amd64`, `arm64` and `arm/v7` (Raspberry Pi).
 
-Everything the studio keeps — controllers, schedules, layouts, settings — is in `/data` (JSON files, written
+Everything Glowsmith keeps — controllers, schedules, layouts, settings — is in `/data` (JSON files, written
 atomically), so keep that volume. The container runs as the unprivileged `node` user (uid 1000); a bind-mounted
 folder must be writable by it (`chown 1000:1000 <folder>`).
 
@@ -80,11 +80,11 @@ either way.
 
 ## Home Assistant outlets
 
-A controller can sit behind a smart plug. The studio then turns the plug on before it uses the controller and off
+A controller can sit behind a smart plug. Glowsmith then turns the plug on before it uses the controller and off
 after, so a schedule like "on at sunset, off at 11 pm" really cuts the power.
 
 1. In Home Assistant, open your profile → **Security** → **Long-lived access tokens** → *Create token*.
-2. In the studio, **Settings → Home Assistant**: the URL (e.g. `http://homeassistant.local:8123`) and the token,
+2. In Glowsmith, **Settings → Home Assistant**: the URL (e.g. `http://homeassistant.local:8123`) and the token,
    then *Test connection*. The token stays on the server; it is never sent back to the browser.
 3. Edit a controller and pick its **outlet**: any `switch.*`, `light.*` or `input_boolean.*` entity.
    - **Boot wait** (default 30 s): how long to wait after switching the outlet on for WLED to answer.
@@ -93,7 +93,7 @@ after, so a schedule like "on at sunset, off at 11 pm" really cuts the power.
 
 Turning a controller **on** switches the outlet on, waits until WLED answers (up to the boot wait), then turns the
 lights on. Turning it **off** turns the lights off, waits the off delay, then switches the outlet off. While the
-outlet is off the controller shows as *Powered off* and the studio doesn't wait on it. Controllers without an
+outlet is off the controller shows as *Powered off* and Glowsmith doesn't wait on it. Controllers without an
 outlet just get WLED's own on/off.
 
 ## Using it
@@ -104,7 +104,7 @@ outlet just get WLED's own on/off.
   turns it into a canvas you arrange: drag layouts to move them, drag a corner to resize, the round handle to
   rotate (Shift snaps to 15°), change the stacking order, hide a layout's background, add or remove layouts,
   undo; *Save* keeps the arrangement on the server for every device (works with touch: drag, pinch to zoom).
-- **Studio** (per controller, *Open studio*) — a full-screen workspace for designing what the lights do:
+- **Forge** (per controller, *Open the Forge*; `studio.html`) — a full-screen workspace for designing what the lights do:
   - **Layers** (left): each layer covers a *target* — named sections and whole runs from your layouts (they stay
     linked: change a section in Layouts and the layer follows), typed LED ranges, or bulbs picked on the drawing,
     in any mix. Higher layers paint over lower ones; drag ⠿ to reorder. Select several (checkboxes, Shift / ⌘)
@@ -120,7 +120,7 @@ outlet just get WLED's own on/off.
   - Your build is a draft until you *Send to lights* (or turn on *Auto-send*); *Review* shows what changed.
     The **Library** holds your **Scenes** and **Playlists** (ordinary WLED presets, so they also work from
     WLED's UI and Home Assistant; a scene keeps its layers) and your **custom effects**, which are kept by the
-    studio — not on the controller — until you put one on the lights to play by itself.
+    Glowsmith — not on the controller — until you put one on the lights to play by itself.
   - WLED runs each layer as one or more segments (up to 32 on an ESP32); the counter in the Layers panel shows
     how many your build needs.
 - **Layouts** — draw the physical shape of your lights over a photo of the house (or from a template: roofline,
@@ -150,7 +150,7 @@ WLED sends its live view to one device at a time: a page opens at most one live 
 (the dashboard's cards and Layout view share it), others show "watched elsewhere" with *Watch here*, and the
 live view is dropped while a page is hidden or scrolled away.
 
-Studio writes (scenes, playlists, custom effects, favorites) take a short lock on the controller
+Forge writes (scenes, playlists, custom effects, favorites) take a short lock on the controller
 (`/wled-studio.lock`), re-read the latest file and write it back in one upload, so two people saving at once take
 turns instead of undoing each other. A copy of the previous `presets.json` is kept as
 `/wled-studio-presets-backup.json`.
@@ -174,13 +174,13 @@ v1 was a single page behind Caddy, pointed at one controller with `WLED_HOST`. v
 Node 20 or newer, no `npm install` needed.
 
 ```bash
-npm run dev      # 3 virtual controllers (9101-9103) + mock Home Assistant (9200) + the studio on :8080
+npm run dev      # 4 virtual controllers (9101-9104, like Gledopto GL-C-015WL-D boards) + mock Home Assistant (9200) + Glowsmith on :8080
 ```
 
 Data goes to `./.dev-data` (seeded on first run with the controllers, outlets and Home Assistant; `--fresh`
 starts over). The same setup in Docker: `docker compose -f docker-compose.dev.yml up --build`.
 
-The virtual controllers (`emu/wled-emu.js`) implement the WLED API the studio uses — JSON API, presets, uploads,
+The virtual controllers (`emu/wled-emu.js`) implement the WLED API Glowsmith uses — JSON API, presets, uploads,
 the websocket with live view — and render with the same WebAssembly engine, so they behave like real lights:
 
 ```bash
@@ -218,6 +218,6 @@ images.
 
 ## License
 
-The studio is MIT ([`LICENSE`](LICENSE)). The WLED engine — `engine/` and `www/engine/` (the wasm and its
+Glowsmith is MIT ([`LICENSE`](LICENSE)). The WLED engine — `engine/` and `www/engine/` (the wasm and its
 adapters) — is built from WLED's source and stays under WLED's **EUPL-1.2**; see
 [`engine/NOTICE`](engine/NOTICE) and [`engine/LICENSE`](engine/LICENSE).

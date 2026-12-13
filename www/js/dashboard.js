@@ -73,7 +73,7 @@ async function loadAll() {
   } catch (e) {
     cardsEl.setAttribute("aria-busy", "false");
     cardsEl.innerHTML = `<div class="empty" style="grid-column:1/-1"><div class="empty-art">${icon("wifi-off", { size: 64 })}</div>
-      <div class="empty-title">Can't reach the studio server</div><p class="empty-text">${esc(e.message)}</p>
+      <div class="empty-title">Can't reach the Glowsmith server</div><p class="empty-text">${esc(e.message)}</p>
       <div class="empty-actions"><button class="btn" type="button" data-retry>${icon("refresh")}<span>Try again</span></button></div></div>`;
     cardsEl.querySelector("[data-retry]").onclick = e2 => withBusy(e2.currentTarget, loadAll());
   }
@@ -115,7 +115,7 @@ function setupBanner(st) {
   const sw = ["#ff3030", "#30ff60", "#ffd040", "#3080ff", "#ff40c0"];
   el.innerHTML = `<span class="setup-banner-art csp-strip" aria-hidden="true">${sw.map(c => `<i style="--c:${c}"></i>`).join("")}</span>
     <div class="setup-banner-text"><b id="setup-banner-t">${resume ? "Finish setting up" : "Choose your holidays and teams"}</b>
-      <span>${resume ? "Pick up the setup where you left it." : "Pick which holidays and sports teams get ready-made color sets in the studio."}</span></div>
+      <span>${resume ? "Pick up the setup where you left it." : "Pick which holidays and sports teams get ready-made color sets in the Forge."}</span></div>
     <div class="setup-banner-actions"><a class="btn btn-sm btn-primary" href="${resume ? "setup.html" : "setup.html?step=holidays"}">${resume ? "Continue setup" : "Choose"}</a>
       <button class="icon-btn icon-btn-sm ghost" type="button" data-dismiss aria-label="Dismiss">${icon("x")}</button></div>`;
   el.querySelector("[data-dismiss]").onclick = async () => {
@@ -143,7 +143,7 @@ function renderCards() {
     cardsEl.innerHTML = `<div class="empty dash-empty" style="grid-column:1/-1">
       <div class="empty-art">${icon("controller", { size: 64 })}</div>
       <div class="empty-title">Add your first WLED controller</div>
-      <p class="empty-text">The studio can find controllers on your network, or you can type an address. Add as many as you like: roofline, tree, windows…</p>
+      <p class="empty-text">Glowsmith can find controllers on your network, or you can type an address. Add as many as you like: roofline, tree, windows…</p>
       <div class="empty-actions"><button class="btn btn-primary" type="button" data-add>${icon("search")}<span>Find controllers</span></button>
         <a class="btn btn-ghost" href="settings.html#controllers">${icon("settings")}<span>Settings</span></a></div></div>`;
     cardsEl.querySelector("[data-add]").onclick = () => openControllerDialog({ onSaved: () => loadAll() });
@@ -203,7 +203,7 @@ function makeCard(ctl) {
       <div class="ctl-offline" hidden></div>
     </div>
     <div class="card-foot">
-      <a class="btn btn-sm btn-primary" data-studio>${icon("palette")}<span>Open studio</span></a>
+      <a class="btn btn-sm btn-primary" data-studio>${icon("anvil")}<span>Open the Forge</span></a>
       <a class="btn btn-sm btn-ghost" data-wled target="_blank" rel="noopener">${icon("external")}<span>WLED UI</span></a>
       <span class="spacer"></span>
       <button class="icon-btn icon-btn-sm ghost" type="button" data-edit aria-label="Edit controller">${icon("edit")}</button>
@@ -254,8 +254,8 @@ function makeCard(ctl) {
     const list = presets.slice().sort((a, b) => (!!b.ql - !!a.ql) || (b.playlist - a.playlist)).slice(0, 6);
     const cur = st?.state?.pl > 0 ? st.state.pl : st?.state?.ps;
     setHTML(box, list.map(p => `<button type="button" class="chip" data-ps="${p.id}" aria-pressed="${p.id === cur}" title="${esc(p.playlist ? "Playlist: " : "Scene: ")}${esc(p.name)}">${p.playlist ? icon("list") : ""}<span>${esc(p.name)}</span></button>`).join("")
-      + (presets.length > 6 ? `<a class="chip" href="studio.html?c=${encodeURIComponent(ctl.id)}" title="All scenes and playlists in the studio">+${presets.length - 6}</a>` : "")
-      || `<span class="small dim">No scenes yet: build one in the studio.</span>`);
+      + (presets.length > 6 ? `<a class="chip" href="studio.html?c=${encodeURIComponent(ctl.id)}" title="All scenes and playlists in the Forge">+${presets.length - 6}</a>` : "")
+      || `<span class="small dim">No scenes yet: build one in the Forge.</span>`);
   }
   // an offline card says why and what to do, instead of an empty body
   function renderOffline(state) {

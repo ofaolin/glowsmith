@@ -172,9 +172,9 @@ test("preview frame rates: studio build strip and a 1456-bulb layout", async ({ 
   test.setTimeout(240000);
   for (const rate of [1, 4]) {
     const s = await fpsStudio(newPage, stack, rate);
-    record("perf.json", { [`FPS studio build strip, 8 animated layers (${rate}× CPU)`]: { value: s.fps, unit: "fps", target: rate === 1 ? "≥ 30 (capped at 30)" : "report", ok: rate === 1 ? s.fps >= 28 : undefined, note: `page rAF ${s.rafFps} fps, worst frame ${Math.round(s.worstFrame)} ms, long tasks ${s.long}` } });
+    record("perf.json", { [`FPS studio build strip, 8 animated layers (${rate}× CPU)`]: { value: s.fps, unit: "fps", target: rate === 1 ? "≥ 30 (capped at 60)" : "report", ok: rate === 1 ? s.fps >= 28 : undefined, note: `page rAF ${s.rafFps} fps, worst frame ${Math.round(s.worstFrame)} ms, long tasks ${s.long}` } });
     const l = await fpsLayout(newPage, stack, rate);
-    record("perf.json", { [`FPS layout preview, ${l.n} bulbs (${rate}× CPU)`]: { value: l.fps, unit: "fps", target: rate === 1 ? "≥ 30 (capped at 30)" : "report", ok: rate === 1 ? l.fps >= 28 : undefined, note: `draw ${l.drawMs.toFixed(1)} ms/frame, long tasks ${l.long}` } });
+    record("perf.json", { [`FPS layout preview, ${l.n} bulbs (${rate}× CPU)`]: { value: l.fps, unit: "fps", target: rate === 1 ? "≥ 30 (capped at 60)" : "report", ok: rate === 1 ? l.fps >= 28 : undefined, note: `draw ${l.drawMs.toFixed(1)} ms/frame, long tasks ${l.long}` } });
     if (rate === 1) { expect(s.fps).toBeGreaterThan(15); expect(l.fps).toBeGreaterThan(15); }
   }
 });

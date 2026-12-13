@@ -1,5 +1,5 @@
 // =============================================================================
-// effects.js — in-browser previews of WLED effects for WLED Studio
+// effects.js — in-browser previews of WLED effects for Glowsmith
 // =============================================================================
 // WLED's effects run on the controller; nothing exports them. These are
 // look-alike re-implementations of the common 1D ones, so a draft build can

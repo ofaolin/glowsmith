@@ -1,4 +1,4 @@
-// WLED Studio — studio page: the build (layers), edits & undo, the layouts'
+// Glowsmith — studio page: the build (layers), edits & undo, the layouts'
 // lights, sending, the draft rollup, the two strips and the live view.
 // Classic script: the studio files share one global scope and load in order
 // (see studio.html). The layer model itself is in model.js; the contract with
@@ -235,7 +235,7 @@ function renderBuild(t = null) {
   }
   return renderLayerColors(L, { count: COUNT, t, lights: LIGHTS, compiled: comp });
 }
-// The animated build "now": the draft strip and the stage each repaint ~30 times a second
+// The animated build "now": the draft strip and the stage each repaint ~60 times a second
 // from their own loops; they share one rendered frame (and its gamma-corrected copy)
 // instead of each running the effect engine.
 const animNow = { at: -1e9, key: "", cols: null, gcols: null };
@@ -470,7 +470,6 @@ async function send() {
     power = true; dirty = JSON.stringify(L) !== sentSig; sentSnap = sentNow; callIf("renderPower"); renderSendState();
     // The lights now show the build: watch the real thing instead of the preview.
     if (livePaused) setLivePaused(false);
-    if (animate && !autoSend) setAnimate(false);
     callIf("stopPreview");
     return true;
   } catch (e) { status("Couldn't send: " + e.message, true); return false; }
@@ -534,13 +533,18 @@ function tok(k) {
 document.addEventListener("themechange", () => { themeTok = null; draw(); });
 // One row of LED colors: written into a COUNT×1 image and stretched (no smoothing), instead
 // of a fillRect + color string per LED. Dark (null) LEDs show the strip background.
-const stripImg = { cv: null, img: null, n: 0 };
+// One scratch image per strip: Safari copies a canvas source lazily (when it paints), so a
+// scratch shared by the live and draft strips showed the live colors on the draft (flicker).
+const stripImgs = new WeakMap();
 function stripRow(ctx, W, y, h, colorAt) {
   ctx.fillStyle = tok("strip"); ctx.fillRect(0, y, W, h);
   if (!COUNT) return;
-  if (stripImg.n !== COUNT || !stripImg.cv) {
-    stripImg.cv = document.createElement("canvas"); stripImg.cv.width = COUNT; stripImg.cv.height = 1;
-    stripImg.img = stripImg.cv.getContext("2d").createImageData(COUNT, 1); stripImg.n = COUNT;
+  let stripImg = stripImgs.get(ctx.canvas);
+  if (!stripImg || stripImg.n !== COUNT) {
+    stripImg = { cv: document.createElement("canvas"), n: COUNT };
+    stripImg.cv.width = COUNT; stripImg.cv.height = 1;
+    stripImg.img = stripImg.cv.getContext("2d").createImageData(COUNT, 1);
+    stripImgs.set(ctx.canvas, stripImg);
   }
   const d = stripImg.img.data;
   for (let p = 0, j = 0; p < COUNT; p++, j += 4) {
@@ -599,23 +603,23 @@ cvBuild?.addEventListener("pointermove", e => {
   cvBuild.title = `LED ${p}` + (ly ? ` · ${layerName(ly, L.indexOf(ly))} (click to select it)` : " · dark");
 });
 addEventListener("resize", draw);
-// ~30 fps animation of the draft strip, only while Animate is on and the page is visible
+// ~60 fps animation of the draft strip, only while Animate is on and the page is visible
 // (no idle rAF wake-ups; the effect picker's preview has its own loop in editor.js).
 let lastAnim = 0, animRaf = 0;
 function animLoop(ts) {
   animRaf = 0;
   if (document.hidden || !(animate || effPrev)) return;          // visibilitychange / setAnimate restart it
   animRaf = requestAnimationFrame(animLoop);
-  if (!COUNT || ts - lastAnim < 33) return;
+  if (!COUNT || ts - lastAnim < 12) return;          // every frame at 60 Hz, every 2nd at 120 Hz
   lastAnim = ts;
-  // (the stage keeps its own ~30 fps loop while studioBuild.animating: no per-frame change event)
+  // (the stage keeps its own ~60 fps loop while studioBuild.animating: no per-frame change event)
   drawBuildNow();
 }
 function startAnimLoop() { if (!animRaf && (animate || effPrev) && !document.hidden) animRaf = requestAnimationFrame(animLoop); }
 document.addEventListener("visibilitychange", startAnimLoop);
 function setAnimate(v) { animate = !!v; if ($("#anim")) $("#anim").checked = animate; redrawBuild(); startAnimLoop(); }
-if ($("#anim")) $("#anim").onchange = e => { setAnimate(e.target.checked); ui.animate = e.target.checked; saveUi(); };
-setAnimate(!!ui.animate);   // off unless you've turned it on in this browser
+if ($("#anim")) $("#anim").onchange = e => { setAnimate(e.target.checked); setAnimPref(e.target.checked); if (typeof animFx !== "undefined") { animFx = e.target.checked; if ($("#fxanim")) $("#fxanim").checked = animFx; } };
+setAnimate(animPref());   // on unless turned off in Settings → Appearance
 
 // ---------- draft bar buttons ----------
 const onClick = (sel, fn) => { const el = $(sel); if (el) el.onclick = fn; };

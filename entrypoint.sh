@@ -1,5 +1,5 @@
 #!/bin/sh
-# WLED Studio container entrypoint.
+# Glowsmith container entrypoint.
 #   PORT       port inside the container (default 80)
 #   DATA_DIR   where controllers, schedules, layouts and settings are kept (default /data, a volume)
 #   WLED_HOST  optional (v1 compatibility): adds a controller named "WLED" on first start

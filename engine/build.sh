@@ -93,4 +93,6 @@ mkdir -p "$HERE/dist" "$ROOT/www/engine"
 cp "$OUT/wled-engine.wasm" "$HERE/dist/"
 cp "$HERE/src/wled-engine.js" "$HERE/dist/"
 cp "$HERE/dist/wled-engine.wasm" "$HERE/dist/wled-engine.js" "$ROOT/www/engine/"
+# which WLED the previews run (shown in Settings → About)
+printf '{"wled":"%s","tag":"%s","commit":"%s","vid":%s}\n' "$WLED_VERSION_STRING" "$WLED_TAG" "$WLED_COMMIT" "$WLED_VID" > "$ROOT/www/engine/version.json"
 ls -l "$HERE/dist/wled-engine.wasm"

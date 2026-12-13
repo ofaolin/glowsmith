@@ -3,17 +3,17 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<link rel="icon" type="image/svg+xml" href="icon.svg">
-<link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png">
-<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="icon" type="image/svg+xml" href="favicon.svg?v=3">
+<link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png?v=3">
+<link rel="apple-touch-icon" href="apple-touch-icon.png?v=3">
 <link rel="manifest" href="manifest.webmanifest">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="WLED Studio">
+<meta name="apple-mobile-web-app-title" content="Glowsmith">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="theme-color" content="#0c0e13">
-<script>/* theme + sidebar state before first paint (see js/theme.js) */(function(d){var t,b;try{t=localStorage.getItem("wledStudio:theme");b=localStorage.getItem("wledStudio:sidebar")}catch(e){}var c={midnight:"#0f121a",graphite:"#0f0f10",aurora:"#0b1518",ember:"#14110e",daylight:"#eceef2"};if(!c[t])t=matchMedia("(prefers-color-scheme: light)").matches?"daylight":"midnight";d.dataset.theme=t;d.dataset.sidebar=b=="collapsed"||b=="expanded"?b:innerWidth<1100?"collapsed":"expanded";var m=document.querySelector('meta[name="theme-color"]');if(m)m.content=c[t]})(document.documentElement)</script>
-<title>Studio · WLED Studio</title>
+<meta name="theme-color" content="#14110e">
+<script>/* theme + sidebar state before first paint (see js/theme.js) */(function(d){var t,b;try{t=localStorage.getItem("wledStudio:theme");b=localStorage.getItem("wledStudio:sidebar")}catch(e){}var c={midnight:"#0f121a",graphite:"#0f0f10",aurora:"#0b1518",ember:"#14110e",daylight:"#eceef2"};if(!c[t])t="ember";d.dataset.theme=t;d.dataset.sidebar=b=="collapsed"||b=="expanded"?b:innerWidth<1100?"collapsed":"expanded";var m=document.querySelector('meta[name="theme-color"]');if(m)m.content=c[t]})(document.documentElement)</script>
+<title>Forge · Glowsmith</title>
 <link rel="preload" href="fonts/silkscreen-400.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="css/tokens.css">
 <link rel="stylesheet" href="css/base.css">
@@ -38,7 +38,7 @@
 <!-- top bar: controller, status, header controls, the saved-things libraries -->
 <section class="studio-bar" aria-label="Controller">
   <div class="sb-title">
-    <span class="px-label">Studio</span>
+    <span class="px-label">Forge</span>
     <h1 id="ctlname">&nbsp;</h1>
     <span id="status" role="status" title="What the page is doing, and any errors">Connecting…</span>
   </div>
@@ -141,11 +141,11 @@
     <div id="draftsum2" class="draftsum"></div>
     <canvas id="cvDraft" title="Your draft build (still colors)"></canvas>
     <div id="draftlist" class="list draftlist"></div>
-    <div class="checkout">
-      <button id="draftsave" class="mini" type="button" title="Save this build as a scene on the controller">Save as scene…</button>
-      <span class="grow"></span>
-      <button id="draftsend" class="primary" type="button" title="Show your draft on the real lights"><span class="lg">Send to lights</span><span class="sh">Send</span></button>
-    </div>
+  </div>
+  <div class="dlgfoot">
+    <button id="draftsave" class="mini" type="button" title="Save this build as a scene on the controller">Save as scene…</button>
+    <span class="grow"></span>
+    <button id="draftsend" class="primary" type="button" title="Show your draft on the real lights"><span class="lg">Send to lights</span><span class="sh">Send</span></button>
   </div>
 </dialog>
 
@@ -156,14 +156,19 @@
 
 <dialog id="psetdlg" class="dlg">
   <div class="dlghead"><h2 id="psettitle">Color sets</h2><span class="grow"></span>
-    <button id="savemyset" class="mini" type="button" title="Save the layer's current colors as one of your own sets (shown under ★ My sets)">Save current as my set…</button>
-    <button id="psetclose" class="mini" type="button" title="Close (Esc)" autofocus>✕</button></div>
+    <button id="psetclose" class="mini" type="button" title="Close without changing anything (Esc)" aria-label="Cancel">✕</button></div>
   <div class="dlgbody">
     <p class="muted" id="psethint" style="margin:0 0 8px"></p>
     <div class="twocol">
       <div class="colL" id="setgroups" title="Groups of color sets"></div>
       <div class="colR" id="setlist"></div>
     </div>
+  </div>
+  <div class="dlgfoot">
+    <span id="psetpicked" class="psetpicked muted">Tap a set to try it on the layer</span>
+    <span class="grow"></span>
+    <button id="psetcancel" type="button" title="Put the colors back the way they were and close (Esc)">Cancel</button>
+    <button id="psetdone" class="primary" type="button" title="Keep the colors you picked and close" autofocus>Done</button>
   </div>
 </dialog>
 
@@ -207,7 +212,7 @@
   import { toast } from "./js/ui.js";
   const q = new URLSearchParams(location.search), direct = q.has("host");
   window.studioToast = (msg, o) => toast(msg, o);
-  mountShell({ page: "studio", title: "Studio", pageHead: false, wide: true, server: !direct, controllerSwitcher: direct ? false : { current: q.get("c") } });
+  mountShell({ page: "studio", title: "Forge", pageHead: false, wide: true, server: !direct, controllerSwitcher: direct ? false : { current: q.get("c") } });
 </script>
 <!-- the center stage: the draft on the layout drawing (bulb selection, painting) -->
 <script type="module" src="js/studio/stage.js"></script>

@@ -21,6 +21,7 @@ import { composeView, defaultItems, placeNew, localBounds, itemCorners, itemMatr
 
 const VIEW_ID = "main";
 const LS_HIDE = "wledStudio:houseInviteHidden";
+const LS_SHOWN = "wledStudio:layoutViewShown";     // "1": the dashboard showed the drawing last time (placeholder at load)
 const lsGet = k => { try { return localStorage.getItem(k); } catch { return null; } };
 const lsSet = (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch {} };
 const RAD = Math.PI / 180;
@@ -43,6 +44,9 @@ export function createLayoutView(el, { controllers = () => [], status = () => nu
   const watchers = new Map();      // controllerId → watcher
   el.classList.add("lv");
   el.hidden = true;
+  // It was there last time: hold its place from the first frame, so the cards under it
+  // don't get pushed down when the layouts arrive.
+  if (lsGet(LS_SHOWN) === "1" && !lsGet(LS_HIDE)) renderPlaceholder();
 
   const ctl = id => controllers().find(c => c.id === id);
   const ledCount = id => status(id)?.info?.leds?.count || 0;
@@ -421,8 +425,17 @@ export function createLayoutView(el, { controllers = () => [], status = () => nu
   }
 
   /* ------------------------------------------------------------ DOM */
+  function renderPlaceholder() {
+    el.hidden = false;
+    el.className = "card lv lv-loading";
+    el.setAttribute("aria-busy", "true");
+    el.innerHTML = `<div class="card-head lv-head"><span class="px-label">Layout view</span><span class="lv-sub"></span></div>
+      <div class="lv-stage" aria-hidden="true"></div><div class="lv-legend"><span class="sk-line" style="width:40%"></span></div>`;
+  }
   function renderFrame() {
-    if (!el.querySelector(".lv-stage")) {
+    lsSet(LS_SHOWN, "1");
+    if (!el.querySelector(".lv-canvas")) {
+      el.removeAttribute("aria-busy");
       el.hidden = false;
       el.className = "card lv";
       el.innerHTML = `
@@ -601,6 +614,7 @@ export function createLayoutView(el, { controllers = () => [], status = () => nu
     if (box.__html !== html) { box.__html = html; box.innerHTML = html; }   // refresh() runs on every status event: skip identical rewrites
   }
   function renderEmpty() {
+    lsSet(LS_SHOWN, "0");
     if (editing) exitEdit();
     if (lsGet(LS_HIDE) || !controllers().length) { el.hidden = true; el.innerHTML = ""; return; }
     el.hidden = false;

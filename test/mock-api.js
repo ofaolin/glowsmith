@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Development mock of the WLED Studio v2 server (docs/ARCHITECTURE.md), for
+// Development mock of the Glowsmith server (docs/ARCHITECTURE.md), for
 // working on www/ without the real backend. Zero dependencies.
 //
 //   node test/mock-api.js [--port 17080] [--emu c_roof=127.0.0.1:9101,c_tree=127.0.0.1:9102]
@@ -209,10 +209,10 @@ async function handleApi(req, res, u) {
   const p = u.pathname, m = req.method;
   await sleep(60 + Math.random() * 120);
   let mm;
-  if (p === "/api/health") return send(res, 200, { ok: true, version: "2.0.0-mock", uptime: process.uptime() });
+  if (p === "/api/health") return send(res, 200, { ok: true, version: "3.0.0-mock", uptime: process.uptime() });
   if (p === "/api/events") {
     res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store", Connection: "keep-alive" });
-    res.write(`event: hello\ndata: ${JSON.stringify({ version: "2.0.0-mock" })}\n\n`);
+    res.write(`event: hello\ndata: ${JSON.stringify({ version: "3.0.0-mock" })}\n\n`);
     sseClients.add(res); req.on("close", () => sseClients.delete(res)); return;
   }
   if (p === "/api/controllers" && m === "GET") return send(res, 200, { controllers });
@@ -509,4 +509,4 @@ const server = http.createServer(async (req, res) => {
   } catch (e) { console.error(e); if (!res.headersSent) send(res, 500, { error: String(e.message || e) }); }
 });
 server.on("upgrade", onUpgrade);
-server.listen(PORT, () => console.log(`mock WLED Studio server on http://127.0.0.1:${PORT}` + (Object.keys(EMU).length ? ` (emu: ${JSON.stringify(EMU)})` : "")));
+server.listen(PORT, () => console.log(`mock Glowsmith server on http://127.0.0.1:${PORT}` + (Object.keys(EMU).length ? ` (emu: ${JSON.stringify(EMU)})` : "")));

@@ -1,4 +1,4 @@
-// WLED Studio — studio page: the library pop-up card (Scenes · Playlists · Effects)
+// Glowsmith — studio page: the library pop-up card (Scenes · Playlists · Effects)
 // Classic script: the studio files share one global scope and load in order
 // (see studio.html and docs/STUDIO-V3.md).
 //
@@ -39,7 +39,7 @@ async function refreshPresetsSoon() { await sleep(700); await loadPresets(); }
 function confirmDiscard() { return !dirty || confirm("Your build has unsent changes. Replace it anyway?"); }
 
 // ---------- the card ----------
-const LIB_TABS = [["scenes", "Scenes", "Saved looks: a copy of a build, stored on the controller"], ["playlists", "Playlists", "Scenes shown one after another on a timer"], ["effects", "Effects", "Your custom animations, stored in the studio"]];
+const LIB_TABS = [["scenes", "Scenes", "Saved looks: a copy of a build, stored on the controller"], ["playlists", "Playlists", "Scenes shown one after another on a timer"], ["effects", "Effects", "Your custom animations, stored in Glowsmith"]];
 function buildLibDlg() {
   const d = document.createElement("dialog");
   d.id = "libdlg"; d.className = "dlg libdlg"; d.setAttribute("aria-label", "Library");
@@ -552,8 +552,8 @@ function renderEffects() {
   const sel = typeof selectedLayers === "function" ? selectedLayers() : [];
   $("#effselnote").textContent = "";
   $("#effnote").textContent = SERVER_MODE
-    ? "Custom effects are kept in the studio, not on the controller, so they don't use up its storage. Apply one to layers, or put it on the lights to play by itself (that stores its frames on the controller)."
-    : "Custom effects are stored on this controller (open the studio from the server to keep them in the studio instead).";
+    ? "Custom effects are kept in Glowsmith, not on the controller, so they don't use up its storage. Apply one to layers, or put it on the lights to play by itself (that stores its frames on the controller)."
+    : "Custom effects are stored on this controller (open the Forge from the Glowsmith server to keep them there instead).";
   renderLibTabs();
   const list = libEffList().sort((a, b) => a.name.localeCompare(b.name));
   el.innerHTML = list.map(e => {
@@ -577,13 +577,13 @@ function renderEffects() {
   // effects still kept in the controller's studio file (made before the studio library)
   const leg = SERVER_MODE ? (store.effects || []).filter(x => libMatch(x.name)) : [];
   $("#effleg").innerHTML = leg.length ? `<div class="libbar"><span class="px-label">Older effects on this controller</span></div>
-    <p class="muted libnote">Made before effects were kept in the studio. Move them to the library to apply them to layers; they keep playing on the controller as they do now.</p>
+    <p class="muted libnote">Made before effects were kept in Glowsmith. Move them to the library to apply them to layers; they keep playing on the controller as they do now.</p>
     <div class="list liblist">${leg.map(x => `<div class="row librow" data-pl="${x.pl}">
       ${effColsHtml(x.def?.colors)}<span class="nm">${esc(x.name)}</span>
       ${x.pl === fxPlayingPl ? `<span class="playing">Playing</span>` : ""}
       <span class="meta">${x.frames.length} frames${Object.keys(presets).length && !presets[x.pl] ? ` · <span class="warn">missing on the controller</span>` : ""}</span>
       <span class="libacts"><button class="mini" data-lact="play" title="Start it on the lights">▶ Play</button>
-      <button class="mini primary" data-lact="move" title="Keep it in the studio's library (it stays on the controller too)">Move to library</button>
+      <button class="mini primary" data-lact="move" title="Keep it in Glowsmith's library (it stays on the controller too)">Move to library</button>
       <button class="mini danger" data-lact="del" title="Delete it and its frames from the controller">×</button></span></div>`).join("")}</div>` : "";
 }
 $("#effnew").onclick = () => {
@@ -604,7 +604,7 @@ async function effAction(e, a) {
     return;
   }
   if (a === "update") { await installEffect(effById(e.id) || e, { play: false }); status("Updated " + e.name + " on the controller"); return; }
-  if (a === "uninstall") { if (!confirm(`Remove “${e.name}” from the controller? It stays in the studio's library.`)) return; await uninstallEffect(e); status("Removed " + e.name + " from the controller"); return; }
+  if (a === "uninstall") { if (!confirm(`Remove “${e.name}” from the controller? It stays in Glowsmith's library.`)) return; await uninstallEffect(e); status("Removed " + e.name + " from the controller"); return; }
   if (a === "dup") { const d = await libSave({ ...effFull(e), id: null, updatedAt: null, name: (e.name + " copy").slice(0, 60), installs: {} }); libFxSel = d.id; status("Made " + d.name); renderEffects(); return; }
   if (a === "del") {
     const used = L.filter(l => l.kind === "custom" && l.custom?.effectId === e.id).length, inst = installOf(e);
@@ -635,7 +635,7 @@ $("#effleg").addEventListener("click", async e => {
     if (b.dataset.lact === "move") {
       const d = await libSave({ ...effDefault(), ...structuredClone(x.def || {}), id: null, name: x.name, installs: { [INSTALL_KEY()]: { pl: x.pl, frames: x.frames, at: new Date().toISOString() } } });
       updateStore(st => { st.effects = st.effects.filter(y => y.pl !== x.pl); });
-      libFxSel = d.id; status(`Moved ${x.name} to the studio's library`);
+      libFxSel = d.id; status(`Moved ${x.name} to your Glowsmith library`);
     }
     if (b.dataset.lact === "del") {
       if (!confirm(`Delete effect “${x.name}” and its ${x.frames.length} frames from the controller?`)) return;
@@ -741,7 +741,7 @@ function libFxPrevStart() {
     libFxRaf = 0;
     if (!libDlg.open || libDlg.querySelector('[data-libpane="effects"]').hidden) return;
     libFxRaf = requestAnimationFrame(tick);
-    if (ts - libFxLast < 33) return;                // ~30 fps, like the other previews
+    if (ts - libFxLast < 12) return;                // ~60 fps, like the other previews
     libFxLast = ts;
     const src = libFxSel && effById(libFxSel), cv = $("#cvLibFx");
     cv.hidden = !src; if (!src) return;

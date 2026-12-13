@@ -32,8 +32,8 @@ let devices = [], haList = null;
 document.body.innerHTML = `
   <a class="skip-link" href="#setup-main">Skip to content</a>
   <header class="setup-head"><div class="setup-head-inner">
-    <a class="brand" href="index.html" aria-label="WLED Studio, dashboard"><img class="brand-mark" src="brush.svg" alt="" width="38" height="18">
-      <span class="brand-word"><b>WLED <span>STUDIO</span></b></span></a>
+    <a class="brand" href="index.html" aria-label="Glowsmith for WLED, dashboard"><img class="brand-mark" src="anvil.svg" alt="" width="36" height="24">
+      <span class="brand-word"><b><span>GLOW</span>SMITH</b><small>for WLED</small></span></a>
     <span class="px-label brand-tag">Setup</span><span class="spacer"></span>
     <a class="btn btn-sm btn-ghost" href="index.html" data-exit>${icon("x")}<span>Exit setup</span></a>
   </div></header>
@@ -78,7 +78,7 @@ function go(i, { save = true, focus = true } = {}) {
   const step = STEPS[cur];
   const u = new URL(location.href); u.searchParams.set("step", step.id); history.replaceState(null, "", u);
   if (save && step.id !== "done") saveStep(step.id);
-  document.title = `${step.label} · Setup · WLED Studio`;
+  document.title = `${step.label} · Setup · Glowsmith`;
   document.querySelectorAll(".setup-step").forEach((li, k) => {
     li.dataset.state = k < cur ? "done" : k === cur ? "current" : "todo";
     li.querySelector("button").setAttribute("aria-current", k === cur ? "step" : "false");
@@ -115,12 +115,12 @@ const RENDER = {
     onNext = null;
     body.innerHTML = `<div class="setup-hero">
       <div class="stack gap-5">
-        ${title("Welcome", "Let's set up your lights", "A few quick steps and the studio is ready: your controllers, the smart plugs that power them, where you live for sunset schedules, and the colors you want at hand for holidays and game days.")}
+        ${title("Welcome", "Let's set up your lights", "A few quick steps and Glowsmith is ready: your controllers, the smart plugs that power them, where you live for sunset schedules, and the colors you want at hand for holidays and game days.")}
         <ul class="setup-list">
           <li><span class="ic">${icon("controller")}</span><div><b>Controllers</b><span>Find your WLED controllers or add them by address.</span></div></li>
           <li><span class="ic">${icon("plug")}</span><div><b>Smart outlets &amp; other lights</b><span>Optional: Home Assistant switches the power, and its Govee or Hue lights, plugs and fans join the dashboard.</span></div></li>
           <li><span class="ic">${icon("sunset")}</span><div><b>Location</b><span>So schedules can follow sunrise and sunset.</span></div></li>
-          <li><span class="ic">${icon("palette")}</span><div><b>Holidays &amp; teams</b><span>Pick the color sets you want in the studio.</span></div></li>
+          <li><span class="ic">${icon("palette")}</span><div><b>Holidays &amp; teams</b><span>Pick the color sets you want in the Forge.</span></div></li>
         </ul>
         <p class="small dim">Takes about three minutes. Everything is saved as you go, and you can change it all later in Settings.</p>
       </div>
@@ -154,7 +154,7 @@ const RENDER = {
       const c = controllers.find(x => x.id === row.dataset.id); if (!c) return;
       if (e.target.closest("[data-edit]")) openControllerDialog({ controller: c, onSaved: () => loadControllers().then(renderMine) });
       if (e.target.closest("[data-del]")) {
-        if (!(await confirmDialog({ title: `Remove ${c.name}?`, message: "The studio stops managing it. The controller itself is not changed.", confirmLabel: "Remove", danger: true }))) return;
+        if (!(await confirmDialog({ title: `Remove ${c.name}?`, message: "Glowsmith stops managing it. The controller itself is not changed.", confirmLabel: "Remove", danger: true }))) return;
         try { await api.controllers.remove(c.id); await loadControllers(); renderMine(); renderFound(); } catch (err) { toast(err.message, { kind: "error" }); }
       }
     });
@@ -164,7 +164,7 @@ const RENDER = {
   outlets() {
     onNext = null;
     const ha = settings.ha;
-    body.innerHTML = `${title(eyebrow(), "Smart outlets", "If a controller is plugged into a smart plug in Home Assistant, the studio can switch the plug on before it uses the lights and off after, so “off at 11 pm” really cuts the power. Optional.")}
+    body.innerHTML = `${title(eyebrow(), "Smart outlets", "If a controller is plugged into a smart plug in Home Assistant, Glowsmith can switch the plug on before it uses the lights and off after, so “off at 11 pm” really cuts the power. Optional.")}
       <section class="setup-sec" aria-labelledby="so-ha">
         <h2 id="so-ha">Home Assistant</h2>
         <form class="card card-pad stack gap-4" data-ha novalidate>
@@ -240,7 +240,7 @@ const RENDER = {
 
   location() {
     const loc = settings.location;
-    body.innerHTML = `${title(eyebrow(), "Where are your lights?", "Schedules can turn the lights on at sunset and off at sunrise. For that the studio needs your rough location. It stays on your server.")}
+    body.innerHTML = `${title(eyebrow(), "Where are your lights?", "Schedules can turn the lights on at sunset and off at sunrise. For that Glowsmith needs your rough location. It stays on your server.")}
       <form class="card card-pad stack gap-4" data-loc novalidate>
         <div class="form-grid">
           <div class="field"><label class="field-label" for="su-lat">Latitude</label><input id="su-lat" class="input" inputmode="decimal" placeholder="40.7608" value="${loc ? loc.lat : ""}"></div>
@@ -297,14 +297,14 @@ const RENDER = {
 
   holidays() {
     onNext = async () => { await saveCsNow(); return true; };
-    body.innerHTML = `${title(eyebrow(), "Which holidays do you decorate for?", "Each one adds ready-made color sets to the studio's pattern builder, listed with the next holiday first. The common US holidays are picked; add or remove whatever you like.")}<div data-picker></div>`;
+    body.innerHTML = `${title(eyebrow(), "Which holidays do you decorate for?", "Each one adds ready-made color sets to the Forge's pattern builder, listed with the next holiday first. The common US holidays are picked; add or remove whatever you like.")}<div data-picker></div>`;
     holidayPicker(body.querySelector("[data-picker]"), { selected: cs.holidays, onChange: ids => { cs.holidays = ids; saveCs(); } });
     foot({ next: "Continue" });
   },
 
   teams() {
     onNext = async () => { await saveCsNow(); return true; };
-    body.innerHTML = `${title(eyebrow(), "Cheer for your teams", "Add your favorite teams and their colors show up in the studio, ready for game day. Search by team, city or league: NFL, NBA, WNBA, MLB, NHL, MLS, NWSL, college and football clubs.")}<div data-picker></div>`;
+    body.innerHTML = `${title(eyebrow(), "Cheer for your teams", "Add your favorite teams and their colors show up in the Forge, ready for game day. Search by team, city or league: NFL, NBA, WNBA, MLB, NHL, MLS, NWSL, college and football clubs.")}<div data-picker></div>`;
     teamPicker(body.querySelector("[data-picker]"), { selected: cs.teams, onChange: ids => { cs.teams = ids; saveCs(); } });
     foot({ skip: cs.teams.length ? null : "Skip", next: "Continue" });
   },
@@ -316,7 +316,7 @@ const RENDER = {
     const hs = holidaysInOrder(cs.holidays, new Date()), ts = cs.teams.map(team).filter(Boolean);
     const first = controllers[0];
     const tile = (label, value, sub, ok) => `<div class="setup-sum ${ok ? "is-ok" : "is-skip"}"><span class="px-label">${esc(label)}</span><b>${value}</b><span>${sub}</span></div>`;
-    body.innerHTML = `${title("All set", "Your studio is ready", "Here's what you set up. Change any of it later in Settings.")}
+    body.innerHTML = `${title("All set", "Glowsmith is ready", "Here's what you set up. Change any of it later in Settings.")}
       <div class="setup-summary" data-summary>
         ${tile("Controllers", controllers.length, controllers.length ? esc(controllers.map(c => c.name).join(", ")) : "None yet: add one from the dashboard", controllers.length)}
         ${tile("Outlets", outlets, settings.ha?.tokenSet ? (outlets ? "Switched by Home Assistant" : "Home Assistant connected") : "Skipped", outlets)}
@@ -327,7 +327,7 @@ const RENDER = {
       </div>
       <section class="setup-sec" aria-labelledby="sd-next"><h2 id="sd-next">What's next</h2>
         <div class="setup-next">
-          ${first ? `<a href="studio.html?c=${encodeURIComponent(first.id)}" data-link="studio"><span class="ic">${icon("palette", { size: 24 })}</span><span><b>Open the studio</b><span>Build a scene for ${esc(first.name)}</span></span></a>`
+          ${first ? `<a href="studio.html?c=${encodeURIComponent(first.id)}" data-link="studio"><span class="ic">${icon("palette", { size: 24 })}</span><span><b>Open the Forge</b><span>Build a scene for ${esc(first.name)}</span></span></a>`
             : `<a href="index.html" data-link="dashboard-add"><span class="ic">${icon("controller", { size: 24 })}</span><span><b>Add a controller</b><span>From the dashboard</span></span></a>`}
           <a href="layout.html" data-link="layouts"><span class="ic">${icon("layout", { size: 24 })}</span><span><b>Draw your layout</b><span>Trace the roofline over a photo</span></span></a>
           <a href="schedules.html" data-link="schedules"><span class="ic">${icon("clock", { size: 24 })}</span><span><b>Make a schedule</b><span>On at sunset, off at bedtime</span></span></a>
@@ -424,7 +424,7 @@ function renderOutlets() {
         ${entities.map(e => `<option value="${esc(e.entity_id)}"${e.entity_id === cur ? " selected" : ""}>${esc(e.name || e.entity_id)} (${esc(e.entity_id)})</option>`).join("")}
         ${cur && !entities.some(e => e.entity_id === cur) ? `<option value="${esc(cur)}" selected>${esc(cur)} (not found)</option>` : ""}</select></div>`;
   }).join("")}</div>
-  <p class="small dim" style="margin-top:8px">The studio waits up to 30 s for a controller to boot after switching its outlet on; change that per controller in Settings.</p>`;
+  <p class="small dim" style="margin-top:8px">Glowsmith waits up to 30 s for a controller to boot after switching its outlet on; change that per controller in Settings.</p>`;
   box.querySelectorAll("[data-outlet]").forEach(sel => sel.addEventListener("change", async () => {
     const c = controllers.find(x => x.id === sel.dataset.outlet);
     const outlet = sel.value ? { entity_id: sel.value, bootWaitSec: c.outlet?.bootWaitSec ?? 30, offDelaySec: c.outlet?.offDelaySec ?? 5 } : null;
@@ -496,7 +496,7 @@ function heroArt() {
   try {
     [settings] = await Promise.all([api.settings.get(), loadControllers(), api.devices.list().then(d => { devices = d.devices; }).catch(() => {})]);
   } catch (e) {
-    body.innerHTML = `<div class="empty"><div class="empty-art">${icon("wifi-off", { size: 64 })}</div><div class="empty-title">Can't reach the studio server</div>
+    body.innerHTML = `<div class="empty"><div class="empty-art">${icon("wifi-off", { size: 64 })}</div><div class="empty-title">Can't reach the Glowsmith server</div>
       <p class="empty-text">${esc(e.message)}</p><div class="empty-actions"><button class="btn" type="button" onclick="location.reload()">${icon("refresh")}<span>Try again</span></button></div></div>`;
     document.querySelector(".setup-foot").hidden = true;
     return;

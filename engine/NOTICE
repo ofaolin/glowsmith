@@ -1,4 +1,4 @@
-WLED Studio — WLED engine (engine/, www/engine/wled-engine.wasm)
+Glowsmith — WLED engine (engine/, www/engine/wled-engine.wasm)
 =================================================================
 
 The WebAssembly engine is built from WLED's own source code:
@@ -25,7 +25,7 @@ Bundled third-party code (inside WLED's tree):
 Licence of this directory: the engine's own files (engine/src/*, the shim
 headers, glue.cpp, wled-engine.js, wledsim-wasm.js) and the built wasm are
 distributed under the EUPL-1.2 like the WLED sources they are combined with.
-The rest of WLED Studio stays MIT (see the repository LICENSE); it only talks
+The rest of Glowsmith stays MIT (see the repository LICENSE); it only talks
 to the engine through its JavaScript API.
 
 The WLED sources are not stored in this repository: engine/build.sh fetches

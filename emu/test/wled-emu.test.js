@@ -6,7 +6,7 @@ import net from "node:net";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { startEmulator, parseArgs } from "../wled-emu.js";
+import { startEmulator, parseArgs, VirtualWled } from "../wled-emu.js";
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 let emu, base;
@@ -269,4 +269,15 @@ test("ha-mock: /__mock/fail fails the next N calls, status 0 clears", async () =
     assert.equal((await fetch(u + "/api/", auth)).status, 500);
     assert.equal((await fetch(u + "/api/", auth)).status, 200);
   } finally { await m.close(); }
+});
+
+test("model gl-c-015wl-d: answers take ESP32 time, live view ~25 fps, flagged in /json/info", async () => {
+  const e = await startEmulator({ port: 0, name: "Gledopto", leds: 120, model: "gl-c-015wl-d", dataDir: fs.mkdtempSync(path.join(os.tmpdir(), "emu-gled-")) });
+  try {
+    const t0 = Date.now(); const info = await (await fetch(e.url + "/json/info")).json(); const ms = Date.now() - t0;
+    assert.equal(info.emulatedModel, "Gledopto GL-C-015WL-D");
+    assert.ok(ms >= 14, `answered in ${ms} ms; a real board takes tens of ms`);
+    assert.equal(e.maxConn, 10);
+    assert.throws(() => new VirtualWled({ model: "nope" }), /unknown model/);
+  } finally { await e.close(); }
 });

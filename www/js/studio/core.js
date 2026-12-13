@@ -1,4 +1,4 @@
-// WLED Studio — studio page: core: requests queue, cache, cross-device lock, studio file, effect metadata
+// Glowsmith — studio page: core: requests queue, cache, cross-device lock, studio file, effect metadata
 // Ported from the v1 single-page app (www/index.html). Classic script: the
 // studio files share one global scope and load in order (see studio.html).
 "use strict";
@@ -223,6 +223,10 @@ function renderStoreViews() {
 // Per-browser conveniences (where you were in a list); fine to lose.
 const ui = (() => { let d = {}; try { d = JSON.parse(localStorage.getItem("wledStudioUI") || "{}"); } catch {} return d; })();
 function saveUi() { try { localStorage.setItem("wledStudioUI", JSON.stringify(ui)); } catch {} }
+// Animated previews: on by default; Settings → Appearance (and the studio's Animate boxes) set it
+// for this browser. Same key as js/theme.js getAnimatePreviews().
+function animPref() { let v = null; try { v = localStorage.getItem("wledStudio:animate"); } catch {} return v === "on" ? true : v === "off" ? false : !matchMedia("(prefers-reduced-motion: reduce)").matches; }
+function setAnimPref(on) { try { localStorage.setItem("wledStudio:animate", on ? "on" : "off"); } catch {} }
 
 // ---------- how the lights really show colors ----------
 // WLED gamma-corrects colors before driving the LEDs (cfg light.gc.col, 2.8
@@ -282,7 +286,7 @@ const FIXED_CSS = {
 const fixedCss = fx => FIXED_CSS[fxName(fx)] || RAINBOW_CSS;
 const MODE_TIP = {
   yours: "Uses the colors you pick",
-  palette: "Draws its colors from a palette, not your color pickers. The studio sets it to a palette made from your colors; you can switch back to the effect's own colors",
+  palette: "Draws its colors from a palette, not your color pickers. The Forge sets it to a palette made from your colors; you can switch back to the effect's own colors",
   fixed: "Has its own built-in colors; your colors aren't used",
 };
 const palId = name => PAL.indexOf(name);

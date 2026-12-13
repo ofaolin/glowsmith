@@ -96,13 +96,13 @@ test("theme: picked in Settings, persists, and is on <html> before first paint",
   expect(ev).toBe("midnight");
 });
 
-test("first visit follows the device's light/dark setting until a theme is picked", async ({ newPage }) => {
-  const p = await newPage({ colorScheme: "light" });
-  await p.goto("/schedules.html");
-  await expect(p.locator("html")).toHaveAttribute("data-theme", "daylight");
-  const d = await newPage({ colorScheme: "dark" });
-  await d.goto("/schedules.html");
-  await expect(d.locator("html")).toHaveAttribute("data-theme", "midnight");
+test("first visit: Ember (the default), whatever the device's light/dark setting", async ({ newPage }) => {
+  for (const colorScheme of ["light", "dark"]) {
+    const p = await newPage({ colorScheme });
+    await p.goto("/schedules.html");
+    await expect(p.locator("html")).toHaveAttribute("data-theme", "ember");
+    await expect(p.locator('meta[name="theme-color"]')).toHaveAttribute("content", "#14110e");
+  }
 });
 
 test("dashboard header has no Add controller button", async ({ page }) => {

@@ -1,4 +1,4 @@
-/* WLED Studio — base: font, reset, typography, page layout and the app shell
+/* Glowsmith — base: font, reset, typography, page layout and the app shell
    (sidebar, phone top bar + bottom tab bar). Load after tokens.css, before components.css. */
 
 @font-face {
@@ -101,16 +101,24 @@ html { --sb-w: var(--sidebar-w); }
 html[data-sidebar=collapsed] { --sb-w: var(--rail-w); }
 @media (min-width: 761px) {
   html[data-sidebar] body { padding-left: var(--sb-w); }
+  /* the sidebar's place, painted before the shell's script builds it (no empty strip, then a pop) */
+  html[data-sidebar] body:not(:has(> .sidebar))::before {
+    content: ""; position: fixed; z-index: 44; inset: 0 auto 0 0; width: var(--sb-w); pointer-events: none;
+    background: radial-gradient(circle at 1px 1px, var(--dots) 1px, transparent 1.2px) 0 0 / 6px 6px, var(--chrome-bg);
+    border-right: 1px solid var(--line);
+  }
   html.sb-anim body { transition: padding-left var(--t) var(--ease); }
 }
 
 /* brand (pixel logo) — sidebar, phone top bar and the setup wizard */
 .brand { display: flex; align-items: center; gap: 10px; color: var(--text); flex: none; border-radius: var(--r); padding: 4px 2px; }
 .brand:hover { text-decoration: none; color: var(--text); }
-.brand-mark { width: 38px; height: 18px; image-rendering: pixelated; flex: none; }
+.brand-mark { width: 36px; height: 24px; image-rendering: pixelated; flex: none; }
 .brand-word { display: flex; flex-direction: column; gap: 3px; white-space: nowrap; }
 .brand-word b { font-family: var(--font-pixel); font-weight: 400; font-size: 16px; line-height: 1; letter-spacing: .02em; color: var(--brand-fg); -webkit-font-smoothing: none; }
-.brand-word b span { color: var(--brand-accent); }
+/* "GLOW" is the hot metal on the anvil: amber with a soft glow */
+.brand-word b span { color: var(--brand-glow, #ffb43a); text-shadow: 0 0 6px color-mix(in srgb, var(--brand-glow, #ffb43a) 55%, transparent); }
+.brand-word small { font-size: 10px; line-height: 1; color: var(--dim); letter-spacing: .08em; text-transform: uppercase; }
 
 /* ---------- sidebar ---------- */
 .sidebar {
@@ -136,7 +144,7 @@ html.sb-anim .sidebar { transition: width var(--t) var(--ease); }
 /* one row: nav links, the footer's buttons and status */
 .sb-item {
   position: relative; display: flex; align-items: center; gap: 12px; width: 100%; height: 36px; padding: 0 12px;
-  border: 0; border-radius: var(--r); background: none; color: var(--dim); font: 500 var(--fs-md)/1 var(--font);
+  border: 0; border-radius: var(--r); background: none; color: var(--dim); font: 500 var(--fs-md)/1.35 var(--font);   /* room for descenders (g, y): the text clips overflow */
   white-space: nowrap; overflow: hidden; text-align: left; cursor: pointer; flex: none;
   transition: color var(--t-fast) var(--ease), background var(--t-fast) var(--ease);
 }
@@ -150,6 +158,10 @@ html.sb-anim .sidebar { transition: width var(--t) var(--ease); }
 .sb-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; transition: opacity var(--t) var(--ease); }
 .sb-meta { color: var(--faint); font-size: var(--fs-sm); font-weight: 400; transition: opacity var(--t) var(--ease); }
 .sb-foot { margin-top: auto; padding: var(--s2) 12px var(--s3); border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 2px; }
+/* GitHub + Buy me a coffee, above the status/theme/collapse rows */
+.sb-links { display: flex; flex-direction: column; gap: 2px; padding-bottom: 4px; margin-bottom: 4px; border-bottom: 1px dashed var(--line); }
+.sb-coffee .icon { color: #e0a040; }
+.sb-coffee:hover .icon { color: #ffbf5a; }
 
 /* controller switcher + connection status, sidebar flavor */
 .sidebar .switcher { width: 100%; }

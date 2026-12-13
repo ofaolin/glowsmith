@@ -1,4 +1,4 @@
-// WLED Studio — server events (/api/events), ONE connection per browser, shared by all tabs.
+// Glowsmith — server events (/api/events), ONE connection per browser, shared by all tabs.
 //
 //   import { subscribe, onConnection, connectionState } from "./sse.js";
 //   const off = subscribe("status", status => …);   // returns an unsubscribe function

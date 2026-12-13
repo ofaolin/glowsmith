@@ -8,6 +8,7 @@
 //        [--data DIR]       presets.json + uploaded files (per controller: DIR/<port>); default: a temp dir
 //        [--www DIR]        also serve this directory (e.g. www/) for same-origin testing
 //        [--matrix WxH]     (per controller) 2D panel
+//        [--model ID]       behave like a real board (see MODELS), e.g. gl-c-015wl-d
 //        [--host 127.0.0.1] listen address
 //
 // API: /json, /json/state (GET/POST), /json/info, /json/si, /json/eff, /json/fxdata,
@@ -23,7 +24,17 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createEngine, loadEngineModule } from "../www/engine/wled-engine.js";
 
-const LIVE_INTERVAL = 50;          // ms between live-view frames (~20 fps)
+// Live view like WLED's ws.cpp: a frame every WS_LIVE_INTERVAL (40 ms, ~25 fps) when the socket's
+// queue is free, retried 20 ms later when it isn't. The effects themselves run at the target
+// refresh rate (42 fps by default; 0-250 in LED settings), inside the wasm engine.
+const LIVE_INTERVAL = 40, LIVE_RETRY = 20;
+// Real boards. GL-C-015WL-D: Gledopto's ESP32 WLED controller with a microphone (5-24 V, rated
+// 800 LEDs, data on GPIO16). What changes against the plain emulator: answers take Wi-Fi + ESP32
+// time (a few tens of ms, now and then a few hundred), lwIP's ~10 sockets, and the mic (sound-
+// reactive effects move, from simulated audio).
+export const MODELS = {
+  "gl-c-015wl-d": { label: "Gledopto GL-C-015WL-D", latency: [15, 70], slow: [0.03, 150, 350], maxConn: 10, audio: "simulate", maxLeds: 800, pin: 16 },
+};
 const BOOT_MS = 2000;              // power on -> serving again
 const MIME = { ".json": "application/json", ".htm": "text/html", ".html": "text/html", ".js": "application/javascript", ".mjs": "application/javascript",
   ".css": "text/css", ".png": "image/png", ".svg": "image/svg+xml", ".ico": "image/x-icon", ".txt": "text/plain", ".wasm": "application/wasm",
@@ -116,9 +127,12 @@ function parseMultipart(body, contentType) {
 
 // ------------------------------------------------------------- controller ---
 export class VirtualWled {
-  constructor({ port = 0, host = "127.0.0.1", name = "WLED", leds = 30, flaky = false, dataDir, www = null, matrix = null, maxConn, log = () => {} }) {
+  constructor({ port = 0, host = "127.0.0.1", name = "WLED", leds = 30, flaky = false, dataDir, www = null, matrix = null, maxConn, model = null, log = () => {} }) {
     Object.assign(this, { port, host, name: String(name).slice(0, 32), leds: Math.max(1, Math.min(leds | 0 || 30, 16384)), flaky, dataDir, www, matrix, log });
-    this.maxConn = maxConn ?? (flaky ? 4 : 64);
+    this.model = model ? MODELS[String(model).toLowerCase()] || null : null;
+    if (model && !this.model) throw new Error(`unknown model ${model} (known: ${Object.keys(MODELS).join(", ")})`);
+    if (this.model && this.leds > this.model.maxLeds) log(`wled-emu: ${this.name}: ${this.leds} LEDs is more than the ${this.model.label} is rated for (${this.model.maxLeds})`);
+    this.maxConn = maxConn ?? (flaky ? 4 : this.model?.maxConn ?? 64);
     this.power = true; this.booting = false;
     this.sockets = new Set(); this.ws = new Set(); this.liveClient = null;
     this.stats = this._freshStats();
@@ -151,13 +165,13 @@ export class VirtualWled {
     await new Promise((resolve, reject) => { this.server.once("error", reject); this.server.listen(this.port, this.host, () => { this.server.off("error", reject); resolve(); }); });
     this.port = this.server.address().port;
     this.timer = setInterval(() => this._tick(), 100); this.timer.unref?.();
-    this.liveTimer = setInterval(() => this._live(), LIVE_INTERVAL); this.liveTimer.unref?.();
-    this.log(`wled-emu: ${this.name} (${this.leds} LEDs, WLED ${this.eng.version}) on ${this.url}${this.flaky ? " [flaky]" : ""}`);
+    this._scheduleLive(LIVE_INTERVAL);
+    this.log(`wled-emu: ${this.name} (${this.leds} LEDs, WLED ${this.eng.version}${this.model ? ", " + this.model.label : ""}) on ${this.url}${this.flaky ? " [flaky]" : ""}`);
     return this;
   }
 
   async close() {
-    clearInterval(this.timer); clearInterval(this.liveTimer); clearTimeout(this.bootTimer);
+    clearInterval(this.timer); clearTimeout(this.liveTimer); this.liveTimer = null; this.closed = true; clearTimeout(this.bootTimer);
     for (const w of this.ws) w.close(1001);
     for (const s of this.sockets) s.destroy();
     await new Promise(r => this.server ? this.server.close(() => r()) : r());
@@ -165,7 +179,7 @@ export class VirtualWled {
 
   // a fresh "boot": state is lost, presets survive (like a real power cycle)
   async _boot() {
-    this.eng = await createEngine({ ledCount: this.leds, matrix: this.matrix, now: Date.now(), seed: crypto.randomInt(1, 2 ** 31) });
+    this.eng = await createEngine({ ledCount: this.leds, matrix: this.matrix, now: Date.now(), seed: crypto.randomInt(1, 2 ** 31), ...(this.model?.audio ? { audio: this.model.audio } : {}) });
     this.eng.setClock(Math.floor(Date.now() / 1000) - new Date().getTimezoneOffset() * 60);
     this.pl = null; this.liveClient = null; this.bootTime = Date.now();
     this.errorFlag = 0;
@@ -235,6 +249,11 @@ export class VirtualWled {
     let counted = true;
     const done = () => { if (counted) { counted = false; this.inflight--; } };
     res.once("finish", done); res.once("close", done);
+    if (this.model && !this.flaky) {        // Wi-Fi + the ESP32's own time to answer
+      const [a, b] = this.model.latency, [p, s0, s1] = this.model.slow;
+      await sleep(Math.random() < p ? s0 + Math.random() * (s1 - s0) : a + Math.random() * (b - a));
+      if (!this.serving) { req.socket.destroy(); return; }
+    }
     if (this.flaky) {
       await sleep(50 + Math.random() * 350);
       if (!this.serving) { req.socket.destroy(); return; }
@@ -302,7 +321,7 @@ export class VirtualWled {
       arch: "esp32", core: "v4.4.8", clock: 240, flash: 4, lwip: 0, freeheap: 163840, uptime: up,
       time: new Date().toISOString().slice(0, 19).replace("T", ", "), opt: 79, brand: "WLED", product: "FOSS",
       mac: this.mac, ip: this.host === "0.0.0.0" ? "127.0.0.1" : this.host,
-      emulator: true,
+      emulator: true, ...(this.model ? { emulatedModel: this.model.label } : {}),
     };
   }
 
@@ -573,11 +592,12 @@ export class VirtualWled {
   }
 
   // live view: render only while someone asked for it (ws.cpp handleWs/sendLiveLedsWs)
+  _scheduleLive(ms) { if (!this.closed) { this.liveTimer = setTimeout(() => this._scheduleLive(this._live() === false ? LIVE_RETRY : LIVE_INTERVAL), ms); this.liveTimer.unref?.(); } }
   _live() {
     const c = this.liveClient;
     if (!c || !this.serving) return;
     if (!c.open) { this.liveClient = null; return; }
-    if (c.queued() > 64 * 1024) return;               // only send if the queue is free
+    if (c.queued() > 0) return false;                 // only send if the queue is free; try again in 20 ms
     this.eng.render(Date.now());
     c.send(this.eng.liveFrame());
     this.stats.liveFrames++;
@@ -598,6 +618,7 @@ export function parseArgs(argv) {
     else if (a === "--leds") (cur || (ctrls.push(cur = { port: 9101 }), cur)).leds = +v();
     else if (a === "--matrix") { const [w, h] = String(v()).split(/x/i).map(Number); (cur || (ctrls.push(cur = { port: 9101 }), cur)).matrix = { w, h }; }
     else if (a === "--flaky") g.flaky = true;
+    else if (a === "--model") (cur || (ctrls.push(cur = { port: 9101 }), cur)).model = v();
     else if (a === "--data") g.data = v();
     else if (a === "--www") g.www = v();
     else if (a === "--host") g.host = v();
@@ -617,7 +638,7 @@ async function main() {
   const emus = [];
   for (const [i, c] of args.ctrls.entries()) {
     emus.push(await startEmulator({
-      port: c.port, host: args.host, name: c.name || (args.ctrls.length > 1 ? `WLED ${i + 1}` : "WLED"), leds: c.leds || 30, matrix: c.matrix,
+      port: c.port, host: args.host, name: c.name || (args.ctrls.length > 1 ? `WLED ${i + 1}` : "WLED"), leds: c.leds || 30, matrix: c.matrix, model: c.model,
       flaky: args.flaky, dataDir: path.join(base, String(c.port)), www: args.www ? path.resolve(args.www) : null, log: m => console.log(m),
     }));
   }

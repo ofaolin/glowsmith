@@ -1,4 +1,4 @@
-/* WLED Studio design tokens — shared by every page.
+/* Glowsmith design tokens — shared by every page.
 
    Themes: <html data-theme="midnight|graphite|aurora|ember|daylight"> (set before
    first paint by the inline script in each page's <head>; js/theme.js changes it).
@@ -299,6 +299,7 @@
   --bad-fg: #9b1c2a;
   --bad-ink: #ffffff;
   --brand-fg: #13161c;
+  --brand-glow: #c8660a;
   --brand-accent: #2463d8;
   --dots: #1a20300b;
   --knob: #ffffff;

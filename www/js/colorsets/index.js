@@ -1,4 +1,4 @@
-// WLED Studio — color-set catalog for ES modules (and Node: the files only touch globalThis).
+// Glowsmith — color-set catalog for ES modules (and Node: the files only touch globalThis).
 //
 //   import { HOLIDAYS, TEAMS, LEAGUES, resolve, studioGroups, ledColors, ... } from "./colorsets/index.js";
 //

@@ -1,4 +1,4 @@
-// WLED Studio — studio page: popups, header controls, startup
+// Glowsmith — studio page: popups, header controls, startup
 // Ported from the v1 single-page app (www/index.html). Classic script: the
 // studio files share one global scope and load in order (see studio.html).
 "use strict";
@@ -32,7 +32,7 @@ async function start() {
     const info = await api("/json/info");
     renderPowerChip(info);
     COUNT = info.leds.count; MAXSEG = info.leds.maxseg || 32;
-    document.title = (info.name ? info.name + " · " : "") + "Studio · WLED Studio";
+    document.title = (info.name ? info.name + " · " : "") + "Forge · Glowsmith";
     // effect + palette names and settings: from the cache unless the firmware changed
     const key = [info.ver, info.vid, info.fxcount, info.palcount].join("|");
     let meta = cache.meta && cache.meta.key === key && cache.meta.eff ? cache.meta : null;
@@ -98,7 +98,7 @@ function showStartupError(e) {
   const off = !!e.poweredOff;
   box.hidden = false;
   if (CTL_UNKNOWN) {
-    box.querySelector("[data-title]").textContent = "This controller isn't in the studio";
+    box.querySelector("[data-title]").textContent = "This controller isn't in Glowsmith";
     box.querySelector("[data-msg]").textContent = "It may have been removed. Pick another one on the dashboard, or add it in Settings.";
     box.querySelector("[data-power]").hidden = true; $("#startup-retry").hidden = true;
     box.querySelector('a[href="index.html"]')?.classList.add("btn-primary");

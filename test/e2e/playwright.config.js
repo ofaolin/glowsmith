@@ -1,4 +1,4 @@
-// WLED Studio end-to-end tests: real server + virtual controllers + mock Home
+// Glowsmith end-to-end tests: real server + virtual controllers + mock Home
 // Assistant, headless Chromium. `npm test` runs everything (incl. the 10 min
 // soak; SOAK_MIN=2 shortens it). See README.md in this folder.
 import { defineConfig, devices } from "@playwright/test";

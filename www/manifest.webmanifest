@@ -1,13 +1,13 @@
 {
-  "name": "WLED Studio",
-  "short_name": "WLED Studio",
+  "name": "Glowsmith for WLED",
+  "short_name": "Glowsmith",
   "description": "Scenes, schedules and layouts for every WLED controller in the house",
   "id": "/",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#0c0e13",
-  "theme_color": "#0f121a",
+  "background_color": "#14110e",
+  "theme_color": "#14110e",
   "icons": [
     { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
     { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" },

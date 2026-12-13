@@ -50,7 +50,7 @@ export function openControllerDialog({ controller = null, onSaved, host: preHost
       <section class="stack gap-3" data-outlet-sec>
         <div class="form-row" style="min-height:0">
           <div class="form-row-text"><div class="form-row-title">Smart outlet</div>
-            <div class="form-row-sub">A Home Assistant switch that powers this controller. The studio turns it on before using the lights and off after.</div></div>
+            <div class="form-row-sub">A Home Assistant switch that powers this controller. Glowsmith turns it on before using the lights and off after.</div></div>
           <input type="checkbox" class="switch" role="switch" data-outlet-on aria-label="Use a smart outlet" ${c.outlet ? "checked" : ""}>
         </div>
         <div class="stack gap-3" data-outlet-fields ${c.outlet ? "" : "hidden"}>

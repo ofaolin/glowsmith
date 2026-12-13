@@ -1,8 +1,8 @@
-# WLED Studio v2: one Node process (no npm dependencies) serving the web app,
+# Glowsmith for WLED: one Node process (no npm dependencies) serving the web app,
 # the /api, the /c/:id controller proxy and the scheduler.
 FROM node:22-alpine
 
-LABEL org.opencontainers.image.title="WLED Studio" \
+LABEL org.opencontainers.image.title="Glowsmith for WLED" \
       org.opencontainers.image.description="A web app for WLED controllers: scenes, schedules, layouts and Home Assistant outlets" \
       org.opencontainers.image.source="https://github.com/ofaolin/wled-studio" \
       org.opencontainers.image.licenses="MIT"

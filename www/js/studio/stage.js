@@ -161,6 +161,7 @@ const st = {
   sel: new Set(),
   brush: normHex(lsGet("brush")) || "ff0000",
   layouts: [], items: [], composed: null, hasLayouts: false, ctlColor: null,
+  loading: false,                // waiting for the first layouts answer (nothing drawn yet: no grid that flips to the drawing)
   pick: null, flash: null, gesture: null, hoverLed: -1,
   userView: false,               // the user panned / zoomed: keep their view on resize (Fit resets it)
   focusMask: null, focusKey: "",
@@ -198,7 +199,7 @@ function ensureDom() {
 }
 
 function renderTools() {
-  const t = st.tool, layoutMode = st.mode === "layout";
+  const t = st.tool, layoutMode = st.mode === "layout" || st.loading;   // loading: the drawing's tools, so the bar doesn't change when it arrives
   const quick = quickColors();
   toolsEl.innerHTML = `
     <div class="segmented stg-toolset" role="group" aria-label="Tool">
@@ -216,7 +217,7 @@ function renderTools() {
     <div class="segmented stg-viewset" role="group" aria-label="Show">
       ${viewBtn("draft", "Draft", "Your draft build")}${viewBtn("live", "Live", "What the lights are showing now")}${viewBtn("split", "Both", "Draft and live side by side")}
     </div>
-    ${st.hasLayouts ? `<div class="segmented stg-shapeset" role="group" aria-label="Draw as">
+    ${st.hasLayouts || st.loading ? `<div class="segmented stg-shapeset" role="group" aria-label="Draw as">
       <button type="button" data-shape="layout" aria-pressed="${!st.prefStrip}" title="The lights on the shapes drawn in the layout editor">Shape</button>
       <button type="button" data-shape="strip" aria-pressed="${st.prefStrip}" title="Every LED as a box, in order">Strip</button></div>` : ""}
     <button type="button" class="stg-animbtn" data-animbtn aria-pressed="${!!gAnimateFlag()}" title="Animate: play the draft's effects here, using WLED's own effect code">${pxIcon("play")}<span class="stg-lbl">Animate</span></button>
@@ -376,11 +377,15 @@ async function reload() {
     st.composed = composeView(st.items, res.byId, { name: "Lights" });
     st.labels = st.layouts.length > 1 ? st.items.map(it => { const L = res.byId.get(it.layoutId); return L ? { text: L.name, corners: itemCorners(it, localBounds(L, false)) } : null; }).filter(Boolean) : null;
   } else { st.composed = null; st.labels = null; }
-  if (had !== st.hasLayouts) renderTools();
+  const wasLoading = st.loading;
+  if (CID) lsSet("hadLayouts", st.hasLayouts ? "1" : "0");
+  st.loading = false; clearTimeout(st.loadingT);
+  if (had !== st.hasLayouts || wasLoading) renderTools();
   applyMode(true);
 }
 
 function applyMode(layoutChanged) {
+  if (st.loading) { panesEl.hidden = true; stripWrap.hidden = true; hintEl.hidden = true; return; }
   const mode = st.hasLayouts && !st.prefStrip ? "layout" : "strip";
   const switched = mode !== st.mode;
   st.mode = mode;
@@ -404,14 +409,14 @@ function applyMode(layoutChanged) {
   requestPaint(true);
 }
 function cssVar(n) { try { return getComputedStyle(document.documentElement).getPropertyValue(n).trim(); } catch { return ""; } }
-// strip colors, read once per theme (drawStrip runs at 30 fps while animating; getComputedStyle each frame isn't free)
+// strip colors, read once per theme (drawStrip runs at 60 fps while animating; getComputedStyle each frame isn't free)
 let stripTok = null;
 function stripTheme() {
   return stripTok || (stripTok = { bg: cssVar("--canvas-bg") || "#0c0e13", off: cssVar("--led-off") || "#1a1f29", sel: cssVar("--canvas-select") || "#6aa8ff", lab: cssVar("--canvas-label-fg") || "#b4bac6" });
 }
 
 function renderHint() {
-  const show = st.mode === "strip" && !st.hasLayouts;
+  const show = !st.loading && st.mode === "strip" && !st.hasLayouts;
   hintEl.hidden = !show;
   if (!show) return;
   hintEl.innerHTML = DIRECT || !CID
@@ -473,7 +478,7 @@ function onLiveFrame(f) {
     if (st.view === "split" && liveView) liveView.setFrame(CID || "", f, n);
   } else if (st.view !== "draft") requestPaint();
 }
-// rAF-batched repaint; keeps running ~30 fps while the draft animates
+// rAF-batched repaint; keeps running ~60 fps while the draft animates
 function requestPaint(force) {
   if (force) lastT = 0;
   if (raf) return;
@@ -483,7 +488,7 @@ function tick(ts) {
   raf = 0;
   if (document.hidden) return;
   const anim = gAnimating() && st.view !== "live";
-  if (!anim || !lastT || ts - lastT >= 33) { lastT = ts || 1; paintDraft(); }
+  if (!anim || !lastT || ts - lastT >= 12) { lastT = ts || 1; paintDraft(); }
   if (anim) raf = requestAnimationFrame(tick);
 }
 document.addEventListener("visibilitychange", () => { if (!document.hidden) requestPaint(true); });
@@ -936,11 +941,15 @@ function onKey(e) {
 /* ------------------------------------------------------------------ boot */
 function boot() {
   if (!ensureDom()) return;
+  // Had a drawing last time: show nothing (just the canvas color) until the layouts are in,
+  // rather than the LED grid that would flip to the drawing a moment later. At most 3 s.
+  st.loading = !DIRECT && !!CID && !st.prefStrip && lsGet("hadLayouts") !== "0";
+  if (st.loading) st.loadingT = setTimeout(() => { if (st.loading) { st.loading = false; renderTools(); applyMode(true); } }, 3000);
   renderTools(); wireTools(); wireStrip(); wireSelbar();
   new ResizeObserver(onCanvasResize).observe(canvasEl);
   addEventListener("keydown", onKey);
   root.dataset.mode = st.mode;
-  panesEl.hidden = true; stripWrap.hidden = false; renderHint();
+  panesEl.hidden = true; stripWrap.hidden = st.loading; renderHint();
   const sb = SB();
   if (sb) {
     sb.onChange?.(() => { refreshFocusMask(); renderSelbar(); requestPaint(); });

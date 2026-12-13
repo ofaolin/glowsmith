@@ -1,5 +1,5 @@
 // Settings: controllers, Home Assistant, Home Assistant devices, location, color sets (holidays + teams), about.
-import { mountShell } from "./shell.js";
+import { mountShell, openCoffee } from "./shell.js";
 import { api } from "./api.js";
 import { subscribe } from "./sse.js";
 import { icon, esc, h, toast, fmt, withBusy, confirmDialog, debounce } from "./ui.js";
@@ -9,7 +9,7 @@ import { deviceIcon, statusLabel } from "./device-util.js";
 import { sunTimes } from "./sun.js";
 import { holidayPicker, teamPicker, saveColorSets } from "./colorset-picker.js";
 import { resolve } from "./colorsets/index.js";
-import { THEMES, getTheme, setTheme, isCollapsed, setCollapsed } from "./theme.js";
+import { THEMES, getTheme, setTheme, isCollapsed, setCollapsed, getAnimatePreviews, setAnimatePreviews } from "./theme.js";
 
 const setupAgain = h("a", { class: "btn btn-subtle", href: "setup.html?step=welcome", "data-setup-again": "" }); setupAgain.innerHTML = `${icon("sparkle")}<span>Run setup again</span>`;
 const main = mountShell({ page: "settings", title: "Settings", subtitle: "Controllers, Home Assistant, your location, color sets and appearance.", actions: [setupAgain] });
@@ -19,12 +19,12 @@ main.insertAdjacentHTML("beforeend", `
     <nav class="settings-nav" aria-label="Settings sections">${SECTIONS.map(([id, n, ic]) => `<a href="#${id}" data-sec="${id}">${icon(ic)}<span>${n}</span></a>`).join("")}</nav>
     <div class="settings-sections">
       <section class="settings-sec" id="controllers" aria-labelledby="h-ctl">
-        <div class="sec-head"><div><h2 id="h-ctl">Controllers</h2><p class="sec-sub">Every WLED controller the studio manages. Drag to reorder.</p></div>
+        <div class="sec-head"><div><h2 id="h-ctl">Controllers</h2><p class="sec-sub">Every WLED controller Glowsmith manages. Drag to reorder.</p></div>
           <button class="btn btn-primary" type="button" data-add>${icon("plus")}<span>Add controller</span></button></div>
         <div class="list" id="ctl-list" aria-busy="true">${[0, 1].map(() => `<div class="ctl-row"><span></span><span class="sk-block" style="height:28px"></span><div><div class="sk-line" style="width:40%"></div><div class="sk-line" style="width:60%;margin-top:8px"></div></div></div>`).join("")}</div>
       </section>
       <section class="settings-sec" id="ha" aria-labelledby="h-ha">
-        <div class="sec-head"><div><h2 id="h-ha">Home Assistant</h2><p class="sec-sub">Lets the studio switch smart outlets that power your controllers.</p></div></div>
+        <div class="sec-head"><div><h2 id="h-ha">Home Assistant</h2><p class="sec-sub">Lets Glowsmith switch smart outlets that power your controllers.</p></div></div>
         <form class="card card-pad stack gap-4" id="ha-form" novalidate>
           <div class="form-grid">
             <div class="field"><label class="field-label" for="ha-url">URL</label><input id="ha-url" class="input" type="url" placeholder="http://homeassistant.local:8123" autocomplete="off" spellcheck="false"></div>
@@ -56,7 +56,7 @@ main.insertAdjacentHTML("beforeend", `
         </form>
       </section>
       <section class="settings-sec" id="colorsets" aria-labelledby="h-cs">
-        <div class="sec-head"><div><h2 id="h-cs">Color sets</h2><p class="sec-sub">The holidays and teams whose colors the studio's pattern builder offers. Changes save right away.</p></div>
+        <div class="sec-head"><div><h2 id="h-cs">Color sets</h2><p class="sec-sub">The holidays and teams whose colors the Forge's pattern builder offers. Changes save right away.</p></div>
           <span class="small dim" id="cs-state" aria-live="polite"></span></div>
         <div class="tabs" role="tablist" aria-label="Color sets">
           <button class="tab" role="tab" id="cs-tab-h" aria-controls="cs-holidays" aria-selected="true" data-cstab="holidays">${icon("calendar")}<span>Holidays</span> <span class="badge" id="cs-nh"></span></button>
@@ -66,7 +66,7 @@ main.insertAdjacentHTML("beforeend", `
         <div class="card card-pad cs-panel" id="cs-teams" role="tabpanel" aria-labelledby="cs-tab-t" hidden></div>
       </section>
       <section class="settings-sec" id="appearance" aria-labelledby="h-app">
-        <div class="sec-head"><div><h2 id="h-app">Appearance</h2><p class="sec-sub">How the studio looks in this browser. LED strips and layouts stay on dark in every theme, so the lights read true.</p></div></div>
+        <div class="sec-head"><div><h2 id="h-app">Appearance</h2><p class="sec-sub">How Glowsmith looks in this browser. LED strips and layouts stay on dark in every theme, so the lights read true.</p></div></div>
         <div class="card card-pad stack gap-4">
           <div class="theme-grid" role="radiogroup" aria-labelledby="h-app-theme"><span class="sr-only" id="h-app-theme">Theme</span>
             ${THEMES.map(t => `<label class="theme-card">
@@ -77,12 +77,14 @@ main.insertAdjacentHTML("beforeend", `
                   <span class="tp-card"><span class="tp-strip">${["#ff3030", "#ff9a1a", "#ffe14a", "#2bff6a", "#2bd4ff", "#4d6bff", "#c04dff", "#ff40c0"].map(c => `<i style="--c:${c}"></i>`).join("")}</span>
                     <span class="tp-row"><i class="tp-btn"></i><i class="tp-line"></i><i class="tp-dot"></i></span></span></span>
               </span>
-              <span class="theme-meta"><span class="theme-name">${t.name}${t.id === "midnight" ? ` <span class="badge badge-outline">Default</span>` : ""}</span><span class="theme-note">${t.note}</span></span>
+              <span class="theme-meta"><span class="theme-name">${t.name}${t.id === "ember" ? ` <span class="badge badge-outline">Default</span>` : ""}</span><span class="theme-note">${t.note}</span></span>
               <span class="theme-check">${icon("check")}</span>
             </label>`).join("")}
           </div>
           <div class="form-row"><div class="form-row-text"><label class="form-row-title" for="sb-compact">Compact sidebar</label><div class="form-row-sub">Show the sidebar as a rail of icons. <kbd>Ctrl</kbd> + <kbd>\\</kbd> switches it on any page.</div></div>
             <input type="checkbox" class="switch" role="switch" id="sb-compact"></div>
+          <div class="form-row"><div class="form-row-text"><label class="form-row-title" for="anim-prev">Animate effect previews</label><div class="form-row-sub">Play effects in the Forge's drawing and in the effect picker, the way they run on the lights. Turn off to save battery on phones and tablets.</div></div>
+            <input type="checkbox" class="switch" role="switch" id="anim-prev"></div>
         </div>
       </section>
       <section class="settings-sec" id="about" aria-labelledby="h-about">
@@ -90,10 +92,11 @@ main.insertAdjacentHTML("beforeend", `
         <div class="card card-pad row gap-4 wrap">
           <img class="about-logo" src="icon.svg" alt="" width="64" height="64">
           <div class="grow stack gap-2">
-            <div><b>WLED Studio</b> <span class="badge badge-outline" id="ver">…</span></div>
-            <p class="small dim">Scenes, schedules and layouts for every WLED controller in the house. Effects previews use WLED's own effect code (EUPL-1.2); the studio is MIT licensed.</p>
+            <div><b>Glowsmith</b> <span class="dim">for WLED</span> <span class="badge badge-outline" id="ver">…</span></div>
+            <p class="small dim">Scenes, schedules and layouts for every WLED controller in the house. Effects previews use WLED's own effect code (EUPL-1.2); Glowsmith is MIT licensed.</p>
             <dl class="kv" id="about-kv"></dl>
-            <div class="row wrap small"><a href="https://github.com/ofaolin/wled-studio" target="_blank" rel="noopener">Source code ${icon("external")}</a><span class="faint">·</span>
+            <div class="row wrap small"><a href="https://github.com/ofaolin/wled-studio" target="_blank" rel="noopener">${icon("github")} Source code ${icon("external")}</a><span class="faint">·</span>
+              <button class="btn btn-xs btn-subtle" type="button" data-coffee>${icon("coffee")} Buy me a coffee</button><span class="faint">·</span>
               <a href="https://kno.wled.ge" target="_blank" rel="noopener">WLED docs ${icon("external")}</a><span class="faint">·</span><a href="fonts/Silkscreen-OFL.txt">Font license</a></div>
           </div>
         </div>
@@ -116,11 +119,13 @@ navLinks[0].setAttribute("aria-current", "true");
 const syncAppearance = () => {
   for (const r of main.querySelectorAll("[data-theme-pick]")) r.checked = r.value === getTheme();
   $("#sb-compact").checked = isCollapsed();
+  $("#anim-prev").checked = getAnimatePreviews();
 };
 syncAppearance();
 main.addEventListener("change", e => {
   if (e.target.matches("[data-theme-pick]")) setTheme(e.target.value);
   if (e.target.id === "sb-compact") setCollapsed(e.target.checked);
+  if (e.target.id === "anim-prev") { setAnimatePreviews(e.target.checked); toast(e.target.checked ? "Effect previews will animate" : "Effect previews stay still", { kind: "success" }); }
 });
 document.addEventListener("themechange", syncAppearance);
 document.addEventListener("sidebarchange", syncAppearance);
@@ -147,6 +152,7 @@ function statusInner(c) {
   return `<span class="status-dot" data-state="offline"></span>Offline${s.error ? " · " + esc(s.error) : ""}`;
 }
 function renderControllers() {
+  renderAbout();
   const box = $("#ctl-list"); box.setAttribute("aria-busy", "false");
   if (!controllers.length) {
     box.outerHTML = `<div id="ctl-list" class="empty compact"><div class="empty-art">${icon("controller", { size: 64 })}</div><div class="empty-title">No controllers yet</div>
@@ -188,7 +194,7 @@ $("#ctl-list").addEventListener("click", async e => {
     api.controllers.status(c.id).then(s => { statuses[c.id] = s; renderControllers(); }).catch(() => {});
   }
   if (e.target.closest("[data-del]")) {
-    if (!(await confirmDialog({ title: `Remove ${c.name}?`, message: "The studio stops managing it. The controller itself, its presets and settings are not changed. Schedules that use it will skip it.", confirmLabel: "Remove", danger: true }))) return;
+    if (!(await confirmDialog({ title: `Remove ${c.name}?`, message: "Glowsmith stops managing it. The controller itself, its presets and settings are not changed. Schedules that use it will skip it.", confirmLabel: "Remove", danger: true }))) return;
     try { await api.controllers.remove(c.id); toast(`Removed ${c.name}`); loadControllers(); } catch (err) { toast(err.message, { kind: "error" }); }
   }
 });
@@ -409,9 +415,24 @@ csTabs.forEach((b, i) => {
 });
 
 /* ------------------------------------------- about */
+// Versions: the studio's own, the WLED release its effect previews run, and what each controller runs
+let health = null;
+function renderAbout() {
+  if (!health) return;
+  const byVer = new Map();
+  for (const c of controllers) { const v = statuses[c.id]?.info?.ver; if (v) byVer.set(v, [...(byVer.get(v) || []), c.name]); }
+  const ctl = [...byVer].map(([v, names]) => `WLED ${esc(v)} <span class="dim">· ${esc(names.join(", "))}</span>`).join("<br>");
+  const html = `<dt>Studio</dt><dd>v${esc(health.version || "?")}</dd>` +
+    (health.engine ? `<dt>Effect previews</dt><dd title="WLED's own effect code, compiled for the browser (commit ${esc(health.engine.commit)})">WLED ${esc(health.engine.wled)}</dd>` : "") +
+    (ctl ? `<dt>Controllers</dt><dd>${ctl}</dd>` : "") +
+    `<dt>Server</dt><dd>running ${esc(fmt.duration((health.uptime || 0) * 1000))}${health.node ? ` <span class="dim">· Node ${esc(health.node)}</span>` : ""}</dd>`;
+  const kv = $("#about-kv"); if (kv.__html !== html) { kv.__html = html; kv.innerHTML = html; }
+}
+main.querySelector("[data-coffee]")?.addEventListener("click", openCoffee);
 api.health().then(r => {
+  health = r;
   $("#ver").textContent = "v" + (r.version || "?");
-  $("#about-kv").innerHTML = `<dt>Server</dt><dd>running ${esc(fmt.duration((r.uptime || 0) * 1000))}</dd>`;
+  renderAbout();
 }).catch(() => { $("#ver").textContent = "offline"; });
 
 subscribe("status", s => { if (s?.id) { statuses[s.id] = s; if (!document.querySelector(".dragging")) renderControllers(); } });

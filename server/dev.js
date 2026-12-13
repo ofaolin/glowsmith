@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Local development without Docker (npm run dev):
-//   3 virtual controllers (9101-9103) + mock Home Assistant (9200) + the studio (8080),
+//   4 virtual controllers (9101-9104, one a 16x16 matrix) + mock Home Assistant (9200) + the studio (8080),
 //   data in ./.dev-data, seeded on first run with the controllers, their
 //   outlets, the Home Assistant settings and a few Home Assistant devices
 //   (the mock's Govee strips, Hue lamp and patio plug; seeded once devices.json is missing).
@@ -29,6 +29,7 @@ const CONTROLLERS = [
   { id: "c_roof", name: "Roofline", port: 9101, leds: 300, color: "#6aa8ff", outlet: "switch.roofline_outlet" },
   { id: "c_tree", name: "Tree", port: 9102, leds: 200, color: "#7be0a0", outlet: "switch.tree_outlet" },
   { id: "c_prch", name: "Porch", port: 9103, leds: 60, color: "#ffb86a", outlet: null },
+  { id: "c_mtrx", name: "Matrix", port: 9104, leds: 256, color: "#d49bff", outlet: null, matrix: "16x16" },
 ];
 
 // Home Assistant devices, on the mock's demo entities (emu/ha-mock.js DEMO_ENTITIES)
@@ -98,7 +99,7 @@ await seed();
 if (!seedOnly) {
   process.on("SIGINT", () => stop(0));
   process.on("SIGTERM", () => stop(0));
-  const emuArgs = CONTROLLERS.flatMap(c => ["--port", String(c.port), "--name", c.name, "--leds", String(c.leds)]);
+  const emuArgs = CONTROLLERS.flatMap(c => ["--port", String(c.port), "--name", c.name, "--leds", String(c.leds), ...(c.matrix ? ["--matrix", c.matrix] : []), "--model", "gl-c-015wl-d"]);   // like the Gledopto boxes in use
   if (fs.existsSync(path.join(ROOT, "emu/wled-emu.js"))) run("emu", "emu/wled-emu.js", emuArgs);
   else console.warn("dev: emu/wled-emu.js not found, starting without virtual controllers");
   run("ha", "emu/ha-mock.js", ["--port", "9200", "--token", "test",

@@ -194,7 +194,7 @@ test("teams: search, league filter, add two, remove one", async ({ page }) => {
 
 test("done: summary, onboarded, links", async ({ page }) => {
   await page.goto("/setup.html?step=done");
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Your studio is ready");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Glowsmith is ready");
   const sum = page.locator("[data-summary]");
   await expect(sum).toContainText("Roofline");
   await expect(sum).toContainText("Denver Broncos");

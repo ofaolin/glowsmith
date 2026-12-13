@@ -1,4 +1,4 @@
-// WLED Studio — studio page: color sets and the pattern editor (a layer's
+// Glowsmith — studio page: color sets and the pattern editor (a layer's
 // "Pattern" look, shown in the layer editor). Classic script: the studio files
 // share one global scope and load in order (see studio.html).
 "use strict";
@@ -59,10 +59,23 @@ const strip = cs => `<span class="strip">${cs.map(c => `<i style="background:${c
 // the selected layers use a palette somewhere (an effect with a palette, also a pattern's effect)
 const selUsesPalette = () => { const sel = typeof edSel === "function" ? edSel() : []; return sel.some(l => kindOf(l) !== "paint" && kindOf(l) !== "custom" && meta(l.fx).pal); };
 const groupsHtml = (withPal = false) => [...Object.keys(SETS), "★ My sets", ...(withPal ? [WLED_PALS] : [])].map(g => `<button class="gi${g === setGroup ? " sel" : ""}${g === WLED_PALS ? " palg" : ""}" type="button" data-g="${esc(g)}" title="${g === WLED_PALS ? "WLED's built-in palettes: ready-made gradients the effect draws its colors from" : `Show the ${esc(g)} color sets`}">${esc(g)}<span class="n">${g === WLED_PALS ? palList().length : Object.keys(groupSets(g)).length}</span></button>`).join("");
+// ★ on any set keeps it under "★ My sets" (store.mySets: { name, colors }); ★ again takes it out
+const sameCols = (a, b) => a.length === b.length && a.every((c, i) => String(c).toLowerCase() === String(b[i]).toLowerCase());
+const isStarred = cs => store.mySets.some(x => sameCols(x.colors, cs));
 function setsHtml(isSel, emptyMine) {
   const sets = groupSets(setGroup), mine = setGroup === "★ My sets";
-  return Object.entries(sets).map(([n, cs]) => `<button class="si${isSel(n, cs) ? " sel" : ""}" type="button" data-set="${esc(n)}" title="Use these colors: ${esc(n)}">${strip(cs)}<span class="nm">${esc(n)}</span>${mine ? `<span class="x" data-delset="${esc(n)}" title="Delete this set">×</span>` : ""}</button>`).join("") ||
+  return Object.entries(sets).map(([n, cs]) => { const on = isStarred(cs);
+    return `<div class="si${isSel(n, cs) ? " sel" : ""}" role="button" tabindex="0" data-set="${esc(n)}" title="Use these colors: ${esc(n)}">${strip(cs)}<span class="nm">${esc(n)}</span><button type="button" class="star sstar${on ? " on" : ""}" data-starset="${esc(n)}" aria-pressed="${on}" title="${on ? "Remove from ★ My sets" : "Add to ★ My sets"}" aria-label="${on ? "Unstar" : "Star"} ${esc(n)}">${on ? "★" : "☆"}</button></div>`; }).join("") ||
     `<p class="muted" style="padding:6px">${mine ? emptyMine : setsLoaded ? "No sets." : "Loading color sets…"}</p>`;
+}
+// a ★ click in a set list (this picker or the custom effect editor's) → true if handled
+function starSetClick(e) {
+  const st = e.target.closest("[data-starset]"); if (!st) return false;
+  e.stopPropagation();
+  const n = st.dataset.starset, cs = groupSets(setGroup)[n]; if (!cs) return true;
+  if (isStarred(cs)) updateStore(x => { x.mySets = x.mySets.filter(m => !sameCols(m.colors, cs)); });
+  else updateStore(x => { let name = n; if (x.mySets.some(m => m.name === name)) name = `${n} (${setGroup})`; x.mySets.push({ name, colors: cs.slice() }); });
+  return true;
 }
 // WLED's palettes in its own order (Default first, then the ones made from your colors, then the gradients)
 const palList = () => PAL.map((n, i) => [n, i]).filter(([n]) => n && n !== "-");
@@ -97,7 +110,7 @@ function renderSetList() {
   const f = typeof edSel === "function" ? edSel()[0] : null, cur = curColors();
   el.innerHTML = setsHtml((n, cs) => setPicked === setGroup + "|" + n || (f?.cset?.name === n && kindOf(f) !== "pattern") ||
       (!!cur && cs.length === cur.length && cs.every((c, i) => c.toLowerCase() === String(cur[i]).toLowerCase())),
-    "No sets of your own yet. Use Save current as my set… to keep the layer's colors as one.");
+    "No starred sets yet. Tap ☆ on any set to keep it here.");
 }
 function renderSetsHint() {
   const el = $("#psethint"); if (!el) return;
@@ -112,11 +125,6 @@ function renderSetsHint() {
 function pickGroup(e) {
   const b = e.target.closest("[data-g]"); if (!b) return;
   setGroup = ui.setGroup = b.dataset.g; saveUi(); renderSetGroups(); renderSetList(); renderSetsHint();
-}
-function deleteMySet(e) {
-  const del = e.target.closest("[data-delset]"); if (!del) return false;
-  const n = del.dataset.delset; if (confirm(`Delete your set “${n}”?`)) updateStore(st => { st.mySets = st.mySets.filter(x => x.name !== n); });
-  return true;
 }
 // How many color slots an effect fills from a set (palette effects: all three, for the "* Colors" palettes)
 function csetSlotCount(fx) {
@@ -140,7 +148,7 @@ function applySet(name, cs) {
   const sel = edSel(); if (!sel.length) return;
   const kinds = new Set(sel.map(kindOf));
   if (kinds.size === 1 && kinds.has("custom")) {
-    $("#psetdlg").close();
+    closeSets(true);
     edEdit(forSel(l => { l.cset = { name, colors: cs.slice() }; }), { merge: false });
     if (!isFn("openEffectEditor")) return status("The custom effect editor isn't available", true);
     openEffectEditor({ effectId: sel[0].custom?.effectId, layerId: sel[0].id, use: true });
@@ -161,24 +169,38 @@ function applySet(name, cs) {
   status(fixed ? `Using the ${name} colors (${fixed === sel.length ? "this effect has" : "some effects have"} built-in colors, so ${fixed === sel.length ? "they show" : "those show"} when you pick another effect)` : `Using the ${name} colors`);
 }
 $("#setgroups").addEventListener("click", pickGroup);
+$("#setlist").addEventListener("keydown", e => { if ((e.key === "Enter" || e.key === " ") && e.target.matches?.("[data-set]")) { e.preventDefault(); e.target.click(); } });
 $("#setlist").addEventListener("click", e => {
-  if (deleteMySet(e)) return;
+  if (starSetClick(e)) return;
   const pb = e.target.closest("[data-pal]");
-  if (pb) { const i = +pb.dataset.pal; edEdit(forSel(l => { if (kindOf(l) !== "paint" && kindOf(l) !== "custom") l.pal = i; }), { merge: false, rerender: true }); renderSetList(); return; }
+  if (pb) { const i = +pb.dataset.pal; edEdit(forSel(l => { if (kindOf(l) !== "paint" && kindOf(l) !== "custom") l.pal = i; }), { merge: false, rerender: true }); renderSetList(); renderPicked(PAL[i] || "palette"); return; }
   const b = e.target.closest("[data-set]"); if (!b) return;
   const cs = groupSets(setGroup)[b.dataset.set]; if (!cs) return;
   setPicked = setGroup + "|" + b.dataset.set;
   applySet(b.dataset.set, cs);
-  renderSetList();
+  if ($("#psetdlg").open) { renderSetList(); renderPicked(b.dataset.set, cs); }
 });
-$("#savemyset").onclick = () => {
-  const cs = (curColors() || []).filter(c => /^#[0-9a-f]{6}$/i.test(c)); if (!cs.length) return status("This layer has no colors to save yet", true);
-  const name = (prompt("Name for this color set:", "") || "").trim(); if (!name) return;
-  updateStore(st => { st.mySets = st.mySets.filter(x => x.name !== name); st.mySets.push({ name, colors: cs.slice() }); });
-  setGroup = ui.setGroup = "★ My sets"; saveUi(); setPicked = setGroup + "|" + name; renderSetGroups(); renderSetList();
-};
-$("#psetclose").onclick = () => $("#psetdlg").close();
-$("#psetdlg").addEventListener("click", e => { if (e.target.id === "psetdlg") $("#psetdlg").close(); });
+// Picks apply right away (you see them on the drawing). Done keeps them; Cancel, ✕, Esc or a
+// click outside put the selected layers back the way they were when the picker opened.
+let setsBefore = null;          // [layer clone] of the selected layers at open
+function renderPicked(name, cs) {
+  const el = $("#psetpicked"); if (!el) return;
+  el.innerHTML = name ? `${cs ? strip(cs) : ""}<span>Using <b>${esc(name)}</b></span>` : "Tap a set to try it on the layer";
+  el.classList.toggle("muted", !name);
+}
+function closeSets(keep) {
+  const d = $("#psetdlg"); if (!d.open) return;
+  const before = setsBefore; setsBefore = null;
+  d.close();
+  if (keep || !before) return;
+  const changed = before.some(b => { const l = layerById(b.id); return l && JSON.stringify(l) !== JSON.stringify(b); });
+  if (changed) { edit(() => { for (const b of before) { const l = layerById(b.id); if (l) Object.assign(l, structuredClone(b)); } }, { merge: false }); status("Color sets: no changes"); }
+}
+$("#psetclose").onclick = () => closeSets(false);
+$("#psetcancel").onclick = () => closeSets(false);
+$("#psetdone").onclick = () => closeSets(true);
+$("#psetdlg").addEventListener("cancel", e => { e.preventDefault(); closeSets(false); });     // Esc
+$("#psetdlg").addEventListener("click", e => { if (e.target.id === "psetdlg") closeSets(false); });
 // group: open on this group (e.g. WLED_PALS from the effect's Palette button)
 function openSets(group) {
   if (!edSel().length) return;
@@ -186,6 +208,8 @@ function openSets(group) {
   else if (setGroup === WLED_PALS && !selUsesPalette()) setGroup = "Everyday";
   setPicked = null;
   const sel = edSel();
+  if (!$("#psetdlg").open) setsBefore = sel.map(l => structuredClone(l));
+  renderPicked(null);
   $("#psettitle").textContent = group === WLED_PALS ? "Palettes" : "Color sets" + (sel.length > 1 ? ` · ${sel.length} layers` : ` · ${lname(sel[0])}`);
   renderSetGroups(); renderSetList(); renderSetsHint();
   if (!$("#psetdlg").open) $("#psetdlg").showModal();

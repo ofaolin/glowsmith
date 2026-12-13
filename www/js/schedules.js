@@ -339,7 +339,7 @@ function openEditor(orig) {
     lists.forEach((l, i) => (l || []).forEach(p => { if (!byId.has(p.id)) byId.set(p.id, []); byId.get(p.id).push({ ctl: s.controllers[i], name: p.name, playlist: p.playlist }); }));
     const ids = [...byId.keys()].sort((a, b) => a - b);
     const failed = s.controllers.filter((_, i) => !lists[i]);
-    if (!ids.length) { box.innerHTML = `<p class="small dim">${failed.length ? "Couldn't load presets from " + esc(failed.map(ctlName).join(", ")) + "." : "These controllers have no presets yet. Save a scene in the studio first."}</p>`; return; }
+    if (!ids.length) { box.innerHTML = `<p class="small dim">${failed.length ? "Couldn't load presets from " + esc(failed.map(ctlName).join(", ")) + "." : "These controllers have no presets yet. Save a scene in the Forge first."}</p>`; return; }
     if (!(s.action.ps > 0)) s.action.ps = ids[0];
     box.innerHTML = `<select class="select" data-ps aria-label="Preset">${ids.map(id => {
       const n = byId.get(id), names = [...new Set(n.map(x => x.name))];

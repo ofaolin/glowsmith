@@ -50,7 +50,7 @@ const DEFAULTS = {
 };
 const SPRITE = 32;                 // glow sprite size (px)
 const GLOW_RES = 0.5;              // glow layer resolution (× CSS px)
-const FRAME_MS = 32;               // live/preview frames redraw at most ~30 fps
+const FRAME_MS = 32, PREVIEW_FRAME_MS = 16;   // live frames redraw at most ~30 fps (controllers send ~20/s); simulated previews ~60 fps
 /** Theme tokens (CSS custom property → fallback: the dark look). */
 export const CANVAS_TOKENS = Object.freeze({
   bg: ["--canvas-bg", "#0c0e13"], line: ["--canvas-line", "#2a303c"], frame: ["--canvas-frame", "#2a303c"],
@@ -136,7 +136,7 @@ export class LayoutView {
   refreshTheme() { this.theme = readCanvasTheme(this.el); this._invalidateStatic(); }
   /** Scale + translate so the whole drawing (or the canvas, when empty) fits. */
   fit() {
-    if (!this.w || !this.h) { this._fitted = false; return; }
+    if (this.w < 8 || this.h < 8) { this._fitted = false; return; }   // not laid out yet (hidden: 1×1): fit when it gets a real size
     const L = this.layout;
     const b = L ? layoutBounds(L, this.geom) : { x: 0, y: 0, w: 1600, h: 900 };
     if (L && b.empty) Object.assign(b, { x: 0, y: 0, w: L.canvas.w, h: L.canvas.h });
@@ -145,19 +145,19 @@ export class LayoutView {
     this.scale = Math.max(this.opts.minScale, Math.min(this.opts.maxScale, Number.isFinite(s) && s > 0 ? s : 1));
     this.tx = (this.w - b.w * this.scale) / 2 - b.x * this.scale;
     this.ty = (this.h - b.h * this.scale) / 2 - b.y * this.scale;
-    this._fitted = true;
+    this._fitted = true; this._auto = true;      // still "fitted": a size change fits again (until zoomed or panned)
     this._viewChanged();
   }
   /** Zoom by factor `f` around CSS-pixel point (cx, cy) of the canvas (default: center). */
   zoomBy(f, cx = this.w / 2, cy = this.h / 2) {
     const s = Math.max(this.opts.minScale, Math.min(this.opts.maxScale, this.scale * f));
     const k = s / this.scale;
-    this.tx = cx - (cx - this.tx) * k; this.ty = cy - (cy - this.ty) * k; this.scale = s;
+    this.tx = cx - (cx - this.tx) * k; this.ty = cy - (cy - this.ty) * k; this.scale = s; this._auto = false;
     this._viewChanged();
   }
-  panBy(dx, dy) { this.tx += dx; this.ty += dy; this._viewChanged(); }
+  panBy(dx, dy) { this.tx += dx; this.ty += dy; this._auto = false; this._viewChanged(); }
   getView() { return { tx: this.tx, ty: this.ty, scale: this.scale }; }
-  setView(v) { if (!v) return; this.tx = +v.tx || 0; this.ty = +v.ty || 0; this.scale = +v.scale || 1; this._fitted = true; this._viewChanged(); }
+  setView(v) { if (!v) return; this.tx = +v.tx || 0; this.ty = +v.ty || 0; this.scale = +v.scale || 1; this._fitted = true; this._auto = false; this._viewChanged(); }
   /** Client (event) coordinates → layout coordinates. */
   toWorld(clientX, clientY) { const r = this.canvas.getBoundingClientRect(); return [(clientX - r.left - this.tx) / this.scale, (clientY - r.top - this.ty) / this.scale]; }
   /** Layout coordinates → CSS pixels inside the canvas. */
@@ -212,7 +212,7 @@ export class LayoutView {
     if (this._raf || !this._visible) return;
     this._raf = requestAnimationFrame(this._tick);
   }
-  // New LED colors: redraw at most ~30 times a second. Several controllers each sending ~20
+  // New LED colors: redraw at most ~30 times a second (previews: ~60). Several controllers each sending ~20
   // frames/s would otherwise redraw on nearly every display frame; pan/zoom/overlay changes
   // (invalidate) still draw on the very next frame. The cap is checked on display frames
   // (rAF timestamps), not with a timer: a timer that wakes up just after a vsync pushes the
@@ -225,8 +225,10 @@ export class LayoutView {
   _onTick(ts) {
     this._raf = 0;
     if (!this._dirty || !this._visible) return;
-    // FRAME_MS minus a margin for rAF timestamp jitter: every 2nd frame at 60 Hz, every 4th at 120 Hz
-    if (!this._urgent && ts - (this._lastTick || 0) < FRAME_MS - 7) { this._raf = requestAnimationFrame(this._tick); return; }
+    // the cap minus a margin for rAF timestamp jitter. Live: every 2nd frame at 60 Hz, every 4th at
+    // 120 Hz. Preview (the studio's simulated draft): every frame at 60 Hz, every 2nd at 120 Hz.
+    const cap = this.mode === "preview" ? PREVIEW_FRAME_MS : FRAME_MS;
+    if (!this._urgent && ts - (this._lastTick || 0) < cap - 7) { this._raf = requestAnimationFrame(this._tick); return; }
     this._lastTick = ts;
     this.draw();
   }
@@ -264,7 +266,8 @@ export class LayoutView {
     const ow = this.w, oh = this.h;
     this.w = w; this.h = h; this.dpr = dpr;
     this.canvas.width = Math.round(w * dpr); this.canvas.height = Math.round(h * dpr);
-    if (!this._fitted) this.fit();
+    // fitted and not moved since: fit the new size (panels settling at load, rotation); moved: keep it centered
+    if (!this._fitted || this._auto) this.fit();
     else if (ow && oh) { this.tx += (w - ow) / 2; this.ty += (h - oh) / 2; }
     this._invalidateStatic();
     if (this._dirty && this._visible) { cancelAnimationFrame(this._raf); this._raf = 0; this.draw(); }   // no blank flash on resize

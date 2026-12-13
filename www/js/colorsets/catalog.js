@@ -1,4 +1,4 @@
-// WLED Studio — color-set catalog helpers. Load after holidays.js and teams.js.
+// Glowsmith — color-set catalog helpers. Load after holidays.js and teams.js.
 //
 // Like the data files this is a plain script that also works as a side-effect ES
 // import; it adds functions to globalThis.WLED_COLORSETS. ES modules should use

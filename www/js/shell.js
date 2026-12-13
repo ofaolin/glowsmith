@@ -1,4 +1,4 @@
-// WLED Studio — app shell: a collapsible sidebar (pixel logo, nav, controller
+// Glowsmith — app shell: a collapsible sidebar (pixel logo, nav, controller
 // switcher, connection status, theme + collapse buttons), a slim top bar and a
 // bottom tab bar on phones, and the page heading.
 //
@@ -21,7 +21,7 @@
 // The sidebar's collapsed state and the theme live in js/theme.js; both are put on
 // <html> before first paint by the inline script in each page's <head>.
 
-import { icon, esc, h } from "./ui.js";
+import { icon, esc, h, openDialog } from "./ui.js";
 import { onConnection, subscribe } from "./sse.js";
 import { api } from "./api.js";
 import { THEMES, getTheme, setTheme, isCollapsed, setCollapsed } from "./theme.js";
@@ -31,22 +31,25 @@ const lastStudioHref = () => { let c = null; try { c = localStorage.getItem("wle
 const navHref = (k, href) => (k === "studio" ? lastStudioHref() : href);
 const NAV = [
   ["dashboard", "Dashboard", "index.html", "house"],
-  ["studio", "Studio", "studio.html", "palette"],     // studio.html without ?c= opens the controller you used last
+  ["studio", "Forge", "studio.html", "anvil"],     // studio.html without ?c= opens the controller you used last
   ["layouts", "Layouts", "layout.html", "layout"],
   ["schedules", "Schedules", "schedules.html", "clock"],
   ["settings", "Settings", "settings.html", "settings"],
 ];
 const phone = matchMedia("(max-width: 760px)");
+export const GITHUB_URL = "https://github.com/ofaolin/wled-studio";
+export const COFFEE_NAME = "tylerphalen";
+const COFFEE_URL = "https://buymeacoffee.com/" + COFFEE_NAME;
 let headEl = null, switcher = null;
 
 export function mountShell({ page = "", title = "", subtitle = "", actions = null, controllerSwitcher = false, server = true, pageHead = true, wide = false } = {}) {
   document.body.classList.add("has-tabbar", "page-" + (page || "x"));
-  if (title) document.title = title + " · WLED Studio";
+  if (title) document.title = title + " · Glowsmith";
   const root = document.documentElement;
   if (!root.dataset.sidebar) root.dataset.sidebar = innerWidth < 1100 ? "collapsed" : "expanded";   // page without the head script
-  const brand = `<a class="brand" href="index.html" aria-label="WLED Studio, dashboard">
-        <img class="brand-mark" src="brush.svg" alt="" width="38" height="18">
-        <span class="brand-word"><b>WLED <span>STUDIO</span></b></span></a>`;
+  const brand = `<a class="brand" href="index.html" aria-label="Glowsmith for WLED, dashboard">
+        <img class="brand-mark" src="anvil.svg" alt="" width="36" height="24">
+        <span class="brand-word"><b><span>GLOW</span>SMITH</b><small>for WLED</small></span></a>`;
 
   // sidebar (tablets + desktop)
   const side = h("nav", { class: "sidebar", id: "app-sidebar", "aria-label": "Main" });
@@ -89,12 +92,17 @@ export function mountShell({ page = "", title = "", subtitle = "", actions = nul
   addEventListener("keydown", e => {
     if (e.key === "\\" && (e.ctrlKey || e.metaKey) && !e.altKey && !phone.matches) { e.preventDefault(); setCollapsed(!isCollapsed()); }
   });
+  // the project's GitHub page, and Buy me a coffee (a pop-over with the payment page)
+  const links = h("div", { class: "sb-links" });
+  links.innerHTML = `<a class="sb-item" href="${GITHUB_URL}" target="_blank" rel="noopener" data-sb-tip="Glowsmith on GitHub">${icon("github")}<span class="sb-text">GitHub</span></a>
+    <button class="sb-item sb-coffee" type="button" data-sb-tip="Buy me a coffee">${icon("coffee")}<span class="sb-text">Buy me a coffee</span></button>`;
+  links.querySelector(".sb-coffee").onclick = openCoffee;
   const place = () => {
     closeMenus();
     if (phone.matches) tools.append(...[switcher?.el, conn, theme.el].filter(Boolean));
     else {
       if (switcher) { ctx.append(switcher.el); ctx.hidden = false; }
-      foot.append(...[conn, theme.el, collapse].filter(Boolean));
+      foot.append(...[links, conn, theme.el, collapse].filter(Boolean));
     }
   };
   place();
@@ -227,9 +235,9 @@ function makeConn() {
   const dot = el.firstElementChild, text = el.lastElementChild;
   let t = 0, t2 = 0, wasOpen = false;
   const show = s => {
-    const [st, label, tip] = s === "open" ? ["live", "Live", "Connected to the studio server: changes show up live"]
-      : s === "connecting" ? ["connecting", "Connecting…", "Connecting to the studio server…"]
-      : ["error", "Offline", "Can't reach the studio server. Retrying…"];
+    const [st, label, tip] = s === "open" ? ["live", "Live", "Connected to the Glowsmith server: changes show up live"]
+      : s === "connecting" ? ["connecting", "Connecting…", "Connecting to the Glowsmith server…"]
+      : ["error", "Offline", "Can't reach the Glowsmith server. Retrying…"];
     dot.dataset.state = st; text.textContent = label; el.title = tip; el.setAttribute("aria-label", tip);
     el.dataset.sbTip = "Server: " + label;
   };
@@ -269,8 +277,36 @@ function makeSwitcher({ current = null, href = id => "studio.html?c=" + encodeUR
       (list.map(c => `<a class="menu-item" role="menuitem" href="${esc(href(c.id))}"${c.id === cur ? ' aria-current="true"' : ""}>
         <span class="swatch" style="background:${esc(c.color || "var(--accent)")}"></span><span class="truncate grow">${esc(c.name)}</span>${c.id === cur ? icon("check") : ""}</a>`).join("")
       || `<div class="menu-item dim" style="cursor:default">No controllers yet</div>`) +
-      `<div class="menu-sep"></div><a class="menu-item" role="menuitem" href="index.html">${icon("house")}<span>All controllers</span></a>
-       <a class="menu-item" role="menuitem" href="settings.html#controllers">${icon("plus")}<span>Add a controller</span></a>`);
+      // pinned under the list: with many controllers only the list scrolls
+      `<div class="menu-foot"><div class="menu-sep"></div><a class="menu-item" role="menuitem" href="index.html">${icon("house")}<span>All controllers</span></a>
+       <a class="menu-item" role="menuitem" href="settings.html#controllers">${icon("plus")}<span>Add a controller</span></a></div>`);
   };
   return { el: wrap, setCurrent(id) { cur = id; render(); }, reload: load };
 }
+
+/* ---------------- Buy me a coffee ---------------- */
+// Buy Me a Coffee's embeddable page (the profile page itself can't be shown in a frame), loaded
+// only when opened: nothing goes to buymeacoffee.com until someone taps the button.
+let coffeeDlg = null;
+export function openCoffee() {
+  if (!coffeeDlg) {
+    coffeeDlg = h("dialog", { class: "dialog coffee-dialog", "aria-labelledby": "coffee-t" });
+    coffeeDlg.innerHTML = `<div class="dialog-head"><h2 id="coffee-t">${icon("coffee")} Buy me a coffee</h2>
+        <button class="icon-btn icon-btn-sm ghost" type="button" data-close aria-label="Close">${icon("x")}</button></div>
+      <div class="dialog-body coffee-body"><p class="coffee-load dim small">Loading Buy Me a Coffee…</p></div>
+      <div class="dialog-foot"><span class="dim small coffee-thanks">Thanks for keeping the lights on.</span>
+        <a class="btn btn-sm btn-subtle" href="${COFFEE_URL}" target="_blank" rel="noopener">Open in a new tab ${icon("external")}</a>
+        <button class="btn btn-sm btn-primary" type="button" data-close>Done</button></div>`;
+    coffeeDlg.addEventListener("click", e => { if (e.target.closest("[data-close]")) coffeeDlg.close(); });
+    document.body.append(coffeeDlg);
+  }
+  const body = coffeeDlg.querySelector(".coffee-body");
+  if (!body.querySelector("iframe")) {
+    const f = h("iframe", { title: "Buy me a coffee", src: `https://buymeacoffee.com/widget/page/${COFFEE_NAME}?description=${encodeURIComponent("Support Glowsmith")}&color=%235F7FFF`,
+      allow: "payment", referrerpolicy: "strict-origin-when-cross-origin" });
+    f.addEventListener("load", () => body.classList.add("loaded"), { once: true });
+    body.append(f);
+  }
+  openDialog(coffeeDlg);
+}
+

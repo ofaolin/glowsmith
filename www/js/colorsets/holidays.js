@@ -1,4 +1,4 @@
-// WLED Studio — holiday & observance color sets (catalog data).
+// Glowsmith — holiday & observance color sets (catalog data).
 //
 // Works both ways, no build step:
 //   classic page:  <script src="js/colorsets/holidays.js"></script>   → globalThis.WLED_COLORSETS.holidays

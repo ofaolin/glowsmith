@@ -1,4 +1,4 @@
-// WLED Studio — studio page: the layer list (left panel), the layer editor
+// Glowsmith — studio page: the layer list (left panel), the layer editor
 // (right panel), the "Lights" picker and the effect picker.
 // Classic script: the studio files share one global scope and load in order
 // (see studio.html). The build itself (L, selIds, focusId, edit(), addLayer(),
@@ -513,7 +513,7 @@ function paintHtml(sel) {
 function customHtml(sel) {
   const f = sel[0], lib = typeof EFFECTS_LIB !== "undefined" ? EFFECTS_LIB || [] : [], cur = f.custom?.effectId;
   const dots = e => (e.colors || []).filter(c => c && c !== "off").slice(0, 6).map(c => `<i style="background:${esc(c)}"></i>`).join("");
-  return `<p class="muted ed-note">Your own frame-by-frame animations, saved in the studio. It plays in every block along this layer's lights.</p>
+  return `<p class="muted ed-note">Your own frame-by-frame animations, saved in Glowsmith. It plays in every block along this layer's lights.</p>
     <div class="ed-efflist" role="listbox" aria-label="Custom effects">${lib.length ? lib.map(e => `<button type="button" class="ed-eff${e.id === cur ? " sel" : ""}" data-eff="${esc(e.id)}" role="option" aria-selected="${e.id === cur}"><span class="dcols">${dots(e)}</span><span class="nm">${esc(e.name || "Untitled")}</span><span class="muted">${e.block || ""}${e.block ? " LEDs" : ""}</span></button>`).join("")
       : `<p class="muted">No custom effects yet.</p>`}</div>
     ${cur && !lib.some(e => e.id === cur) ? `<p class="cnote">The effect this layer used was deleted. Pick another one.</p>` : ""}
@@ -693,7 +693,7 @@ function renderTargetDlg() {
   const n = tg.parts.length ? rangesLen(edRanges({ target: tg.parts })) : COUNT;
   $("#tgtbody").innerHTML = `
     <label class="tg-it tg-all"><input type="checkbox" data-tk="all"${tg.parts.length ? "" : " checked"}><span><b>All lights</b></span><small>every LED, 0–${COUNT - 1}</small></label>
-    ${groups || `<p class="muted">${SERVER_MODE ? "No layouts use this controller yet. Draw your lights in <a href=\"layout.html\">Layouts</a> and name sections to pick them here." : "Layouts aren't available without the studio server: type LED ranges below."}</p>`}
+    ${groups || `<p class="muted">${SERVER_MODE ? "No layouts use this controller yet. Draw your lights in <a href=\"layout.html\">Layouts</a> and name sections to pick them here." : "Layouts aren't available without the Glowsmith server: type LED ranges below."}</p>`}
     <section class="tg-lay"><h3>LED ranges</h3>
       <div class="tchips">${leds ? leds.ranges.map((r, i) => `<span class="tchip big">LEDs ${esc(fmtRanges([r]))}<button type="button" class="tx" data-tgrm="${i}" aria-label="Remove">×</button></span>`).join("") : `<span class="muted">None</span>`}</div>
       <div class="ed-ledadd"><input type="text" id="tg-led" placeholder="e.g. 0-49, 60, 100-120" inputmode="numeric" aria-label="LED ranges"><button type="button" class="mini" data-tgadd="1">Add</button></div>
@@ -772,7 +772,7 @@ $("#fxdlg").addEventListener("click", e => { if (e.target.id === "fxdlg") $("#fx
 // zoomed in to their own lights (the LEDs they cover, side by side, a small gap between separate
 // pieces), drawn from those layers alone, so you see exactly what the effect does to them.
 // Still colors unless Animate is on.
-let animFx = !!ui.animFx;
+let animFx = animPref();   // Settings → Appearance → Animate effect previews
 function editedLeds(sel) {
   let rs = [];
   try { for (const l of sel) rs = rs.concat(resolveTarget(l)); } catch { return []; }
@@ -804,12 +804,12 @@ function fxPrevLoop() {
     fxRaf = 0;
     if (!$("#fxdlg").open || !animFx) return;
     fxRaf = requestAnimationFrame(tick);
-    if (ts - fxLast < 33) return; fxLast = ts; drawFxPrev();
+    if (ts - fxLast < 12) return; fxLast = ts; drawFxPrev();
   };
   fxRaf = requestAnimationFrame(tick);
 }
 $("#fxanim").checked = animFx;
-$("#fxanim").onchange = e => { animFx = ui.animFx = e.target.checked; saveUi(); drawFxPrev(); fxPrevLoop(); };
+$("#fxanim").onchange = e => { animFx = e.target.checked; setAnimPref(animFx); if (typeof setAnimate === "function") setAnimate(animFx); drawFxPrev(); fxPrevLoop(); };
 
 // ---------- panels on phones: Layers | Edit ----------
 function showEditPanel() { setPTab("edit"); }

@@ -1,4 +1,4 @@
-/* WLED Studio — components. Class API (stable, used by every page):
+/* Glowsmith — components. Class API (stable, used by every page):
 
    Buttons     .btn  (+ .btn-primary .btn-ghost .btn-danger .btn-subtle | .btn-sm .btn-lg | .btn-block)
                .icon-btn (square, 40px; + .icon-btn-sm)   [aria-busy="true"] shows a spinner
@@ -422,6 +422,7 @@ dialog.dialog.sheet[open] { animation: sheet-in var(--t) var(--ease); }
 .menu-item:hover, .menu-item:focus-visible { background: var(--hover); color: var(--text); box-shadow: none; text-decoration: none; }
 .menu-item[aria-current="true"], .menu-item[aria-checked="true"] { color: var(--text); background: var(--accent-soft); }
 .menu-sep { height: 1px; background: var(--line); margin: 6px 4px; }
+.menu-foot { position: sticky; bottom: -6px; margin: 0 -6px -6px; padding: 0 6px 6px; background: inherit; }   /* stays visible while a long menu scrolls */
 .menu-label { padding: 8px 10px 4px; }
 
 /* ============================ misc ============================ */
@@ -440,3 +441,15 @@ dialog.dialog.sheet[open] { animation: sheet-in var(--t) var(--ease); }
 .color-dot { width: 32px; height: 32px; border-radius: var(--r); border: 2px solid transparent; box-shadow: inset 0 0 0 1px #0000004d; cursor: pointer; padding: 0; }
 .color-dot[aria-pressed="true"] { border-color: var(--bg); box-shadow: 0 0 0 2px var(--text); }
 @media (pointer: coarse) { .color-dot { width: 40px; height: 40px; } }
+
+/* Buy me a coffee pop-over (js/shell.js openCoffee): the payment page in a frame */
+dialog.dialog.coffee-dialog { width: min(440px, calc(100vw - 32px)); }
+.coffee-dialog .dialog-head h2 { display: flex; align-items: center; gap: 8px; }
+.coffee-dialog .dialog-head h2 .icon { color: #e0a040; }
+.coffee-body { position: relative; padding: 0; height: min(640px, calc(100dvh - 200px)); overflow: hidden; background: #fff; }
+.coffee-body iframe { display: block; width: 100%; height: 100%; border: 0; }
+.coffee-body .coffee-load { position: absolute; inset: 0; display: grid; place-items: center; margin: 0; background: var(--panel); }
+.coffee-body.loaded .coffee-load { display: none; }
+@media (max-width: 760px) { .coffee-body { height: calc(100dvh - 180px - var(--sat) - var(--sab)); } }
+.coffee-dialog .coffee-thanks { flex: 1 1 auto; min-width: 0; }
+@media (max-width: 420px) { .coffee-dialog .coffee-thanks { display: none; } }

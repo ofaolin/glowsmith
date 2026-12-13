@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// WLED Studio server: static web app, /api, /c/:id controller proxy,
+// Glowsmith server: static web app, /api, /c/:id controller proxy,
 // scheduler, Server-Sent Events. Node ≥ 20, no dependencies.
 import { createApp } from "./lib/app.js";
 import { createLogger } from "./lib/logger.js";
@@ -17,7 +17,7 @@ try {
   log.error(`cannot listen on port ${port}: ${e.message}`);
   process.exit(1);
 }
-log.info(`WLED Studio ${app.version} on http://0.0.0.0:${port}/ (data: ${app.options.dataDir}, TZ: ${Intl.DateTimeFormat().resolvedOptions().timeZone})`);
+log.info(`Glowsmith for WLED ${app.version} on http://0.0.0.0:${port}/ (data: ${app.options.dataDir}, TZ: ${Intl.DateTimeFormat().resolvedOptions().timeZone})`);
 
 let stopping = false;
 for (const sig of ["SIGTERM", "SIGINT"]) {

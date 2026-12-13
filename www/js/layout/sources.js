@@ -105,7 +105,7 @@ async function getJSON(url) {
 export const DEFAULT_PREVIEW_STATE = { on: true, bri: 200, seg: [{ id: 0, fx: 9, sx: 128, ix: 128, pal: 0, col: [[255, 170, 60], [0, 0, 0], [0, 0, 0]] }] };
 
 export class PreviewSource {
-  constructor(controllerId, { ledCount = 0, onFrame = () => {}, onStatus = () => {}, fps = 30 } = {}) {
+  constructor(controllerId, { ledCount = 0, onFrame = () => {}, onStatus = () => {}, fps = 60 } = {}) {   // redraws; the effects step at WLED's 42 fps inside the engine
     this.id = controllerId; this.ledCount = ledCount; this.onFrame = onFrame; this.onStatus = onStatus;
     this.fps = fps; this.engine = null; this.state = null; this.override = null; this.running = false;
     this.fxMap = null; this._raf = 0; this._last = 0; this.status = "stopped";

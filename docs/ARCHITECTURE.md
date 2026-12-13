@@ -1,4 +1,4 @@
-# WLED Studio — v2 architecture (branch `studio-pro`)
+# Glowsmith for WLED — architecture (branch `studio-pro`)
 
 This is the contract every part of v2 builds against. If you change an interface
 described here, update this file in the same change.
@@ -503,7 +503,7 @@ Each virtual controller implements the WLED API the studio uses:
 `/json/si`, `/json/eff`, `/json/fxdata`, `/json/pal`, `/json/palx?page=n`,
 `/presets.json`, `/cfg.json`, `POST /upload` (multipart, stores files),
 `GET /<file>` for uploaded files, `/ws` (state+info pushed on change, and
-`{"lv":true}` → binary `L` live-view frames at ~20 fps, rendered by the
+`{"lv":true}` → binary `L` live-view frames at ~25 fps (WLED's WS_LIVE_INTERVAL, 40 ms), rendered by the
 wasm engine). Plus emulator-only admin routes:
 
 ```

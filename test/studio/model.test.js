@@ -161,3 +161,14 @@ test("range helpers", () => {
   assert.deepEqual(M.subtractRanges([[0, 10], [20, 30]], [[5, 22]]), [[0, 5], [22, 30]]);
   assert.deepEqual(M.encodePaintI(["aa0000", "aa0000", "00bb00"]), [0, 2, "AA0000", 2, "00BB00"]);
 });
+
+test("color sets: normLayer keeps a layer's set; csetSlots fills an effect's color slots", () => {
+  const l = M.normLayer({ cset: { name: "Christmas", colors: ["#FF0000", "00ff00", "bad", "#ffffff"] } });
+  assert.deepEqual(l.cset, { name: "Christmas", colors: ["#ff0000", "#00ff00", "#ffffff"] });
+  assert.equal(M.normLayer({ cset: { colors: [] } }).cset, null);
+  assert.equal(M.normLayer({}).cset, null);
+  const prev = [[1, 1, 1], [2, 2, 2], [3, 3, 3]];
+  assert.deepEqual(M.csetSlots(["#ff0000", "#00ff00", "#0000ff"], 2, prev), [[255, 0, 0], [0, 255, 0], [3, 3, 3]]);
+  assert.deepEqual(M.csetSlots(["#ff0000"], 3, prev), [[255, 0, 0], [0, 0, 0], [0, 0, 0]]);
+  assert.deepEqual(M.csetSlots([], 3, prev), prev);
+});

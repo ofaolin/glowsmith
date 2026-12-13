@@ -1,4 +1,4 @@
-// WLED Studio — the server's event stream (/api/events), shared by every tab of this browser.
+// Glowsmith — the server's event stream (/api/events), shared by every tab of this browser.
 //
 // A SharedWorker started by js/sse.js. It owns ONE EventSource for all tabs:
 // HTTP/1.1 browsers allow only 6 connections per host, so an EventSource per

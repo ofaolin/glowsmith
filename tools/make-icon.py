@@ -1,94 +1,106 @@
 #!/usr/bin/env python3
-"""Draws the WLED Studio pixel art into www/:
+"""Draws the Glowsmith pixel art into www/:
 
-  icon.svg   32x32 app icon: the paintbrush, "WLED" above, "STUDIO" below
-  brush.svg  just the paintbrush (and its paint dots), transparent, for the header
-  title.svg  "WLED STUDIO" in the same 5x7 pixel font, for the header
+  icon.svg   32x32 app icon: an anvil with a glowing bar on it, LED-colored sparks flying off
+  favicon.svg 16x16: just the anvil and its glowing bar, transparent (browser tabs)
+  anvil.svg  a small 18x12 anvil (bar + two sparks), transparent, for the sidebar / headers
+  title.svg  "GLOWSMITH" in a 5x7 pixel font
 
-Render the PNGs from icon.svg afterwards (see README).
+Then render the PNGs (favicon, app icons) from icon.svg:  node tools/render-icons.mjs
 """
-import math, pathlib
+import pathlib
 
+# --- palette ---------------------------------------------------------------
+BG = ["#0b1020", "#0d1326", "#10172d", "#121a33", "#141d38", "#121a33", "#0f1630", "#0c1226"]
+STEEL = {"hi": "#dfe6ee", "lt": "#aab5c3", "md": "#7d8a9a", "dk": "#55606f", "xd": "#343c48"}
+HOT = ["#c8240a", "#ff4a10", "#ff8a1a", "#ffc23a", "#ffe98a", "#fff6d0"]      # edge -> core
+GLOW = ["#3a1a12", "#5a2410", "#7a3410"]                                       # halo on the dark background
+SPARKS = ["#ff3030", "#ff9a1a", "#ffe14a", "#2bff6a", "#2bd4ff", "#4d6bff", "#c04dff"]
+
+
+def anvil(put, rows, foot_gap=None):
+    """rows: {y: (x0, x1)} inclusive spans, top to bottom. Shades: top face light, left edge lighter,
+    right edge and underside darker."""
+    ys = sorted(rows)
+    top, bottom = ys[0], ys[-1]
+    for y in ys:
+        x0, x1 = rows[y]
+        for x in range(x0, x1 + 1):
+            if foot_gap and y == bottom and foot_gap[0] <= x <= foot_gap[1]:
+                continue
+            above = rows.get(y - 1)
+            exposed_top = above is None or not (above[0] <= x <= above[1])
+            if y == top: c = STEEL["hi"]
+            elif exposed_top: c = STEEL["lt"]            # horn underside / ledges catch light from above
+            elif x == x0: c = STEEL["lt"]
+            elif x >= x1 - 1: c = STEEL["dk"] if x == x1 - 1 else STEEL["xd"]
+            elif y >= bottom - 1: c = STEEL["dk"]
+            else: c = STEEL["md"]
+            put(x, y, c)
+
+
+def hot_bar(put, y, x0, x1, layers=2):
+    """a glowing bar resting on the anvil: `layers` rows ending at row y, hottest in the middle"""
+    for k in range(layers):
+        yy, a, b = y - k, x0 + k, x1 - k
+        for x in range(a, b + 1):
+            t = 1 - abs((x - (a + b) / 2) / max(1, (b - a) / 2))     # 0 at the ends, 1 in the middle
+            i = min(len(HOT) - 1, int(t * (len(HOT) - 1) + 0.5) + k)
+            put(x, yy, HOT[i])
+
+
+# --- 32x32 app icon ---------------------------------------------------------
 N = 32
-px = {}                                   # (x, y) -> "#rrggbb"
-
+px = {}
 def put(x, y, c):
     if 0 <= x < N and 0 <= y < N: px[(x, y)] = c
-
-# --- background: two-tone vertical gradient, in bands --------------------
-bands = ["#0b1020", "#0d1326", "#10172d", "#121a33", "#141d38", "#121a33", "#0f1630", "#0c1226"]
 for y in range(N):
     for x in range(N):
-        put(x, y, bands[min(len(bands) - 1, y * len(bands) // N)])
+        put(x, y, BG[min(len(BG) - 1, y * len(BG) // N)])
 
-# --- pixel fonts -----------------------------------------------------------
-F5 = {  # 5x7
-    "W": ["10001", "10001", "10001", "10101", "10101", "10101", "01010"],
-    "L": ["10000", "10000", "10000", "10000", "10000", "10000", "11111"],
-    "E": ["11111", "10000", "10000", "11110", "10000", "10000", "11111"],
-    "D": ["11110", "10001", "10001", "10001", "10001", "10001", "11110"],
+DY = 3                                   # everything below sits 3 px lower: centered in the square
+_bg_put = put
+def put(x, y, c): _bg_put(x, y + DY, c)
+
+# warm halo around where the bar sits (drawn first, so the anvil and bar cover it)
+for (x, y, k) in [(x, 9, 1) for x in range(11, 22)] + [(x, 8, 0) for x in range(12, 21)] + [(10, 10, 1), (22, 10, 1), (10, 11, 2), (22, 11, 2), (9, 11, 0), (23, 11, 0)]:
+    put(x, y, GLOW[k])
+
+ICON_ANVIL = {
+    12: (8, 27),                     # the face (with the horn's top), highlight row
+    13: (4, 27),                     # horn reaches out to the left
+    14: (6, 27),
+    15: (9, 26),
+    16: (13, 23),                    # waist
+    17: (14, 22), 18: (14, 22), 19: (14, 22),
+    20: (12, 24),                    # feet flare out
+    21: (10, 26),
+    22: (9, 27),
+    23: (9, 27),
 }
-F3 = {  # 3x5
-    "S": ["111", "100", "111", "001", "111"], "T": ["111", "010", "010", "010", "010"],
-    "U": ["101", "101", "101", "101", "111"], "D": ["110", "101", "101", "101", "110"],
-    "I": ["111", "010", "010", "010", "111"], "O": ["111", "101", "101", "101", "111"],
-}
-def text(s, font, y0, color, shadow=None, gap=1):
-    w = len(font[s[0]][0])
-    total = len(s) * w + (len(s) - 1) * gap
-    x = (N - total) // 2
-    for ch in s:
-        for dy, row in enumerate(font[ch]):
-            for dx, bit in enumerate(row):
-                if bit == "1":
-                    if shadow: put(x + dx, y0 + dy + 1, shadow)
-        x += w + gap
-    x = (N - total) // 2
-    for ch in s:
-        for dy, row in enumerate(font[ch]):
-            for dx, bit in enumerate(row):
-                if bit == "1": put(x + dx, y0 + dy, color)
-        x += w + gap
+anvil(put, ICON_ANVIL, foot_gap=(14, 22))
+hot_bar(put, 11, 11, 21, layers=2)
+for x in range(11, 22):                                  # the face glows where the bar lies on it
+    if px.get((x, 12 + DY)) == STEEL["hi"]: put(x, 12, "#ffd9a8" if 13 <= x <= 19 else "#f1d2b6")
+# sparks: LED colors flying up and out from the bar
+for (x, y, c) in [(9, 8, 0), (7, 5, 1), (12, 5, 2), (16, 2, 3), (20, 5, 4), (24, 4, 5), (25, 8, 6), (14, 7, 1), (18, 7, 4)]:
+    put(x, y, SPARKS[c])
 
-text("WLED", F5, 2, "#ffffff", shadow="#3a68c8")
-text("STUDIO", F3, 26, "#8fb8ff")
-
-def draw_brush(put):
-    # --- paintbrush: handle bottom-left -> bristles top-right -----------------
-    ax, ay, bx, by = 4.5, 22.5, 22.0, 12.0           # line A (handle end) -> B (bristle tip)
-    L = math.hypot(bx - ax, by - ay); ux, uy = (bx - ax) / L, (by - ay) / L
-    nx, ny = -uy, ux                                  # normal (points up-left)
-    RAINBOW = ["#ff3030", "#ff9a1a", "#ffe14a", "#2bff6a", "#2bd4ff", "#4d6bff", "#c04dff"]
-    for y in range(N):
-        for x in range(N):
-            cx, cy = x + 0.5, y + 0.5
-            t = ((cx - ax) * ux + (cy - ay) * uy) / L          # 0 at handle end, 1 at tip
-            d = (cx - ax) * nx + (cy - ay) * ny                # signed distance from the axis
-            if t < 0 or t > 1.02: continue
-            if t < 0.52:                                       # wooden handle, slightly thicker at the end
-                w = 1.45 if t > 0.06 else 1.2
-                if abs(d) <= w: put(x, y, "#c98a4a" if d > 0.35 else "#8b5a2b" if d > -0.6 else "#5e3a1a")
-            elif t < 0.64:                                     # metal ferrule
-                if abs(d) <= 1.95: put(x, y, "#e6ecf2" if d > 0.4 else "#a7b2bf" if d > -0.6 else "#6d7886")
-            else:                                              # bristles, tapering to a point, dipped in rainbow paint
-                w = 2.1 * (1 - (t - 0.64) / 0.38) ** 0.8 + 0.3
-                if abs(d) <= w:
-                    if t < 0.74: put(x, y, "#e8d2a6" if d > 0 else "#c7ad7c")
-                    else:
-                        k = min(len(RAINBOW) - 1, int((t - 0.74) / 0.28 * len(RAINBOW)))
-                        put(x, y, RAINBOW[k])
-
-    # paint drips / sparkles: little LED dots trailing off the tip
-    # the paint comes off the tip as a little arc of LED dots
-    for (x, y, c) in [(24, 13, "#c04dff"), (26, 15, "#4d6bff"), (27, 17, "#2bd4ff"), (28, 19, "#2bff6a"), (28, 21, "#ffe14a"), (27, 23, "#ff9a1a")]:
-        put(x, y, c)
+# --- small anvil for the sidebar (18x12, shown at 2x) -----------------------
+sp = {}
+def sput(x, y, c): sp[(x, y)] = c
+MINI = {4: (2, 17), 5: (0, 17), 6: (3, 16), 7: (6, 13), 8: (7, 12), 9: (6, 13), 10: (4, 15), 11: (4, 15)}
+anvil(sput, MINI, foot_gap=(7, 12))
+hot_bar(sput, 3, 6, 12, layers=2)
+for x in range(6, 13):
+    if sp.get((x, 4)) == STEEL["hi"]: sput(x, 4, "#ffd9a8")
+for (x, y, c) in [(4, 1, 1), (3, 0, 0), (14, 1, 4), (15, 0, 5), (9, 0, 2)]:
+    sput(x, y, SPARKS[c])
 
 
-draw_brush(put)
-
-# --- SVG output (one rect per run of same-colored pixels in a row) -------
-def svg(pix, w, h, note, ox=0, oy=0):
-    out = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w * 16}" height="{h * 16}" shape-rendering="crispEdges">',
+# --- SVG output (one rect per run of same-colored pixels in a row) ---------
+def svg(pix, w, h, note, ox=0, oy=0, scale=16):
+    out = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w * scale}" height="{h * scale}" shape-rendering="crispEdges">',
            f'<!-- {note}; generated by tools/make-icon.py -->']
     for y in range(h):
         x = 0
@@ -102,37 +114,43 @@ def svg(pix, w, h, note, ox=0, oy=0):
     out.append("</svg>")
     return "\n".join(out) + "\n"
 
+
+# --- favicon: just the anvil and its glowing bar, 16x16, transparent ------------------
+fp = {}
+def fput(x, y, c): fp[(x, y)] = c
+FAV = {6: (1, 15), 7: (0, 15), 8: (3, 14), 9: (6, 11), 10: (6, 11), 11: (5, 12), 12: (3, 14), 13: (3, 14)}
+anvil(fput, FAV, foot_gap=(7, 10))
+hot_bar(fput, 5, 4, 12, layers=2)
+for x in range(5, 12):
+    if fp.get((x, 6)) == STEEL["hi"]: fput(x, 6, "#ffd9a8")
+
 WWW = pathlib.Path(__file__).resolve().parent.parent / "www"
-(WWW / "icon.svg").write_text(svg(px, N, N, "WLED Studio pixel-art icon"))
+(WWW / "icon.svg").write_text(svg(px, N, N, "Glowsmith pixel-art icon (anvil)"))
+(WWW / "favicon.svg").write_text(svg(fp, 16, 16, "Glowsmith favicon (anvil)", scale=2))
+(WWW / "anvil.svg").write_text(svg(sp, 18, 12, "Glowsmith anvil mark", scale=2))
 
-# brush only, cropped to its pixels
-bp = {}
-def bput(x, y, c): bp[(x, y)] = c
-draw_brush(bput)
-xs = [x for x, _ in bp]; ys = [y for _, y in bp]
-x0, y0 = min(xs), min(ys)
-(WWW / "brush.svg").write_text(svg(bp, max(xs) - x0 + 1, max(ys) - y0 + 1, "WLED Studio paintbrush", x0, y0))
-
-# title in the same 5x7 font
-F5.update({
-    "S": ["01111", "10000", "10000", "01110", "00001", "00001", "11110"],
-    "T": ["11111", "00100", "00100", "00100", "00100", "00100", "00100"],
-    "U": ["10001", "10001", "10001", "10001", "10001", "10001", "01110"],
-    "I": ["111", "010", "010", "010", "010", "010", "111"],
+# --- title: GLOWSMITH, 5x7 -------------------------------------------------------
+F5 = {
+    "G": ["01111", "10000", "10000", "10011", "10001", "10001", "01111"],
+    "L": ["10000", "10000", "10000", "10000", "10000", "10000", "11111"],
     "O": ["01110", "10001", "10001", "10001", "10001", "10001", "01110"],
-})
+    "W": ["10001", "10001", "10001", "10101", "10101", "10101", "01010"],
+    "S": ["01111", "10000", "10000", "01110", "00001", "00001", "11110"],
+    "M": ["10001", "11011", "10101", "10101", "10001", "10001", "10001"],
+    "I": ["111", "010", "010", "010", "010", "010", "111"],
+    "T": ["11111", "00100", "00100", "00100", "00100", "00100", "00100"],
+    "H": ["10001", "10001", "10001", "11111", "10001", "10001", "10001"],
+}
 tp = {}; x = 0
-for word, color, shadow in [("WLED", "#ffffff", "#3a68c8"), ("STUDIO", "#8fb8ff", "#24407a")]:
+for word, color, shadow in [("GLOW", "#ffc23a", "#8a3a10"), ("SMITH", "#dfe6ee", "#55606f")]:
     for ch in word:
         g = F5[ch]
         for dy, row in enumerate(g):
             for dx, bit in enumerate(row):
-                if bit == "1":
-                    tp.setdefault((x + dx, dy + 1), shadow)
+                if bit == "1": tp.setdefault((x + dx, dy + 1), shadow)
         for dy, row in enumerate(g):
             for dx, bit in enumerate(row):
                 if bit == "1": tp[(x + dx, dy)] = color
         x += len(g[0]) + 1
-    x += 3                                   # word gap
-(WWW / "title.svg").write_text(svg(tp, x - 4, 8, "WLED STUDIO title"))
-print("wrote www/icon.svg, brush.svg, title.svg")
+(WWW / "title.svg").write_text(svg(tp, x - 1, 8, "GLOWSMITH title"))
+print("wrote www/icon.svg, favicon.svg, anvil.svg, title.svg")

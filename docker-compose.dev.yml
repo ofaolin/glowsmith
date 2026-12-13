@@ -1,5 +1,6 @@
-# Local test setup: the studio built from source, three virtual WLED
-# controllers and a mock Home Assistant (REST + WebSocket) whose outlets power
+# Local test setup: the studio built from source, four virtual WLED
+# controllers behaving like Gledopto GL-C-015WL-D boards (one a
+# 16×16 matrix) and a mock Home Assistant (REST + WebSocket) whose outlets power
 # two of them, plus demo Govee/Hue lights, a plug and a fan (seeded as devices).
 #   docker compose -f docker-compose.dev.yml up --build
 #   open http://localhost:8080/
@@ -28,11 +29,12 @@ services:
       - .:/app:ro
     command: >
       node emu/wled-emu.js --host 0.0.0.0
-      --port 9101 --name Roofline --leds 300
-      --port 9102 --name Tree --leds 200
-      --port 9103 --name Porch --leds 60
+      --port 9101 --name Roofline --leds 300 --model gl-c-015wl-d
+      --port 9102 --name Tree --leds 200 --model gl-c-015wl-d
+      --port 9103 --name Porch --leds 60 --model gl-c-015wl-d
+      --port 9104 --name Matrix --leds 256 --matrix 16x16 --model gl-c-015wl-d
     ports:
-      - "9101-9103:9101-9103"
+      - "9101-9104:9101-9104"
 
   ha:
     image: node:22-alpine

@@ -27,6 +27,7 @@ test("health", async () => {
   assert.equal(h.ok, true);
   assert.equal(typeof h.version, "string");
   assert.equal(typeof h.uptime, "number");
+  assert.match(h.engine?.wled || "", /^\d+\.\d+/, "the WLED release the previews are built from (www/engine/version.json)");
 });
 
 test("static: MIME types, ETag/304, cache headers, gzip", async () => {
