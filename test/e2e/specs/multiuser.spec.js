@@ -65,10 +65,10 @@ test("two devices favorite different effects at once: both kept in the studio fi
   };
   await Promise.all([star(a, "Fireworks"), star(b, "Twinkle")]);
   await until(() => {
-    const t = stack.emuFile(KEY, "wled-studio.json");
+    const t = stack.emuFile(KEY, "glowsmith.json");
     const f = t && JSON.parse(t).favFx;
     return f && f.includes(fx.indexOf("Fireworks")) && f.includes(fx.indexOf("Twinkle"));
-  }, { timeout: 60000, message: "both favorites in wled-studio.json" });
+  }, { timeout: 60000, message: "both favorites in glowsmith.json" });
 });
 
 test("a device saving a custom effect while another saves a scene: nothing lost", async ({ newPage, stack }) => {

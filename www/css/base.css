@@ -119,6 +119,12 @@ html[data-sidebar=collapsed] { --sb-w: var(--rail-w); }
 /* "GLOW" is the hot metal on the anvil: amber with a soft glow */
 .brand-word b span { color: var(--brand-glow, #ffb43a); text-shadow: 0 0 6px color-mix(in srgb, var(--brand-glow, #ffb43a) 55%, transparent); }
 .brand-word small { font-size: 10px; line-height: 1; color: var(--dim); letter-spacing: .08em; text-transform: uppercase; }
+/* expanded sidebar: a bigger mark and name to fill its width (anvil at an exact 3x; the rail keeps 2x) */
+html:not([data-sidebar=collapsed]) .sidebar .brand { gap: 12px; }
+html:not([data-sidebar=collapsed]) .sidebar .brand-mark { width: 54px; height: 36px; }
+html:not([data-sidebar=collapsed]) .sidebar .brand-word { gap: 5px; }
+html:not([data-sidebar=collapsed]) .sidebar .brand-word b { font-size: 20px; }
+html:not([data-sidebar=collapsed]) .sidebar .brand-word small { font-size: 11px; }
 
 /* ---------- sidebar ---------- */
 .sidebar {

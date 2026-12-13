@@ -632,7 +632,7 @@ $("#efftry").onclick = () => {
 // running playlist, reads presets.json (refusing to touch a damaged one), keeps a
 // backup of it on the controller, and writes the new version in one upload
 // (WLED's own "restore presets" route, which also refreshes its preset cache).
-const PRESET_BACKUP = "/wled-studio-presets-backup.json";
+const PRESET_BACKUP = "/glowsmith-presets-backup.json";
 // returns the playlist that was running (so it can be restarted), or 0
 async function stopPlaylist() {
   const st = await api("/json/state");

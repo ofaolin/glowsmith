@@ -9,7 +9,7 @@ import { createApp } from "../lib/app.js";
 export const silent = { debug() {}, info() {}, warn() {}, error() {} };
 
 export function tmpDir() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), "wled-studio-test-"));
+  return fs.mkdtempSync(path.join(os.tmpdir(), "glowsmith-test-"));
 }
 
 export const delay = ms => new Promise(r => setTimeout(r, ms));

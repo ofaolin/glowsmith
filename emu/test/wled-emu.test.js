@@ -122,8 +122,8 @@ test("upload round-trip is byte exact; uploaded presets.json is used", async () 
   const back = Buffer.from(await (await fetch(base + "/blob.bin")).arrayBuffer());
   assert.ok(back.equals(bin));
   const text = JSON.stringify({ id: "abc", until: 123, what: "ünïcödé ✓" });
-  await upload("wled-studio.lock", text, "application/json");
-  assert.equal(await (await fetch(base + "/wled-studio.lock")).text(), text);
+  await upload("glowsmith.lock", text, "application/json");
+  assert.equal(await (await fetch(base + "/glowsmith.lock")).text(), text);
   assert.equal((await fetch(base + "/nope.json")).status, 404);
   await upload("../../escape.txt", "x");                       // path is confined to the controller's files
   assert.ok(fs.existsSync(path.join(emu.dataDir, "escape.txt")));

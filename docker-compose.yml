@@ -1,8 +1,9 @@
+name: glowsmith
 services:
-  wled-studio:
-    image: ghcr.io/ofaolin/wled-studio:latest
+  glowsmith:
+    image: ghcr.io/ofaolin/glowsmith:latest
     # build: .            # or build it yourself from this folder
-    container_name: wled-studio
+    container_name: glowsmith
     restart: unless-stopped
     environment:
       TZ: America/New_York            # your time zone (schedules run in local time)
@@ -12,9 +13,9 @@ services:
     ports:
       - "8080:80"                     # then open http://<this machine>:8080/
     volumes:
-      - wled-studio-data:/data        # controllers, schedules, layouts, settings
+      - glowsmith-data:/data          # controllers, schedules, layouts, settings
     # mDNS discovery of controllers ("Find controllers") needs the host network:
     # network_mode: host              # then set PORT (e.g. PORT: 8080) and drop "ports"
 
 volumes:
-  wled-studio-data:
+  glowsmith-data:

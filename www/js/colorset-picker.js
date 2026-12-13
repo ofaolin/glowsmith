@@ -12,7 +12,7 @@ import { api } from "./api.js";
 import { HOLIDAYS, TEAMS, LEAGUES, MONTHS, ledColors, matchTeam, usDefaultHolidays, monthOf } from "./colorsets/index.js";
 
 const fold = s => String(s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
-const pref = (k, v) => { try { if (v === undefined) return localStorage.getItem("wledStudio:" + k); localStorage.setItem("wledStudio:" + k, v); } catch {} return null; };
+const pref = (k, v) => { try { if (v === undefined) return localStorage.getItem("glowsmith:" + k); localStorage.setItem("glowsmith:" + k, v); } catch {} return null; };
 
 /** a row of LED "pixels" */
 export const ledStrip = (colors, max = 6) => `<span class="csp-strip" aria-hidden="true">${colors.slice(0, max).map(c => `<i style="--c:${esc(c)}"></i>`).join("")}</span>`;

@@ -321,7 +321,7 @@ test("screenshots in every theme + render cost with 3 layouts (backgrounds, live
   for (const [w, hgt, tag] of [[1440, 900, "desktop"], [390, 844, "phone"]]) {
     await page.setViewportSize({ width: w, height: hgt });
     for (const th of themes) {
-      await page.addInitScript(t => { try { localStorage.setItem("wledStudio:theme", t); } catch {} }, th);
+      await page.addInitScript(t => { try { localStorage.setItem("glowsmith:theme", t); } catch {} }, th);
       await page.goto("/");
       await ready(page);
       await page.locator(LV).scrollIntoViewIfNeeded();

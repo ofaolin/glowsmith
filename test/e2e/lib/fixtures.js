@@ -6,7 +6,8 @@
 // - stack: the shared stack started in global-setup (or a private one: useStack())
 // - every page opened through `page`, `open()` or `newPage()` is watched: an
 //   uncaught page error fails the test; so does console.error, except the
-//   v1 404s for /wled-studio.json and /wled-studio.lock on a fresh controller.
+//   404s for /glowsmith.json and /glowsmith.lock on a fresh controller (and the one-time look for
+//   the pre-rename /wled-studio.json).
 //   guard.allowNetwork() also allows the browser's own network-failure lines
 //   (Failed to load resource: 5xx, WebSocket/EventSource connection failures),
 //   for tests that unplug things on purpose.
@@ -18,7 +19,7 @@ import { Stack, OUT } from "./stack.js";
 export { expect };
 export const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-const KNOWN_404 = /\/(wled-studio\.json|wled-studio\.lock)(\?|$)/;
+const KNOWN_404 = /\/(glowsmith\.json|glowsmith\.lock|wled-studio\.json)(\?|$)/;
 const NETWORK_TEXT = /^Failed to load resource|WebSocket connection to .* failed|net::ERR_|EventSource's response|ERR_CONNECTION_REFUSED|ERR_EMPTY_RESPONSE/;
 
 class Guard {

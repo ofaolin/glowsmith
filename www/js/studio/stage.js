@@ -146,7 +146,7 @@ function rangesSummary(rs, max = 4) {
   return rs.length > max ? t + `, … (${rs.length} stretches)` : t;
 }
 const normHex = h => { const m = /^#?([0-9a-f]{6})$/i.exec(String(h || "").trim()); return m ? m[1].toLowerCase() : null; };
-const LS = k => "wledStudio:stage:" + k + ":" + (CID || "direct");
+const LS = k => "glowsmith:stage:" + k + ":" + (CID || "direct");
 const lsGet = (k, d = null) => { try { return localStorage.getItem(LS(k)) ?? d; } catch { return d; } };
 const lsSet = (k, v) => { try { localStorage.setItem(LS(k), v); } catch {} };
 

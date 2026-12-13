@@ -1,5 +1,5 @@
 {
-  "name": "wled-studio-e2e",
+  "name": "glowsmith-e2e",
   "private": true,
   "type": "module",
   "scripts": {

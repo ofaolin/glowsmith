@@ -1,8 +1,8 @@
 {
-  "name": "wled-studio",
+  "name": "glowsmith",
   "version": "3.0.0",
   "private": true,
-  "description": "Multi-controller WLED studio: scenes, schedules, layouts, Home Assistant outlets",
+  "description": "Glowsmith for WLED: design, schedule and lay out the lights on every WLED controller in the house",
   "license": "MIT",
   "type": "module",
   "engines": { "node": ">=20" },

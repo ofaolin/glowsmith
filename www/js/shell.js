@@ -27,7 +27,7 @@ import { api } from "./api.js";
 import { THEMES, getTheme, setTheme, isCollapsed, setCollapsed } from "./theme.js";
 
 // the Studio link goes straight back to the controller used last (studio.html alone picks one too)
-const lastStudioHref = () => { let c = null; try { c = localStorage.getItem("wledStudio:lastStudio"); } catch {} return c ? "studio.html?c=" + encodeURIComponent(c) : "studio.html"; };
+const lastStudioHref = () => { let c = null; try { c = localStorage.getItem("glowsmith:lastStudio"); } catch {} return c ? "studio.html?c=" + encodeURIComponent(c) : "studio.html"; };
 const navHref = (k, href) => (k === "studio" ? lastStudioHref() : href);
 const NAV = [
   ["dashboard", "Dashboard", "index.html", "house"],
@@ -37,7 +37,7 @@ const NAV = [
   ["settings", "Settings", "settings.html", "settings"],
 ];
 const phone = matchMedia("(max-width: 760px)");
-export const GITHUB_URL = "https://github.com/ofaolin/wled-studio";
+export const GITHUB_URL = "https://github.com/ofaolin/glowsmith";
 export const COFFEE_NAME = "tylerphalen";
 const COFFEE_URL = "https://buymeacoffee.com/" + COFFEE_NAME;
 let headEl = null, switcher = null;

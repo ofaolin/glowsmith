@@ -20,8 +20,8 @@ import { normalizeLayout, History } from "./layout/model.js";
 import { composeView, defaultItems, placeNew, localBounds, itemCorners, itemMatrix, applyMatrix, invertMatrix, aabb, round } from "./layout/compose.js";
 
 const VIEW_ID = "main";
-const LS_HIDE = "wledStudio:houseInviteHidden";
-const LS_SHOWN = "wledStudio:layoutViewShown";     // "1": the dashboard showed the drawing last time (placeholder at load)
+const LS_HIDE = "glowsmith:houseInviteHidden";
+const LS_SHOWN = "glowsmith:layoutViewShown";     // "1": the dashboard showed the drawing last time (placeholder at load)
 const lsGet = k => { try { return localStorage.getItem(k); } catch { return null; } };
 const lsSet = (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch {} };
 const RAD = Math.PI / 180;

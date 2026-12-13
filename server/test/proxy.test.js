@@ -46,7 +46,7 @@ test("20 concurrent requests reach the controller one at a time, all succeed", a
 test("1 MB multipart upload arrives byte-exact (with and without content-length)", async () => {
   reset();
   const payload = crypto.randomBytes(1024 * 1024);
-  const boundary = "----wledstudio" + crypto.randomBytes(8).toString("hex");
+  const boundary = "----glowsmith" + crypto.randomBytes(8).toString("hex");
   const body = Buffer.concat([
     Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="data"; filename="/presets.json"\r\nContent-Type: application/json\r\n\r\n`),
     payload,

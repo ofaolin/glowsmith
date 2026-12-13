@@ -8,7 +8,7 @@
 
 import { wled } from "./api.js";
 
-const KEY = "wledStudio:presetNames:";
+const KEY = "glowsmith:presetNames:";
 let chain = Promise.resolve();
 const inflight = new Map();
 

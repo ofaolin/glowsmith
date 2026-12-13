@@ -275,7 +275,7 @@ devices, see below), `hello` on connect, `ping` every 25 s.
 
 `/c/:id/<anything>` → `http://<host>/<anything>` for the controller. This is
 what `studio.html` uses as its `BASE` (`/c/<id>`), so every v1 call (json API,
-`/presets.json`, `/upload`, `/wled-studio.json`, lock file) works unchanged.
+`/presets.json`, `/upload`, `/glowsmith.json`, lock file) works unchanged.
 
 Rules (inherited from v1's Caddy config, ESP32s are fragile):
 - per controller, **one request at a time**; others queue (FIFO), max queue
@@ -537,7 +537,7 @@ one HA device), `light.hue_lamp` (color temp only), `switch.patio_plug`,
   (pixel logo, nav, controller switcher, server status, theme quick switch,
   collapse; collapsed = an icon rail with tooltips, Ctrl+\ toggles) on tablets and
   desktops; a slim top bar + bottom tab bar on phones (≤ 760 px). The collapsed
-  state is per browser (`localStorage` `wledStudio:sidebar`; default collapsed
+  state is per browser (`localStorage` `glowsmith:sidebar`; default collapsed
   under 1100 px wide).
 - Pages: Dashboard (controller cards: status, outlet, power, brightness,
   live mini-strip, quick presets) · Studio (per controller) · Layouts ·
@@ -590,7 +590,7 @@ one HA device), `light.hue_lamp` (color temp only), `switch.patio_plug`,
   (`--strip-bg`, `--canvas-bg`, `--canvas-line`, `--canvas-grid`, `--canvas-grid-major`,
   `--canvas-frame`, `--canvas-label-bg/-fg`, `--canvas-select`). Picked in Settings →
   Appearance (live previews) or the sidebar's quick switch; stored per browser
-  (`wledStudio:theme`); an inline script in each page's `<head>` puts
+  (`glowsmith:theme`); an inline script in each page's `<head>` puts
   `data-theme`/`data-sidebar` on `<html>` before first paint; until the user picks
   one the theme follows `prefers-color-scheme`. Changing it dispatches
   `document` `themechange` (`detail.theme`) so canvases re-read tokens and redraw.
@@ -802,7 +802,7 @@ Effect = { id: "e_xxxx", name, updatedAt,
 ```
 SSE `effects` (`{ id }` or `{ id, deleted }`). Max 500 effects, name 1–60
 chars, frames ≤ 64, cells ≤ 64. Stored in `DATA_DIR/effects.json`.
-Custom effects stored in a controller's `/wled-studio.json` (`store.effects`,
+Custom effects stored in a controller's `/glowsmith.json` (`store.effects`,
 v2) are listed too with "Move to studio library" (keeps working where installed).
 
 Scenes keep the build: a scene saved by the studio stores

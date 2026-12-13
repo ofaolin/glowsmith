@@ -148,7 +148,7 @@ let CTL_NAME = qhost || "", CTL_UNKNOWN = false;
     try {
       const r = await fetch("/api/controllers"); const d = await r.json();
       const list = (d.controllers || []).slice().sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-      let last = null; try { last = localStorage.getItem("wledStudio:lastStudio"); } catch {}
+      let last = null; try { last = localStorage.getItem("glowsmith:lastStudio"); } catch {}
       const pick = list.find(c => c.id === last) || list[0];
       location.replace(pick ? "studio.html?c=" + encodeURIComponent(pick.id) : "index.html");
     } catch { location.replace("index.html"); }
@@ -159,7 +159,7 @@ let CTL_NAME = qhost || "", CTL_UNKNOWN = false;
       const r = await fetch("/api/controllers"); const d = await r.json();
       const c = (d.controllers || []).find(x => x.id === CID);
       if (c) {
-        try { localStorage.setItem("wledStudio:lastStudio", c.id); } catch {}   // the sidebar's Studio link comes back here
+        try { localStorage.setItem("glowsmith:lastStudio", c.id); } catch {}   // the sidebar's Studio link comes back here
         CTL_NAME = c.name; CTL_NAME_EL.textContent = c.name;
         document.documentElement.style.setProperty("--ctl", c.color || "#6aa8ff");
         $("#wledui").href = "http://" + c.host + "/";

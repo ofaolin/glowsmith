@@ -18,7 +18,7 @@ async function openStudio(page, stack, key = KEY) {
   await page.waitForFunction(() => typeof started !== "undefined" && started === true, null, { timeout: 30000 });
 }
 const status = page => page.locator("#status");
-const lockFree = async (stack, key = KEY) => { const t = stack.emuFile(key, "wled-studio.lock"); return t === null || t === "{}" || !(JSON.parse(t).until > Date.now()); };
+const lockFree = async (stack, key = KEY) => { const t = stack.emuFile(key, "glowsmith.lock"); return t === null || t === "{}" || !(JSON.parse(t).until > Date.now()); };
 
 const row = (page, name) => page.locator("#layers .lrow", { hasText: name });
 async function openLib(page, kind) {
@@ -264,7 +264,7 @@ test("custom effect: saved in the studio, used on a layer, installed on the cont
   await page.locator("#efflist .librow", { hasText: "E2E Effect" }).locator('select[data-act="more"]').selectOption("del");
   await until(async () => !(await stack.api("GET", "/api/effects")).effects.some(e => e.id === eff.id), { message: "effect deleted" });
   await closeLib(page);
-  JSON.parse(stack.emuFile(KEY, "wled-studio-presets-backup.json"));
+  JSON.parse(stack.emuFile(KEY, "glowsmith-presets-backup.json"));
 });
 
 test("favorite effects are written to the studio file", async ({ page, stack }) => {
@@ -275,7 +275,7 @@ test("favorite effects are written to the studio file", async ({ page, stack }) 
   await it.locator("[data-star]").click();
   await page.locator("#fxdone").click();
   const rb = fxNames.indexOf("Rainbow");
-  await until(() => { const t = stack.emuFile(KEY, "wled-studio.json"); return t && JSON.parse(t).favFx.includes(rb); }, { message: "favorite saved" });
+  await until(() => { const t = stack.emuFile(KEY, "glowsmith.json"); return t && JSON.parse(t).favFx.includes(rb); }, { message: "favorite saved" });
   await until(() => lockFree(stack), { message: "lock released" });
 });
 
@@ -339,4 +339,18 @@ test("editor: a slider drag keeps the control, one undo step, list follows; brig
   await page.evaluate(() => { ui.libTab = "effects"; openLibrary("effects"); });
   expect(await page.evaluate(() => libFxRaf)).not.toBe(0);
   await closeLib(page);
+});
+
+test("rename: a controller's pre-Glowsmith /wled-studio.json is read once, then saved as /glowsmith.json", async ({ page, stack }) => {
+  const fs = await import("node:fs"), path = await import("node:path");
+  const dir = path.join(stack.emuDir, String(stack.ctl[KEY].port));
+  fs.rmSync(path.join(dir, "glowsmith.json"), { force: true });
+  fs.writeFileSync(path.join(dir, "wled-studio.json"), JSON.stringify({ v: 1, favFx: [], favColors: ["#123456"], mySets: [{ name: "Old set", colors: ["#ff0000", "#00ff00"] }] }));
+  await openStudio(page, stack);
+  await page.waitForFunction(() => store.favColors.includes("#123456") && store.mySets.some(s => s.name === "Old set"), null, { timeout: 20000 });
+  await page.evaluate(() => updateStore(st => { st.favColors.push("#abcdef"); }));
+  await until(() => { const t = stack.emuFile(KEY, "glowsmith.json"); if (!t) return false; const d = JSON.parse(t); return d.favColors.includes("#123456") && d.favColors.includes("#abcdef") && d.mySets.some(s => s.name === "Old set"); },
+    { message: "the old file's favorites saved under the new name" });
+  await until(() => lockFree(stack), { message: "lock released" });
+  fs.rmSync(path.join(dir, "wled-studio.json"), { force: true });
 });

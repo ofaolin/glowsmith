@@ -23,11 +23,11 @@ at 360 px wide.
 ## Quick start
 
 ```bash
-docker run -d --name wled-studio --restart unless-stopped \
+docker run -d --name glowsmith --restart unless-stopped \
   -p 8080:80 \
   -e TZ=America/New_York \
-  -v wled-studio-data:/data \
-  ghcr.io/ofaolin/wled-studio:latest
+  -v glowsmith-data:/data \
+  ghcr.io/ofaolin/glowsmith:latest
 ```
 
 Open `http://<docker host>:8080/`. The first visit starts a short **setup**: add your controllers (found on the
@@ -48,17 +48,17 @@ folder must be writable by it (`chown 1000:1000 <folder>`).
 
 ```yaml
 services:
-  wled-studio:
-    image: ghcr.io/ofaolin/wled-studio:latest
+  glowsmith:
+    image: ghcr.io/ofaolin/glowsmith:latest
     restart: unless-stopped
     environment:
       TZ: America/New_York
     ports:
       - "8080:80"
     volumes:
-      - wled-studio-data:/data
+      - glowsmith-data:/data
 volumes:
-  wled-studio-data:
+  glowsmith-data:
 ```
 
 `docker compose up -d`. To build the image yourself, use `build: .` instead of `image:`.
@@ -151,9 +151,24 @@ WLED sends its live view to one device at a time: a page opens at most one live 
 live view is dropped while a page is hidden or scrolled away.
 
 Forge writes (scenes, playlists, custom effects, favorites) take a short lock on the controller
-(`/wled-studio.lock`), re-read the latest file and write it back in one upload, so two people saving at once take
+(`/glowsmith.lock`), re-read the latest file and write it back in one upload, so two people saving at once take
 turns instead of undoing each other. A copy of the previous `presets.json` is kept as
-`/wled-studio-presets-backup.json`.
+`/glowsmith-presets-backup.json`.
+
+## Upgrading from the old name (3.0)
+
+Glowsmith used to be called WLED Studio. Most of the move happens by itself:
+
+- **Controllers:** Glowsmith reads each controller's old studio file once (favorites, folders, color sets, custom
+  effects) and saves it as `/glowsmith.json` from then on. Scenes and playlists are WLED presets and don't change.
+- **Browsers:** themes, drafts and other per-browser settings move to the new names the first time a page opens.
+- **Docker:** the image is now `ghcr.io/ofaolin/glowsmith` and the data volume is `glowsmith-data`. Docker can't
+  rename a volume, so copy the old one across once, then start the new container:
+
+  ```sh
+  docker volume create glowsmith-data
+  docker run --rm -v wled-studio-data:/from -v glowsmith-data:/to alpine cp -a /from/. /to/
+  ```
 
 ## Upgrading from v1
 
@@ -163,10 +178,10 @@ v1 was a single page behind Caddy, pointed at one controller with `WLED_HOST`. v
   that the variable is ignored. Or leave it out and add controllers in the app.
 - **Add a `/data` volume** — v1 had no state on the server, v2 does.
 - Everything v1 stored on the controller is still used as-is: scenes and playlists (WLED presets), custom
-  effects, favorites, color sets and folders in `/wled-studio.json`.
+  effects, favorites, color sets and folders in `/glowsmith.json`.
 - Old bookmarks to `/studio/` redirect to the dashboard. In v1 the rest of the port was WLED's own UI; in v2 use
   each card's *WLED UI* link, which opens the controller directly.
-- `studio.html?host=<controller address>` still runs the studio straight against a controller without the
+- `studio.html?host=<controller address>` still runs the Forge straight against a controller without the
   server (the browser must be able to reach it).
 
 ## Development
@@ -213,7 +228,7 @@ engine/build.sh --clean    # re-fetch the sources too
 
 If the engine can't load, previews fall back to the JavaScript look-alikes in `www/effects.js`.
 
-Pushes to `main` run the tests and publish `ghcr.io/ofaolin/wled-studio:latest`; `v*` tags publish versioned
+Pushes to `main` run the tests and publish `ghcr.io/ofaolin/glowsmith:latest`; `v*` tags publish versioned
 images.
 
 ## License

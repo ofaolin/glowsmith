@@ -21,7 +21,7 @@ E2E_KEEP=1 npm test          # keep the temp data dirs
 ```
 
 - `lib/global-setup.js` starts the shared stack. Specs that kill or restart things (`reliability`, `load`, `soak`) start a private stack with `useStack()`.
-- Every page is watched. An uncaught page error fails the test, and so does a `console.error`. The exceptions are the v1 404s for `/wled-studio.json` and `/wled-studio.lock`, and the browser's own network-failure lines in tests that unplug things on purpose (`guard.allowNetwork()`).
+- Every page is watched. An uncaught page error fails the test, and so does a `console.error`. The exceptions are the v1 404s for `/glowsmith.json` and `/glowsmith.lock`, and the browser's own network-failure lines in tests that unplug things on purpose (`guard.allowNetwork()`).
 - `out/perf.json`, `out/soak.json` and `out/summary.md` hold the performance table and the soak samples (printed at the end of the run). `out/logs/` holds every process's log, and `out/test-results/` holds traces of failed tests.
 - The server runs through `lib/server-launcher.js`. That is `createApp()` with a 1 s scheduler tick and a 3 s HA poll, plus a debug port reporting memory, sockets and queues.
 - On macOS the run holds `caffeinate -i`. Idle "Maintenance Sleep" freezes every timer for about 90 s, which looks exactly like a hung request.

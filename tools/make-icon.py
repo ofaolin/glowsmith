@@ -118,11 +118,12 @@ def svg(pix, w, h, note, ox=0, oy=0, scale=16):
 # --- favicon: just the anvil and its glowing bar, 16x16, transparent ------------------
 fp = {}
 def fput(x, y, c): fp[(x, y)] = c
-FAV = {6: (1, 15), 7: (0, 15), 8: (3, 14), 9: (6, 11), 10: (6, 11), 11: (5, 12), 12: (3, 14), 13: (3, 14)}
-anvil(fput, FAV, foot_gap=(7, 10))
-hot_bar(fput, 5, 4, 12, layers=2)
+# fills the square: bar on rows 2-3, face 4, horn 5, waist 7-10, feet 12-14
+FAV = {4: (1, 15), 5: (0, 15), 6: (2, 14), 7: (4, 13), 8: (6, 11), 9: (6, 11), 10: (6, 11), 11: (5, 12), 12: (3, 14), 13: (2, 15), 14: (2, 15)}
+anvil(fput, FAV, foot_gap=(6, 11))
+hot_bar(fput, 3, 4, 12, layers=2)
 for x in range(5, 12):
-    if fp.get((x, 6)) == STEEL["hi"]: fput(x, 6, "#ffd9a8")
+    if fp.get((x, 4)) == STEEL["hi"]: fput(x, 4, "#ffd9a8")
 
 WWW = pathlib.Path(__file__).resolve().parent.parent / "www"
 (WWW / "icon.svg").write_text(svg(px, N, N, "Glowsmith pixel-art icon (anvil)"))

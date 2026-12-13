@@ -143,7 +143,7 @@ try {
   mock.state.failPut = true;
   await page.evaluate(() => { const E = window.__layoutEditor; E.commit(E.M.updateRun(E.S.layout, E.S.layout.runs[0].id, { name: "Offline edit" })); });
   await page.waitForFunction(() => document.querySelector("#saveState").dataset.state === "error", null, { timeout: 5000 });
-  const draft = await page.evaluate(id => localStorage.getItem(`wled-studio.layout.draft.${id}`), L.id);
+  const draft = await page.evaluate(id => localStorage.getItem(`glowsmith.layout.draft.${id}`), L.id);
   check("failed save keeps a local draft", draft && draft.includes("Offline edit"));
   await page.screenshot({ path: `${OUT}/07-save-error.png` });
   mock.state.failPut = false;

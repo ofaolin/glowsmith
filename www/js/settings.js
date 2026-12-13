@@ -95,7 +95,7 @@ main.insertAdjacentHTML("beforeend", `
             <div><b>Glowsmith</b> <span class="dim">for WLED</span> <span class="badge badge-outline" id="ver">…</span></div>
             <p class="small dim">Scenes, schedules and layouts for every WLED controller in the house. Effects previews use WLED's own effect code (EUPL-1.2); Glowsmith is MIT licensed.</p>
             <dl class="kv" id="about-kv"></dl>
-            <div class="row wrap small"><a href="https://github.com/ofaolin/wled-studio" target="_blank" rel="noopener">${icon("github")} Source code ${icon("external")}</a><span class="faint">·</span>
+            <div class="row wrap small"><a href="https://github.com/ofaolin/glowsmith" target="_blank" rel="noopener">${icon("github")} Source code ${icon("external")}</a><span class="faint">·</span>
               <button class="btn btn-xs btn-subtle" type="button" data-coffee>${icon("coffee")} Buy me a coffee</button><span class="faint">·</span>
               <a href="https://kno.wled.ge" target="_blank" rel="noopener">WLED docs ${icon("external")}</a><span class="faint">·</span><a href="fonts/Silkscreen-OFL.txt">Font license</a></div>
           </div>

@@ -162,7 +162,7 @@ function renderCards() {
   layoutView.refresh();
 }
 // as many placeholders as there were controllers last time (1–6), never left behind (renderCards / the error replace them)
-const SK_KEY = "wledStudio:dashCount";
+const SK_KEY = "glowsmith:dashCount";
 const skCount = (() => { try { const n = +localStorage.getItem(SK_KEY); return n > 0 ? Math.min(6, n) : 3; } catch { return 3; } })();
 if (!loaded) cardsEl.innerHTML = Array.from({ length: skCount }, (_, i) => i).map(() => `<div class="card ctl-card is-skeleton" aria-hidden="true">
   <div class="ctl-head"><div class="sk-line lg" style="width:45%"></div><div class="sk-block" style="width:52px;height:30px;border-radius:999px"></div></div>

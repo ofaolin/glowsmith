@@ -5,6 +5,7 @@
 #   docker compose -f docker-compose.dev.yml up --build
 #   open http://localhost:8080/
 # (Without Docker: npm run dev)
+name: glowsmith
 services:
   studio:
     build: .

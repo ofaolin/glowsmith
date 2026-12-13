@@ -132,7 +132,7 @@ wleds.c_tree.state.ps = 1;
 wleds.c_roof.state.ps = 1;
 wleds.c_shed.alive = false;
 // the studio's shared settings file on each controller (v1 format; WLED 404s when it doesn't exist yet)
-for (const w of Object.values(wleds)) w.files["/wled-studio.json"] = JSON.stringify({ v: 1, favFx: w.id === "c_roof" ? [28, 17, 74] : [], favColors: ["#ff0000", "#00ff20", "#ffffff", "#ffb060"], mySets: [], folders: { scenes: w.id === "c_roof" ? ["Holidays"] : [], playlists: [] }, inFolder: { scenes: w.id === "c_roof" ? { 1: "Holidays", 4: "Holidays" } : {}, playlists: {} }, effects: [] });            // unreachable
+for (const w of Object.values(wleds)) w.files["/glowsmith.json"] = JSON.stringify({ v: 1, favFx: w.id === "c_roof" ? [28, 17, 74] : [], favColors: ["#ff0000", "#00ff20", "#ffffff", "#ffb060"], mySets: [], folders: { scenes: w.id === "c_roof" ? ["Holidays"] : [], playlists: [] }, inFolder: { scenes: w.id === "c_roof" ? { 1: "Holidays", 4: "Holidays" } : {}, playlists: {} }, effects: [] });            // unreachable
 
 /* -------------------------------------------------------------- status */
 const outletState = { c_tree: "on", c_porch: "off" };

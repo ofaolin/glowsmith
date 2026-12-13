@@ -86,7 +86,7 @@ function directHub({ onEvent = deliver, onState = setState } = {}) {
 function sharedTransport() {
   if (typeof SharedWorker === "undefined") return null;
   let w;
-  try { w = new SharedWorker(new URL("./sse-worker.js", import.meta.url), { name: "wled-studio-events" }); }
+  try { w = new SharedWorker(new URL("./sse-worker.js", import.meta.url), { name: "glowsmith-events" }); }
   catch { return null; }
   const port = w.port;
   let fellBack = false, pinger = 0;
@@ -115,7 +115,7 @@ function sharedTransport() {
 /* ------------------------------------------------------------------ 2. leader tab + BroadcastChannel */
 function lockTransport() {
   if (typeof BroadcastChannel === "undefined" || !navigator.locks?.request) return null;
-  const ch = new BroadcastChannel("wled-studio-events");
+  const ch = new BroadcastChannel("glowsmith-events");
   const me = Math.random().toString(36).slice(2);
   const seen = new Map();          // follower id → last time it said it's visible (leader only)
   let hub = null, release = null, leaderState = "closed", lastHello = null, pending = false;
@@ -140,7 +140,7 @@ function lockTransport() {
     }
   };
   // wait to become the leader; then hold the connection until this page goes away
-  const requestLead = () => { if (pending || lead()) return; pending = true; navigator.locks.request("wled-studio-events", () => new Promise(res => {
+  const requestLead = () => { if (pending || lead()) return; pending = true; navigator.locks.request("glowsmith-events", () => new Promise(res => {
     release = res;
     hub = directHub({
       onEvent: (n, d) => { if (n === "hello") lastHello = d; deliver(n, d); ch.postMessage({ t: "ev", n, d }); },

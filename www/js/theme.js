@@ -22,7 +22,7 @@ export const THEMES = [
   { id: "daylight", name: "Daylight", note: "Light, with the lights still on dark.", light: true, chrome: "#eceef2", accent: "#2463d8" },
 ];
 const IDS = THEMES.map(t => t.id);
-const KEY_THEME = "wledStudio:theme", KEY_SIDEBAR = "wledStudio:sidebar";
+const KEY_THEME = "glowsmith:theme", KEY_SIDEBAR = "glowsmith:sidebar";
 const root = document.documentElement;
 
 const read = k => { try { return localStorage.getItem(k); } catch { return null; } };
@@ -65,7 +65,7 @@ addEventListener("storage", e => {
 
 // Animated effect previews in the studio (its drawing/strip and the effect picker).
 // On unless turned off in Settings → Appearance (or the device asks for reduced motion).
-const KEY_ANIM = "wledStudio:animate";
+const KEY_ANIM = "glowsmith:animate";
 export const getAnimatePreviews = () => { const v = read(KEY_ANIM); return v === "on" ? true : v === "off" ? false : !matchMedia("(prefers-reduced-motion: reduce)").matches; };
 export function setAnimatePreviews(on) { write(KEY_ANIM, on ? "on" : "off"); }
 

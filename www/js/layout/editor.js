@@ -8,9 +8,9 @@ import { icon } from "./icons.js";
 import { toast, confirmDialog, promptDialog, openDialog, closeDialog, esc, h, debounce } from "../ui.js";
 
 const $ = s => document.querySelector(s);
-const LS_PREFS = "wled-studio.layout.prefs";
-const LS_DRAFT = id => `wled-studio.layout.draft.${id}`;
-const LS_LAST = "wled-studio.layout.last";
+const LS_PREFS = "glowsmith.layout.prefs";
+const LS_DRAFT = id => `glowsmith.layout.draft.${id}`;
+const LS_LAST = "glowsmith.layout.last";
 const SPACING = 12;
 
 // vision core (photo → wireframe, roofline tracing): loaded on first use

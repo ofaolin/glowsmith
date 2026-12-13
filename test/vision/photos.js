@@ -16,7 +16,7 @@ export function listPhotos() {
 
 export function loadPhoto(name) {
   const src = path.join(PHOTO_DIR, name), st = fs.statSync(src);
-  const cache = path.join(os.tmpdir(), "wled-studio-vision", `${name}.${st.size}.png`);
+  const cache = path.join(os.tmpdir(), "glowsmith-vision", `${name}.${st.size}.png`);
   if (!fs.existsSync(cache)) {
     fs.mkdirSync(path.dirname(cache), { recursive: true });
     try { execFileSync("sips", ["-s", "format", "png", src, "--out", cache], { stdio: "ignore" }); }

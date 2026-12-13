@@ -74,7 +74,7 @@ function api(path, body, timeout = 10000) {
 // Effect/palette data only change with WLED's firmware, so they're kept here
 // keyed by its version; scenes and the studio file are kept so the page can
 // show them instantly and refresh in the background.
-const CACHE_KEY = "wledStudioCache:" + (CID ? "c:" + CID : BASE || location.host);   // one cache per controller
+const CACHE_KEY = "glowsmithCache:" + (CID ? "c:" + CID : BASE || location.host);   // one cache per controller
 const cache = (() => { try { return JSON.parse(localStorage.getItem(CACHE_KEY) || "{}"); } catch { return {}; } })();
 let cacheT = 0;
 // The unsent draft changes with every edit, so it has its own key: writing it doesn't
@@ -104,7 +104,7 @@ addEventListener("pagehide", () => { if (cacheT || draftCacheT) { cacheDirty = c
 // container also passes requests to the controller one at a time, so two
 // devices' uploads can't interleave.)
 const ME = Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
-const LOCK_FILE = "/wled-studio.lock", LOCK_LEASE = 60000;
+const LOCK_FILE = "/glowsmith.lock", LOCK_LEASE = 60000;
 async function uploadFile(path, text) {
   const fd = new FormData();
   fd.append("data", new Blob([text], { type: "application/json" }), path);
@@ -158,12 +158,15 @@ async function lockedRun(what, fn) {
 
 // ---------- shared studio settings (a file on the controller) ----------
 // Favorites, your own color sets and scene/playlist folders are kept in
-// /wled-studio.json on the WLED controller (written through WLED's /upload),
+// /glowsmith.json on the WLED controller (written through WLED's /upload),
 // so every phone and computer sees the same ones. Changes apply locally right
 // away; the file is then re-read and the same change applied to the fresh
 // copy before uploading, so two devices don't wipe out each other's edits.
 // Change functions must therefore be "set" operations, safe to apply twice.
-const STORE_FILE = "/wled-studio.json";
+const STORE_FILE = "/glowsmith.json";
+// Before the rename to Glowsmith the file was /wled-studio.json: read once when there's no
+// /glowsmith.json yet; the next save writes the new name.
+const LEGACY_STORE_FILE = "/wled-studio.json";
 function normStore(d) {
   d = d && typeof d === "object" ? d : {};
   const arr = v => Array.isArray(v) ? v : [], obj = v => v && typeof v === "object" && !Array.isArray(v) ? v : {};
@@ -174,7 +177,8 @@ function normStore(d) {
 }
 let store = normStore({});
 // null = couldn't read it (so nothing may be written over it); {} = there's no file yet
-const fetchStore = () => fetchRetry503(BASE + STORE_FILE).then(r => r.ok ? r.json() : r.status === 404 ? {} : null).catch(() => null);
+const fetchJson404 = path => fetchRetry503(BASE + path).then(r => r.ok ? r.json() : r.status === 404 ? undefined : null);
+const fetchStore = () => fetchJson404(STORE_FILE).then(d => d !== undefined ? d : fetchJson404(LEGACY_STORE_FILE).then(o => o === undefined ? {} : o)).catch(() => null);
 async function loadStore() { const d = await fetchStore(); if (d) { store = normStore(d); storePending.forEach(f => f(store)); cacheSet("store", store); } return !!d; }
 // Changes show (and are cached in this browser) immediately; they're queued
 // and written in batches: under the lock, onto a fresh copy of the file, so
@@ -221,12 +225,12 @@ function renderStoreViews() {
   if ($("#fxdlg")?.open) callIf("renderFxDialog");
 }
 // Per-browser conveniences (where you were in a list); fine to lose.
-const ui = (() => { let d = {}; try { d = JSON.parse(localStorage.getItem("wledStudioUI") || "{}"); } catch {} return d; })();
-function saveUi() { try { localStorage.setItem("wledStudioUI", JSON.stringify(ui)); } catch {} }
+const ui = (() => { let d = {}; try { d = JSON.parse(localStorage.getItem("glowsmithUI") || "{}"); } catch {} return d; })();
+function saveUi() { try { localStorage.setItem("glowsmithUI", JSON.stringify(ui)); } catch {} }
 // Animated previews: on by default; Settings → Appearance (and the studio's Animate boxes) set it
 // for this browser. Same key as js/theme.js getAnimatePreviews().
-function animPref() { let v = null; try { v = localStorage.getItem("wledStudio:animate"); } catch {} return v === "on" ? true : v === "off" ? false : !matchMedia("(prefers-reduced-motion: reduce)").matches; }
-function setAnimPref(on) { try { localStorage.setItem("wledStudio:animate", on ? "on" : "off"); } catch {} }
+function animPref() { let v = null; try { v = localStorage.getItem("glowsmith:animate"); } catch {} return v === "on" ? true : v === "off" ? false : !matchMedia("(prefers-reduced-motion: reduce)").matches; }
+function setAnimPref(on) { try { localStorage.setItem("glowsmith:animate", on ? "on" : "off"); } catch {} }
 
 // ---------- how the lights really show colors ----------
 // WLED gamma-corrects colors before driving the LEDs (cfg light.gc.col, 2.8
