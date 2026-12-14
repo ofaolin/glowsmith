@@ -118,7 +118,7 @@ function renderSetsHint() {
   el.textContent = setGroup === WLED_PALS ? "Pick a palette: the effect draws its colors from it. The ones marked “yours” are made from the layer's colors."
     : { pattern: "Pick a set: the pattern is redrawn with its colors, using the Quick fill numbers.",
         effect: "Pick a set: its colors go into the effect's color slots. They stay with the layer, so other effects you try use them too.",
-        paint: "Pick a set: its colors become your quick paint colors.",
+        paint: "Pick a set: painted bulbs take its colors, and it becomes your quick paint colors.",
         custom: "Pick a set: the custom effect editor opens with its colors, ready to save.",
         mixed: "Pick a set: each selected layer uses its colors in its own way." }[k];
 }
@@ -132,16 +132,47 @@ function csetSlotCount(fx) {
   const cs = meta(fx).colors; let n = 0; cs.forEach((c, i) => { if (c) n = i + 1; });
   return clamp(n, 1, 3);
 }
+// An effect with fewer color slots than the set, that draws from a palette (e.g. Colorwaves: one
+// slot): fill all three and use the palette made from them, so more of the set shows
+const csetViaPal = (fx, n) => colorMode(fx) === "palette" || (meta(fx).pal && csetSlotCount(fx) < Math.min(3, n));
+// how many of a set's colors an effect layer shows (0: the effect has built-in colors)
+function csetShown(l, n = l.cset?.colors.length || 0) {
+  if (colorMode(l.fx) === "fixed") return 0;
+  return csetViaPal(l.fx, n) ? 3 : csetSlotCount(l.fx);
+}
+// Several effect layers with one set: each takes the next colors of the set, in strip order
+// (l.cset.at), so a set with more colors than one effect shows is spread over the layers
+// instead of every layer showing just its first colors (6 Solid layers + Rainbow: one color each).
+function spreadSet(layers) {
+  const first = l => { const rs = typeof resolveTarget === "function" ? resolveTarget(l, typeof LIGHTS === "undefined" ? null : LIGHTS, COUNT) : []; return rs.length ? rs[0][0] : Infinity; };
+  const fx = layers.filter(l => l.cset && kindOf(l) === "effect").sort((a, b) => first(a) - first(b));
+  let k = 0; const moved = [];
+  for (const l of fx) {
+    const n = l.cset.colors.length, shown = csetShown(l, n), was = l.cset.at || 0;
+    if (fx.length > 1 && shown && n > shown) { l.cset.at = k % n; k += shown; if (!l.cset.at) delete l.cset.at; }
+    else delete l.cset.at;
+    if ((l.cset.at || 0) !== was) moved.push(l);
+  }
+  return moved;      // the layers whose start in the set changed
+}
 // an effect layer takes its color set: slots filled, and a palette that shows them
 function csetToEffect(l) {
   if (!l.cset || colorMode(l.fx) === "fixed") return;
-  // an effect with fewer color slots than the set, that draws from a palette (e.g. Colorwaves: one
-  // slot): fill all three and use the palette made from them, so the whole set shows
-  const viaPal = colorMode(l.fx) === "palette" || (meta(l.fx).pal && csetSlotCount(l.fx) < Math.min(3, l.cset.colors.length));
-  l.col = csetSlots(l.cset.colors, viaPal ? 3 : csetSlotCount(l.fx), l.col);
+  const viaPal = csetViaPal(l.fx, l.cset.colors.length);
+  l.col = csetSlots(l.cset.colors, viaPal ? 3 : csetSlotCount(l.fx), l.col, l.cset.at || 0);
   if (viaPal) { const p = myColorsPal(l); if (p > 0) l.pal = p; }
   else if (l.pal && !MYPALS().includes(l.pal)) l.pal = 0;          // Default: the effect uses the layer's colors
   else if (MYPALS().includes(l.pal)) { const p = myColorsPal(l); if (p > 0) l.pal = p; }
+}
+// a paint layer takes a set: each color it's painted with becomes the next color of the set
+// (in the order they first appear along the strip)
+function csetToPaint(l, cs) {
+  const pm = l.paint || {}, keys = Object.keys(pm).map(Number).sort((a, b) => a - b), order = [];
+  for (const k of keys) { const h = String(pm[k]).toLowerCase(); if (!order.includes(h)) order.push(h); }
+  if (!order.length) return;
+  const to = new Map(order.map((h, i) => [h, cs[i % cs.length].replace(/^#/, "").toLowerCase()]));
+  const out = {}; for (const k of keys) out[k] = to.get(String(pm[k]).toLowerCase());
+  l.paint = out;
 }
 // Use a color set on the selected layers (each in the way its kind of look uses colors)
 function applySet(name, cs) {
@@ -158,15 +189,23 @@ function applySet(name, cs) {
     return;
   }
   ED.patPaint = 0;
-  edEdit(forSel(l => {
-    l.cset = { name, colors: cs.slice() };
-    const k = kindOf(l);
-    if (k === "pattern") l.pattern = { colors: cs.slice(), cells: quickCells(cs.length) };
-    else if (k === "effect") csetToEffect(l);
-  }), { merge: false, rerender: true });
+  edEdit(() => {
+    const ls = edSel();
+    for (const l of ls) {
+      l.cset = { name, colors: cs.slice() };
+      const k = kindOf(l);
+      if (k === "pattern") l.pattern = { colors: cs.slice(), cells: quickCells(cs.length) };
+      else if (k === "paint") csetToPaint(l, cs);
+    }
+    spreadSet(ls);
+    for (const l of ls) if (kindOf(l) === "effect") csetToEffect(l);
+  }, { merge: false, rerender: true });
   if (kinds.has("paint")) setBrush(cs[0].slice(1));
-  const fixed = sel.filter(l => kindOf(l) === "effect" && colorMode(l.fx) === "fixed").length;
-  status(fixed ? `Using the ${name} colors (${fixed === sel.length ? "this effect has" : "some effects have"} built-in colors, so ${fixed === sel.length ? "they show" : "those show"} when you pick another effect)` : `Using the ${name} colors`);
+  const fixed = sel.filter(l => kindOf(l) === "effect" && colorMode(l.fx) === "fixed").length, custom = sel.filter(l => kindOf(l) === "custom").length;
+  const notes = [];
+  if (fixed) notes.push(`${fixed === sel.length ? "this effect has" : fixed === 1 ? "1 effect has" : fixed + " effects have"} built-in colors, so the set shows when you pick another effect`);
+  if (custom) notes.push(`${custom === 1 ? "1 custom effect keeps" : custom + " custom effects keep"} its own colors: edit ${custom === 1 ? "it" : "them"} to change those`);
+  status(`Using the ${name} colors` + (notes.length ? ` (${notes.join("; ")})` : ""));
 }
 $("#setgroups").addEventListener("click", pickGroup);
 $("#setlist").addEventListener("keydown", e => { if ((e.key === "Enter" || e.key === " ") && e.target.matches?.("[data-set]")) { e.preventDefault(); e.target.click(); } });

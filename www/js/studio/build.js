@@ -536,24 +536,50 @@ document.addEventListener("themechange", () => { themeTok = null; draw(); });
 // One scratch image per strip: Safari copies a canvas source lazily (when it paints), so a
 // scratch shared by the live and draft strips showed the live colors on the draft (flicker).
 const stripImgs = new WeakMap();
+// The LEDs the strips show, in order. A controller can be set up for more LEDs than its layouts
+// draw (300 set up, 157 hung): showing all of them left the strips half dark however the
+// layers were set. With layouts, the strips show the LEDs the layouts use plus any LED a layer
+// covers (an "All lights" layer still shows them all). null: every LED, 0…COUNT-1.
+let stripMapKey = "", stripMap = null;
+function stripLeds() {
+  const comp = getCompiled();
+  if (stripMapKey === compiledKey) return stripMap;
+  stripMapKey = compiledKey; stripMap = null;
+  const used = LIGHTS?.used;
+  if (!COUNT || !Array.isArray(used) || !used.length) return null;
+  const on = new Uint8Array(COUNT);
+  const mark = rs => { for (const [a, b] of rs || []) for (let p = Math.max(0, a); p < Math.min(COUNT, b); p++) on[p] = 1; };
+  mark(used);
+  for (const l of L) mark(comp.ranges[l.id] || resolveTarget(l, LIGHTS, COUNT));     // hidden layers too: hiding one doesn't resize the strip
+  let n = 0; for (let p = 0; p < COUNT; p++) n += on[p];
+  if (!n || n === COUNT) return null;
+  stripMap = new Int32Array(n);
+  for (let p = 0, j = 0; p < COUNT; p++) if (on[p]) stripMap[j++] = p;
+  return stripMap;
+}
+// first index in the strip at or after LED p
+function stripIndex(map, p) { let lo = 0, hi = map.length; while (lo < hi) { const m = (lo + hi) >> 1; if (map[m] < p) lo = m + 1; else hi = m; } return lo; }
+// the LED under x (CSS pixels from the strip's left edge) of a strip w wide
+function stripLedAt(x, w) { const map = stripLeds(), n = map ? map.length : COUNT, j = clamp(Math.floor(x / w * n), 0, n - 1); return map ? map[j] : j; }
 function stripRow(ctx, W, y, h, colorAt) {
   ctx.fillStyle = tok("strip"); ctx.fillRect(0, y, W, h);
   if (!COUNT) return;
+  const map = stripLeds(), N = map ? map.length : COUNT;
   let stripImg = stripImgs.get(ctx.canvas);
-  if (!stripImg || stripImg.n !== COUNT) {
-    stripImg = { cv: document.createElement("canvas"), n: COUNT };
-    stripImg.cv.width = COUNT; stripImg.cv.height = 1;
-    stripImg.img = stripImg.cv.getContext("2d").createImageData(COUNT, 1);
+  if (!stripImg || stripImg.n !== N) {
+    stripImg = { cv: document.createElement("canvas"), n: N };
+    stripImg.cv.width = N; stripImg.cv.height = 1;
+    stripImg.img = stripImg.cv.getContext("2d").createImageData(N, 1);
     stripImgs.set(ctx.canvas, stripImg);
   }
   const d = stripImg.img.data;
-  for (let p = 0, j = 0; p < COUNT; p++, j += 4) {
-    const c = colorAt(p);
+  for (let k = 0, j = 0; k < N; k++, j += 4) {
+    const c = colorAt(map ? map[k] : k);
     if (c) { d[j] = c[0]; d[j + 1] = c[1]; d[j + 2] = c[2]; d[j + 3] = 255; } else d[j + 3] = 0;
   }
   stripImg.cv.getContext("2d").putImageData(stripImg.img, 0, 0);
   const sm = ctx.imageSmoothingEnabled; ctx.imageSmoothingEnabled = false;
-  ctx.drawImage(stripImg.cv, 0, 0, COUNT, 1, 0, y, W, h);
+  ctx.drawImage(stripImg.cv, 0, 0, N, 1, 0, y, W, h);
   ctx.imageSmoothingEnabled = sm;
 }
 let rafL = 0, rafB = 0;
@@ -579,18 +605,21 @@ function drawBuildNow() {
   const [ctx, W] = sizeCanvas(cvBuild, H); if (!COUNT) return;
   if (effPrev && typeof effMixer === "function") { const mix = effMixer(effPrev.e, (performance.now() - effPrev.t0) / 1000)[2], P = effPrev.e.block + effPrev.e.gap; stripRow(ctx, W, 0, STRIP_H, p => gam(mix(p % P))); }
   else { const cols = animate ? animatedNow().cols : renderBuild(); stripRow(ctx, W, 0, STRIP_H, p => gam(cols[p])); }
-  const px = W / COUNT, comp = getCompiled();
+  const comp = getCompiled(), map = stripLeds(), px = W / (map ? map.length : COUNT);
   ctx.fillStyle = tok("select");
   for (const id of selIds) {
     ctx.globalAlpha = id === focusId ? .85 : .4;
-    for (const [a, b] of comp.ranges[id] || resolveTarget(layerById(id) || {}, LIGHTS, COUNT)) ctx.fillRect(a * px, STRIP_H + 1, Math.max((b - a) * px, 1), SEL_H - 1);
+    for (let [a, b] of comp.ranges[id] || resolveTarget(layerById(id) || {}, LIGHTS, COUNT)) {
+      if (map) { a = stripIndex(map, a); b = stripIndex(map, b); }
+      if (b > a) ctx.fillRect(a * px, STRIP_H + 1, Math.max((b - a) * px, 1), SEL_H - 1);
+    }
   }
   ctx.globalAlpha = 1;
 }
 // click the draft strip: select the layer lighting that LED (Shift / ⌘: add to the selection)
 cvBuild?.addEventListener("click", e => {
   if (!COUNT) return;
-  const r = cvBuild.getBoundingClientRect(), p = clamp(Math.floor((e.clientX - r.left) / r.width * COUNT), 0, COUNT - 1);
+  const r = cvBuild.getBoundingClientRect(), p = stripLedAt(e.clientX - r.left, r.width);
   const id = ownerAt(p); if (!id) return;
   if (e.shiftKey || e.metaKey || e.ctrlKey) { const s = new Set(selIds); s.has(id) && s.size > 1 ? s.delete(id) : s.add(id); selectLayers([...s], s.has(id) ? id : focusId); }
   else setFocus(id);
@@ -598,7 +627,7 @@ cvBuild?.addEventListener("click", e => {
 // hover: which LED and layer is under the pointer (the strip has no numbers)
 cvBuild?.addEventListener("pointermove", e => {
   if (!COUNT) return;
-  const r = cvBuild.getBoundingClientRect(), p = clamp(Math.floor((e.clientX - r.left) / r.width * COUNT), 0, COUNT - 1);
+  const r = cvBuild.getBoundingClientRect(), p = stripLedAt(e.clientX - r.left, r.width);
   const id = ownerAt(p), ly = id && layerById(id);
   cvBuild.title = `LED ${p}` + (ly ? ` · ${layerName(ly, L.indexOf(ly))} (click to select it)` : " · dark");
 });

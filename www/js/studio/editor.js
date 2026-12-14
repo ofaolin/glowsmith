@@ -353,7 +353,13 @@ function edEdit(fn, { merge = true, rerender = false } = {}) {
 }
 function forSel(fn) { return () => { for (const l of edSel()) fn(l); }; }
 function setField(key, val, idx) {
-  edEdit(forSel(l => { if (key === "col") { l.col = l.col.map(c => c.slice()); l.col[idx] = val; } else l[key] = val; if (key === "fx") { if (l.cset && kindOf(l) === "effect") csetToEffect(l); adaptColors(l); } }), { rerender: key === "fx" || key === "pal" });
+  edEdit(() => {
+    const ls = edSel();
+    for (const l of ls) { if (key === "col") { l.col = l.col.map(c => c.slice()); l.col[idx] = val; } else l[key] = val; }
+    if (key !== "fx") return;
+    spreadSet(ls);       // a new effect may show more or fewer of the set's colors
+    for (const l of ls) { if (l.cset && kindOf(l) === "effect") csetToEffect(l); adaptColors(l); }
+  }, { rerender: key === "fx" || key === "pal" });
 }
 // after a held edit: the parts of the panel that show derived things
 function lightRefresh() {
@@ -415,7 +421,7 @@ function curSetName(sel) { const c = sel[0]?.cset; return c && same(sel, l => l.
 const setsIcon = () => `<span class="setsico" aria-hidden="true"><i></i><i></i><i></i></span>`;
 // The layer's color set as quick picks: into the highlighted color slot (effects), or as the paint color
 function setRowHtml(sel, mode) {
-  const c = sel[0]?.cset; if (!c || !same(sel, l => l.cset)) return "";
+  const c = sel[0]?.cset; if (!c || !same(sel, l => l.cset && [l.cset.name, l.cset.colors])) return "";
   const cur = mode === "brush" ? "#" + ED.brush : null;
   return `<div class="f"><label title="Colors from the ${esc(c.name || "chosen")} color set: tap one to use it${mode === "slot" ? " in the highlighted color" : ""}">${esc(c.name || "Set")}</label><div class="favs edset" data-setmode="${mode}">${c.colors.map(h => `<button type="button" class="bsw${cur && cur.toLowerCase() === h.toLowerCase() ? " sel" : ""}" data-setc="${h}" style="background:${h}" title="${h}: ${mode === "slot" ? "put it in the highlighted color" : "paint with it"}"></button>`).join("")}</div></div>`;
 }
@@ -606,15 +612,17 @@ function favClick(e, mode) {
 }
 // Switching a layer's kind keeps what it covers and its effect settings
 function setKind(k) {
-  edEdit(forSel(l => {
-    if (kindOf(l) === k) return;
-    l.kind = k;
-    if (k === "pattern" && !l.pattern && l.cset) l.pattern = { colors: l.cset.colors.slice(), cells: quickCells(l.cset.colors.length) };
-    if (k === "effect" && l.cset) csetToEffect(l);
-    if (k === "pattern" && !l.pattern) { const c0 = hex(l.col[0]), c1 = isBlack(l.col[1]) ? "#ffffff" : hex(l.col[1]); l.pattern = { colors: [c0, c1], cells: [0, 1] }; }
-    if (k === "paint" && !l.paint) l.paint = {};
-    if (k === "custom" && !l.custom) { const lib = typeof EFFECTS_LIB !== "undefined" ? EFFECTS_LIB || [] : []; l.custom = lib[0] ? { effectId: lib[0].id } : null; }
-  }), { merge: false, rerender: true });
+  edEdit(() => {
+    const ls = edSel(), changed = ls.filter(l => kindOf(l) !== k);
+    for (const l of changed) {
+      l.kind = k;
+      if (k === "pattern" && !l.pattern && l.cset) l.pattern = { colors: l.cset.colors.slice(), cells: quickCells(l.cset.colors.length) };
+      if (k === "pattern" && !l.pattern) { const c0 = hex(l.col[0]), c1 = isBlack(l.col[1]) ? "#ffffff" : hex(l.col[1]); l.pattern = { colors: [c0, c1], cells: [0, 1] }; }
+      if (k === "paint" && !l.paint) l.paint = {};
+      if (k === "custom" && !l.custom) { const lib = typeof EFFECTS_LIB !== "undefined" ? EFFECTS_LIB || [] : []; l.custom = lib[0] ? { effectId: lib[0].id } : null; }
+    }
+    if (k === "effect" && changed.length) { const moved = spreadSet(ls); for (const l of new Set([...changed, ...moved])) if (l.cset) csetToEffect(l); }
+  }, { merge: false, rerender: true });
   if (k === "paint") setStageTool("paint");
   else if (["paint", "erase"].includes(window.studioStage?.tool)) setStageTool("select");
 }

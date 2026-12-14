@@ -83,7 +83,11 @@
   function normCset(c) {
     if (!c || !Array.isArray(c.colors)) return null;
     const colors = c.colors.map(normHex).filter(Boolean).map(h => "#" + h).slice(0, 16);
-    return colors.length ? { name: typeof c.name === "string" ? c.name.slice(0, 80) : "", colors } : null;
+    if (!colors.length) return null;
+    const out = { name: typeof c.name === "string" ? c.name.slice(0, 80) : "", colors };
+    // at: where in the set this layer's colors start (several layers sharing one set each show the next colors)
+    const at = int(c.at, 0); if (at > 0 && at < colors.length) out.at = at;
+    return out;
   }
   function normPaint(p) {
     if (!p || typeof p !== "object") return null;
@@ -126,11 +130,12 @@
    * effect uses (n = 1..3); slots it doesn't use, or the set can't fill, stay as they were
    * (n slots) / black. → [[r,g,b] ×3]
    */
-  function csetSlots(colors, n, prev = []) {
+  function csetSlots(colors, n, prev = [], at = 0) {
     const cs = (colors || []).map(normHex).filter(Boolean);
     const out = [0, 1, 2].map(i => (Array.isArray(prev[i]) ? prev[i].slice(0, 3) : [0, 0, 0]));
     if (!cs.length) return out;
-    for (let i = 0; i < Math.min(3, Math.max(1, n | 0)); i++) out[i] = i < cs.length ? hexToRgb(cs[i]) : [0, 0, 0];
+    at = Math.max(0, at | 0);
+    for (let i = 0; i < Math.min(3, Math.max(1, n | 0)); i++) out[i] = i < cs.length ? hexToRgb(cs[(at + i) % cs.length]) : [0, 0, 0];
     return out;
   }
   /** The look (effect + its settings), e.g. to copy between layers. */

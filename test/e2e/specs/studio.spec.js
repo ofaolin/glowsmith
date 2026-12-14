@@ -152,6 +152,55 @@ test("layers from layout sections follow the layout; patterns and paint compile 
   }
 });
 
+test("several layers + a color set: the set is spread over them; the draft strip shows the LEDs the layout uses", async ({ page, stack }) => {
+  const cid = stack.ctl[KEY].id;
+  // the controller has 300 LEDs; the layout draws only the first 150
+  const lay = await stack.api("POST", "/api/layouts", {
+    name: "E2E Half",
+    runs: [
+      { id: "h1", name: "Left", controllerId: cid, start: 0, count: 50, points: [[0, 0], [300, 0]] },
+      { id: "h2", name: "Middle", controllerId: cid, start: 50, count: 50, points: [[300, 0], [600, 0]] },
+      { id: "h3", name: "Right", controllerId: cid, start: 100, count: 50, points: [[600, 0], [900, 0]] },
+    ],
+  });
+  try {
+    await openStudio(page, stack);
+    await page.waitForFunction(() => (LIGHTS?.layouts || []).some(l => l.name === "E2E Half"));
+    await page.evaluate(() => { L = []; renderAll(); changed(); });
+    await page.locator("#addlayer").click();
+    await page.locator('#addmenu [data-add="perrun"]').click();
+    await expect(page.locator("#layers .lrow")).toHaveCount(3);
+    expect(await page.evaluate(() => stripLeds()?.length)).toBe(150);
+    // select all, Rainbow: one color each (Solid shows one), in strip order
+    await page.locator("#selall").check();
+    await page.locator('#editor [data-act="sets"]').click();
+    await page.locator('#setgroups [data-g="Everyday"]').click();
+    await page.locator('#setlist [data-set="Rainbow"]').click();
+    await page.locator("#psetdone").click();
+    const firsts = () => page.evaluate(() => L.slice().sort((a, b) => resolveTarget(a)[0][0] - resolveTarget(b)[0][0]).map(l => hex(l.col[0])));
+    expect(await firsts()).toEqual(["#ff0000", "#ff8000", "#ffff00"]);
+    // a 3-color effect: each takes the next three
+    await page.evaluate(() => setField("fx", FX.indexOf("Chase")));
+    expect(await firsts()).toEqual(["#ff0000", "#00ff00", "#ff0000"]);
+    // the draft strip is all lit, and its right end is the Right run
+    const dark = await page.evaluate(() => { const c = renderBuild(); return stripLeds().filter(p => !c[p]).length; });
+    expect(dark).toBe(0);
+    const box = await page.locator("#cvBuild").boundingBox();
+    await page.mouse.click(box.x + box.width - 3, box.y + 8);
+    expect(await page.evaluate(() => lname(focusLayer()))).toBe("Right");
+    // paint layers take the set too
+    await page.locator("#selall").check();
+    await page.evaluate(() => { setKind("paint"); edit(() => { for (const l of L) l.paint = { [resolveTarget(l)[0][0]]: "123456" }; }); });
+    await page.locator('#editor [data-act="sets"]').click();
+    await page.locator('#setlist [data-set="Ice"]').click();
+    await page.locator("#psetdone").click();
+    expect(await page.evaluate(() => L.map(l => Object.values(l.paint)[0]))).toEqual(["ffffff", "ffffff", "ffffff"]);
+  } finally {
+    await page.goto("about:blank");
+    await stack.api("DELETE", `/api/layouts/${lay.id}`);
+  }
+});
+
 test("save the build as a scene (layers kept); presets.json stays valid", async ({ page, stack }) => {
   await openStudio(page, stack);
   await page.evaluate(() => { L = [newLayer(), newLayer({ n: "Top", target: [{ k: "leds", ranges: [[100, 200]] }] })]; renderAll(); changed(); });

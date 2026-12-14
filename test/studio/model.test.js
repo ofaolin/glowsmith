@@ -171,4 +171,8 @@ test("color sets: normLayer keeps a layer's set; csetSlots fills an effect's col
   assert.deepEqual(M.csetSlots(["#ff0000", "#00ff00", "#0000ff"], 2, prev), [[255, 0, 0], [0, 255, 0], [3, 3, 3]]);
   assert.deepEqual(M.csetSlots(["#ff0000"], 3, prev), [[255, 0, 0], [0, 0, 0], [0, 0, 0]]);
   assert.deepEqual(M.csetSlots([], 3, prev), prev);
+  // at: where this layer starts in the set (wrapping)
+  assert.deepEqual(M.csetSlots(["#ff0000", "#00ff00", "#0000ff", "#ffffff"], 3, prev, 2), [[0, 0, 255], [255, 255, 255], [255, 0, 0]]);
+  assert.deepEqual(M.normLayer({ cset: { name: "R", colors: ["#ff0000", "#00ff00"], at: 1 } }).cset, { name: "R", colors: ["#ff0000", "#00ff00"], at: 1 });
+  assert.equal(M.normLayer({ cset: { name: "R", colors: ["#ff0000", "#00ff00"], at: 5 } }).cset.at, undefined);
 });
