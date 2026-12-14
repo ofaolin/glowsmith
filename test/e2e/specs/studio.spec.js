@@ -194,6 +194,25 @@ test("several layers + a color set: the set is spread over them; the draft strip
     const x = await page.evaluate(w => { const m = stripLeds(), n = m ? m.length : COUNT, j = m ? stripIndex(m, 120) : 120; return (j + 0.5) / n * w; }, box.width);
     await page.mouse.click(box.x + x, box.y + 8);
     expect(await page.evaluate(() => lname(focusLayer()))).toBe("Right");
+    // one layer: a new effect keeps its place in the set (Middle stays green)
+    await page.evaluate(() => { const m = L.find(l => lname(l) === "Middle"); selectLayers([m.id], m.id); setField("fx", FX.indexOf("Scanner")); });
+    expect(await page.evaluate(() => hex(L.find(l => lname(l) === "Middle").col[0]))).toBe("#00ff00");
+    // the Pattern tab shows the pattern (a still one: Scanner would draw over its colors); Effect brings Scanner back
+    const mid = () => page.evaluate(() => { const m = L.find(l => lname(l) === "Middle"); return `${kindOf(m)} ${fxName(m.fx)}`; });
+    await page.locator('#editor [data-kind="pattern"]').click();
+    expect(await mid()).toBe("pattern Solid");
+    await page.locator('#editor [data-kind="effect"]').click();
+    expect(await mid()).toBe("effect Scanner");
+    // adding a run that a layer higher in the list already shows: the editor says so, Move it above fixes it
+    const left = await page.evaluate(() => { const l = L.find(l => lname(l) === "Left"); selectLayers([l.id], l.id); return l.id; });
+    await page.locator('#editor [data-act="tgt"]').click();
+    await expect(page.locator('#tgtbody .tg-it:has-text("Right") .tg-under')).toBeVisible();
+    await page.locator('#tgtbody .tg-it:has-text("Right") input').check();
+    await page.locator("#tgtdone").click();
+    await expect(page.locator("#editor .ed-hid")).toContainText("50 of its LEDs are covered");
+    await page.locator('#editor [data-act="raise"]').click();
+    await expect(page.locator("#editor .ed-hid")).toHaveCount(0);
+    expect(await page.evaluate(id => [...Array(150).keys()].filter(p => p >= 100).every(p => ownerAt(p) === id), left)).toBe(true);
     // paint layers take the set too
     await page.locator("#selall").check();
     await page.evaluate(() => { setKind("paint"); edit(() => { for (const l of L) l.paint = { [resolveTarget(l)[0][0]]: "123456" }; }); });

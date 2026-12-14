@@ -146,10 +146,11 @@ function csetShown(l, n = l.cset?.colors.length || 0) {
 function spreadSet(layers) {
   const first = l => { const rs = typeof resolveTarget === "function" ? resolveTarget(l, typeof LIGHTS === "undefined" ? null : LIGHTS, COUNT) : []; return rs.length ? rs[0][0] : Infinity; };
   const fx = layers.filter(l => l.cset && kindOf(l) === "effect").sort((a, b) => first(a) - first(b));
+  if (fx.length < 2) return [];      // one layer keeps its place in the set (a new effect on it doesn't change its colors)
   let k = 0; const moved = [];
   for (const l of fx) {
     const n = l.cset.colors.length, shown = csetShown(l, n), was = l.cset.at || 0;
-    if (fx.length > 1 && shown && n > shown) { l.cset.at = k % n; k += shown; if (!l.cset.at) delete l.cset.at; }
+    if (shown && n > shown) { l.cset.at = k % n; k += shown; if (!l.cset.at) delete l.cset.at; }
     else delete l.cset.at;
     if ((l.cset.at || 0) !== was) moved.push(l);
   }

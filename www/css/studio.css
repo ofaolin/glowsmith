@@ -310,6 +310,9 @@ label.slot.sel { border-color: var(--accent-line); background: var(--accent-soft
 .tg-it span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tg-it small { color: var(--dim); font-size: 11px; white-space: nowrap; }
 .tg-it input { margin: 0; flex: none; }
+.tg-it .tg-under { flex: none; font-style: normal; font-size: 11px; color: var(--warn); }
+.ed-hid { margin: 6px 0 2px; }
+.ed-hid .mini { margin-left: 4px; }
 .tg-dot { width: 10px; height: 10px; border-radius: 3px; flex: none; }
 .tg-dot.run { background: repeating-linear-gradient(90deg, var(--text-2) 0 2px, transparent 2px 4px); }
 .tg-all { margin-bottom: 4px; }

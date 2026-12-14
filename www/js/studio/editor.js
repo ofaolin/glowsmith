@@ -425,6 +425,22 @@ function setRowHtml(sel, mode) {
   const cur = mode === "brush" ? "#" + ED.brush : null;
   return `<div class="f"><label title="Colors from the ${esc(c.name || "chosen")} color set: tap one to use it${mode === "slot" ? " in the highlighted color" : ""}">${esc(c.name || "Set")}</label><div class="favs edset" data-setmode="${mode}">${c.colors.map(h => `<button type="button" class="bsw${cur && cur.toLowerCase() === h.toLowerCase() ? " sel" : ""}" data-setc="${h}" style="background:${h}" title="${h}: ${mode === "slot" ? "put it in the highlighted color" : "paint with it"}"></button>`).join("")}</div></div>`;
 }
+// The visible layers above layer l that paint over its LEDs in ranges rs (default: all of l's):
+// → { n: LEDs covered, by: Map(layerId → LEDs) }, or null. Layers higher in the list paint on top,
+// so lights added to a layer can be hidden by another layer that already shows them.
+function coveredAbove(l, rs) {
+  if (!l || l.on === false || !isFn("getCompiled")) return null;
+  const comp = getCompiled(); rs ||= comp.ranges[l.id]; if (!rs) return null;
+  const me = edIndex(l.id), by = new Map(); let n = 0;
+  for (const [a, b] of rs) for (let p = a; p < b; p++) { const o = ownerAt(p); if (o && o !== l.id && edIndex(o) > me) { n++; by.set(o, (by.get(o) || 0) + 1); } }
+  return n ? { n, by } : null;
+}
+const coverNames = by => { const ns = [...by.keys()].map(id => `“${esc(lname(layerById(id)))}”`); return ns.length > 2 ? `${ns.slice(0, 2).join(", ")} and ${ns.length - 2} more` : ns.join(" and "); };
+function hiddenHtml(f) {
+  const h = coveredAbove(f); if (!h) return "";
+  const all = h.n >= rangesLen(edRanges(f));
+  return `<p class="cnote ed-hid">${all ? "All of its" : `${h.n} of its`} LEDs are covered by ${coverNames(h.by)}, higher in the list, so ${all ? "this layer doesn't show" : "its look doesn't show there"}. <button type="button" class="mini" data-act="raise" title="Move this layer above the layers covering it, so it shows on all of its lights">Move it above</button></p>`;
+}
 function coverSummary(sel) {
   if (sel.length > 1) return "";
   const rs = edRanges(sel[0]); if (!rs.length) return `<span class="warn">no LEDs</span>`;
@@ -443,6 +459,7 @@ function coversHtml(sel) {
       <button type="button" class="mini" data-act="tgt" ${edLights() ? "" : `title="Pick LED ranges (draw your lights in Layouts to pick sections here)"`}>${ICO.plus} ${edLights() ? "Sections & runs…" : "LED ranges…"}</button>
       ${window.studioStage ? `<button type="button" class="mini" data-act="pick" title="Pick bulbs on the drawing (or the strip) to add to this layer's lights">${ICO.pick} Add bulbs</button>` : ""}
     </div>
+    ${multi ? "" : hiddenHtml(f)}
     <div class="ed-ledadd"><input type="text" data-fkey="ledadd" id="ed-ledadd" placeholder="Add LEDs, e.g. 0-49, 60" inputmode="numeric" aria-label="Add LED numbers" title="Type LED numbers or ranges (from 0), then press Enter"><button type="button" class="mini" data-act="ledadd">Add</button></div>`;
 }
 function layoutName(id) { return (edLights()?.layouts || []).find(l => l.id === id)?.name || ""; }
@@ -586,11 +603,12 @@ edBox.addEventListener("click", e => {
   if (a === "sets") return openSets();
   if (a === "palpick") return openSets(WLED_PALS);
   if (a === "favfx") { const id = f.fx, on = !store.favFx.includes(id); updateStore(st => setMember(st.favFx, id, on)); return renderEditor(); }
-  if (a === "mycol" || a === "owncol") return edEdit(forSel(x => { if (colorMode(x.fx) === "palette") x.pal = a === "mycol" ? Math.max(0, myColorsPal(x)) : fxDefaultPal(x.fx); }), { merge: false, rerender: true });
+  if (a === "mycol" || a === "owncol") return edEdit(forSel(x => { if (colorMode(x.fx) === "palette") x.pal = a === "mycol" ? Math.max(0, kindOf(x) === "pattern" ? palId("* Color 1") : myColorsPal(x)) : fxDefaultPal(x.fx); }), { merge: false, rerender: true });
   if (a === "eye") return setLayersOn([f.id], !f.on);
   if (a === "dup") return duplicateLayers(sel.map(l => l.id));
   if (a === "del") return askDelete(sel.map(l => l.id));
   if (a === "tgt") return openTargetDlg({ mode: "edit" });
+  if (a === "raise") { const h = coveredAbove(f); if (h) { moveLayer(f.id, Math.max(...[...h.by.keys()].map(edIndex))); status(`Moved “${lname(f)}” above ${coverNames(h.by).replace(/&[^;]+;/g, "")}: it shows on all of its lights`); } return; }
   if (a === "pick") return pickOnDrawing();
   if (a === "ledadd") return addTypedLeds();
   if (a === "lookall") {
@@ -610,11 +628,22 @@ function favClick(e, mode) {
   if (mode === "pattern") return patAddColor(fv.dataset.c);
   setField("col", rgb(fv.dataset.c), ED.colSlot); renderEditor();
 }
-// Switching a layer's kind keeps what it covers and its effect settings
+// Switching a layer's kind keeps what it covers. The Effect and Pattern tabs each keep their own
+// effect (in this session): a pattern starts out still (Solid), since most effects draw their own
+// colors over the pattern's, and going back to Effect brings back the effect you had.
+const kindLooks = new Map();      // layer id → { effect: look, pattern: look }
 function setKind(k) {
   edEdit(() => {
     const ls = edSel(), changed = ls.filter(l => kindOf(l) !== k);
     for (const l of changed) {
+      const was = kindOf(l), saved = kindLooks.get(l.id) || {};
+      if (was === "effect" || was === "pattern") saved[was] = { ...lookOf(l), col: structuredClone(l.col) };
+      kindLooks.set(l.id, saved);
+      if (k === "effect" && saved.effect) { const { col, ...lk } = saved.effect; Object.assign(l, lk); if (!l.cset) l.col = col; }
+      else if (k === "pattern") {
+        if (saved.pattern) { const { col, ...lk } = saved.pattern; Object.assign(l, lk); }
+        else if (l.fx !== 0) { l.fx = 0; l.pal = 0; }
+      }
       l.kind = k;
       if (k === "pattern" && !l.pattern && l.cset) l.pattern = { colors: l.cset.colors.slice(), cells: quickCells(l.cset.colors.length) };
       if (k === "pattern" && !l.pattern) { const c0 = hex(l.col[0]), c1 = isBlack(l.col[1]) ? "#ffffff" : hex(l.col[1]); l.pattern = { colors: [c0, c1], cells: [0, 1] }; }
@@ -692,11 +721,14 @@ function openTargetDlg({ mode }) {
 }
 function renderTargetDlg() {
   const tg = ED.tg, lt = edLights(), has = (k, lay, id) => tg.parts.some(p => p.k === k && p.layout === lay && p.id === id);
+  // editing one layer: which sections / runs a layer above it already shows (adding them wouldn't show this look)
+  const one = tg.mode === "edit" && edSel().length === 1 ? edSel()[0] : null;
+  const under = part => { if (!one) return ""; const h = coveredAbove(one, partRanges(part)); return h && h.n * 2 >= rangesLen(partRanges(part)) ? `<em class="tg-under" title="${esc(`Covered by ${[...h.by.keys()].map(id => lname(layerById(id))).join(", ")}, higher in the list: it paints over this layer here`)}">covered</em>` : ""; };
   const leds = tg.parts.find(p => p.k === "leds");
   const groups = (lt?.layouts || []).filter(l => (l.sections || []).length || (l.runs || []).length).map(lay => `
     <section class="tg-lay"><h3>${esc(lay.name || "Layout")}</h3>
-      ${(lay.sections || []).length ? `<div class="tg-kind">Sections</div><div class="tg-items">${lay.sections.map(s => `<label class="tg-it" title="LEDs ${esc(fmtRanges(mergeRs(s.ranges || []), 8))}"><input type="checkbox" data-tk="sec" data-lay="${esc(lay.id)}" data-tid="${esc(s.id)}"${has("sec", lay.id, s.id) ? " checked" : ""}><i class="tg-dot" style="background:${esc(s.color || "#888")}"></i><span>${esc(s.name || "Section")}</span><small>${rangesLen(mergeRs(s.ranges || []))} LEDs</small></label>`).join("")}</div>` : ""}
-      ${(lay.runs || []).length ? `<div class="tg-kind">Runs</div><div class="tg-items">${lay.runs.map(r => `<label class="tg-it" title="LEDs ${r.start}–${r.start + r.count - 1}"><input type="checkbox" data-tk="run" data-lay="${esc(lay.id)}" data-tid="${esc(r.id)}"${has("run", lay.id, r.id) ? " checked" : ""}><i class="tg-dot run"></i><span>${esc(r.name || "Run")}</span><small>${r.start}–${r.start + r.count - 1}</small></label>`).join("")}</div>` : ""}
+      ${(lay.sections || []).length ? `<div class="tg-kind">Sections</div><div class="tg-items">${lay.sections.map(s => `<label class="tg-it" title="LEDs ${esc(fmtRanges(mergeRs(s.ranges || []), 8))}"><input type="checkbox" data-tk="sec" data-lay="${esc(lay.id)}" data-tid="${esc(s.id)}"${has("sec", lay.id, s.id) ? " checked" : ""}><i class="tg-dot" style="background:${esc(s.color || "#888")}"></i><span>${esc(s.name || "Section")}</span>${under({ k: "sec", layout: lay.id, id: s.id })}<small>${rangesLen(mergeRs(s.ranges || []))} LEDs</small></label>`).join("")}</div>` : ""}
+      ${(lay.runs || []).length ? `<div class="tg-kind">Runs</div><div class="tg-items">${lay.runs.map(r => `<label class="tg-it" title="LEDs ${r.start}–${r.start + r.count - 1}"><input type="checkbox" data-tk="run" data-lay="${esc(lay.id)}" data-tid="${esc(r.id)}"${has("run", lay.id, r.id) ? " checked" : ""}><i class="tg-dot run"></i><span>${esc(r.name || "Run")}</span>${under({ k: "run", layout: lay.id, id: r.id })}<small>${r.start}–${r.start + r.count - 1}</small></label>`).join("")}</div>` : ""}
     </section>`).join("");
   const n = tg.parts.length ? rangesLen(edRanges({ target: tg.parts })) : COUNT;
   $("#tgtbody").innerHTML = `
@@ -737,7 +769,11 @@ $("#tgtdone").onclick = () => {
   const tg = ED.tg; $("#tgtdlg").close();
   const pend = $("#tg-led")?.value.trim(); if (pend) { const rs = parseLedText(pend); if (rs) tg.parts = addLeds(tg.parts, rs); }
   if (tg.mode === "new") { addLayer({ target: structuredClone(tg.parts) }); showEditPanel(); }
-  else { const ids = edSel().map(l => l.id); edit(() => { for (const id of ids) { const l = layerById(id); if (l) l.target = structuredClone(tg.parts); } }); }
+  else {
+    const ids = edSel().map(l => l.id); edit(() => { for (const id of ids) { const l = layerById(id); if (l) l.target = structuredClone(tg.parts); } });
+    const h = ids.length === 1 && coveredAbove(layerById(ids[0]));
+    if (h) status(`${h.n} of its LEDs are covered by ${coverNames(h.by).replace(/&[^;]+;/g, "")}, higher in the list: “Move it above” shows the look there`);
+  }
 };
 
 // ---------- effect picker (#fxdlg) ----------
