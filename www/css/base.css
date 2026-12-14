@@ -164,8 +164,11 @@ html.sb-anim .sidebar { transition: width var(--t) var(--ease); }
 .sb-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; transition: opacity var(--t) var(--ease); }
 .sb-meta { color: var(--faint); font-size: var(--fs-sm); font-weight: 400; transition: opacity var(--t) var(--ease); }
 .sb-foot { margin-top: auto; padding: var(--s2) 12px var(--s3); border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 2px; }
-/* GitHub + Buy me a coffee, above the status/theme/collapse rows */
-.sb-links { display: flex; flex-direction: column; gap: 2px; padding-bottom: 4px; margin-bottom: 4px; border-bottom: 1px dashed var(--line); }
+/* GitHub + Buy me a coffee: one row of icons under the status/theme/collapse rows; stacked in the collapsed rail */
+.sb-links { display: flex; gap: 2px; padding-top: 4px; margin-top: 4px; border-top: 1px dashed var(--line); }
+.sb-links .sb-item { width: auto; }
+html[data-sidebar=collapsed] .sidebar .sb-links { flex-direction: column; }
+html[data-sidebar=collapsed] .sidebar .sb-links .sb-item { width: 100%; }
 .sb-coffee .icon { color: #e0a040; }
 .sb-coffee:hover .icon { color: #ffbf5a; }
 

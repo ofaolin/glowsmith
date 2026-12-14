@@ -106,17 +106,18 @@ export function mountShell({ page = "", title = "", subtitle = "", actions = nul
   addEventListener("keydown", e => {
     if (e.key === "\\" && (e.ctrlKey || e.metaKey) && !e.altKey && !phone.matches) { e.preventDefault(); setCollapsed(!isCollapsed()); }
   });
-  // the project's GitHub page, and Buy me a coffee (a pop-over with the payment page)
+  // the project's GitHub page, and Buy me a coffee (a pop-over with the payment page): one row of icons
+  // under Collapse sidebar, stacked in the collapsed rail
   const links = h("div", { class: "sb-links" });
-  links.innerHTML = `<a class="sb-item" href="${GITHUB_URL}" target="_blank" rel="noopener" data-sb-tip="Glowsmith on GitHub">${icon("github")}<span class="sb-text">GitHub</span></a>
-    <button class="sb-item sb-coffee" type="button" data-sb-tip="Buy me a coffee">${icon("coffee")}<span class="sb-text">Buy me a coffee</span></button>`;
+  links.innerHTML = `<a class="sb-item" href="${GITHUB_URL}" target="_blank" rel="noopener" aria-label="Glowsmith on GitHub" data-sb-tip="Glowsmith on GitHub">${icon("github")}</a>
+    <button class="sb-item sb-coffee" type="button" aria-label="Buy me a coffee" data-sb-tip="Buy me a coffee">${icon("coffee")}</button>`;
   links.querySelector(".sb-coffee").onclick = openCoffee;
   const place = () => {
     closeMenus();
     if (phone.matches) tools.append(...[switcher?.el, conn, theme.el].filter(Boolean));
     else {
       if (switcher) { ctx.append(switcher.el); ctx.hidden = false; }
-      foot.append(...[links, conn, theme.el, collapse].filter(Boolean));
+      foot.append(...[conn, theme.el, collapse, links].filter(Boolean));
     }
   };
   place();
@@ -159,7 +160,7 @@ function railTips(side) {
   let tip = null, on = null;
   const hide = () => { tip?.remove(); tip = null; on = null; };
   const show = el => {
-    if (!isCollapsed() || el === on) return;
+    if ((!isCollapsed() && !el.closest(".sb-links")) || el === on) return;      // icon-only links: a tip either way
     hide(); on = el;
     const r = el.getBoundingClientRect();
     tip = h("div", { class: "sb-tip", "aria-hidden": "true" }, el.dataset.sbTip);
