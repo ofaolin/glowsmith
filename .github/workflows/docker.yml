@@ -57,3 +57,22 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+      # The same build under the pre-rename name, so installs that still pull
+      # ghcr.io/ofaolin/wled-studio keep updating; that copy asks them to switch.
+      - id: oldmeta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/wled-studio
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha,format=short
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64,linux/arm/v7
+          push: true
+          build-args: OLD_IMAGE=ghcr.io/${{ github.repository_owner }}/wled-studio
+          tags: ${{ steps.oldmeta.outputs.tags }}
+          labels: ${{ steps.oldmeta.outputs.labels }}

@@ -28,6 +28,16 @@ test("health", async () => {
   assert.equal(typeof h.version, "string");
   assert.equal(typeof h.uptime, "number");
   assert.match(h.engine?.wled || "", /^\d+\.\d+/, "the WLED release the previews are built from (www/engine/version.json)");
+  assert.equal(h.oldImage, undefined, "the glowsmith image doesn't ask to switch");
+});
+
+test("health: the copy published under the old image name says where to switch", async () => {
+  const s = await startApp({ oldImage: "ghcr.io/ofaolin/wled-studio" });
+  try {
+    const h = (await api(s.base, "/api/health")).json();
+    assert.equal(h.oldImage, "ghcr.io/ofaolin/wled-studio");
+    assert.equal(h.image, "ghcr.io/ofaolin/glowsmith:latest");
+  } finally { await s.close(); }
 });
 
 test("static: MIME types, ETag/304, cache headers, gzip", async () => {

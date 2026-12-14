@@ -282,3 +282,13 @@ html[data-sidebar=collapsed] .sidebar .switcher-btn { width: 40px; padding: 0 0 
 
 /* installed as an iOS web app the page runs under the status bar */
 .ios-app .app-header { padding-top: calc(var(--sat) + 4px); }
+
+/* running from the pre-rename image (shell.js movedNotice) */
+.moved-note {
+  display: flex; align-items: flex-start; gap: var(--s3); margin-bottom: var(--s4); padding: var(--s3) var(--s4);
+  background: var(--warn-soft); color: var(--warn-fg); border: 1px solid var(--warn); border-radius: var(--r);
+  font-size: var(--fs-md); line-height: 1.5;
+}
+.moved-note > div { flex: 1; min-width: 0; }
+.moved-note code { overflow-wrap: anywhere; }
+.moved-note a { color: inherit; text-decoration: underline; }

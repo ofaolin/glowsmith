@@ -162,13 +162,31 @@ Glowsmith used to be called WLED Studio. Most of the move happens by itself:
 - **Controllers:** Glowsmith reads each controller's old studio file once (favorites, folders, color sets, custom
   effects) and saves it as `/glowsmith.json` from then on. Scenes and playlists are WLED presets and don't change.
 - **Browsers:** themes, drafts and other per-browser settings move to the new names the first time a page opens.
-- **Docker:** the image is now `ghcr.io/ofaolin/glowsmith` and the data volume is `glowsmith-data`. Docker can't
-  rename a volume, so copy the old one across once, then start the new container:
+- **Docker:** the image is now `ghcr.io/ofaolin/glowsmith`. The old `ghcr.io/ofaolin/wled-studio` still gets
+  every update for now (it shows a notice asking you to switch), but will stop. To switch, change **only the
+  image line** and pull again; keep your volume line as it is, and your controllers, schedules and layouts stay:
+
+  ```yaml
+  services:
+    wled-studio:                                  # the service/container names can stay too
+      image: ghcr.io/ofaolin/glowsmith:latest     # was ghcr.io/ofaolin/wled-studio:latest
+      volumes:
+        - wled-studio-data:/data                  # unchanged
+  ```
+
+  then `docker compose pull && docker compose up -d`. With `docker run`, use the new image with the same
+  `-v wled-studio-data:/data`.
+
+  To move to the new names as well (`glowsmith-data`, as in this repo's `docker-compose.yml`), copy the volume
+  once first, since Docker can't rename one:
 
   ```sh
   docker volume create glowsmith-data
   docker run --rm -v wled-studio-data:/from -v glowsmith-data:/to alpine cp -a /from/. /to/
   ```
+
+  (Compose prefixes volume names with the project, e.g. `wled-studio_wled-studio-data`: `docker volume ls` shows
+  yours.)
 
 ## Upgrading from v1
 
@@ -229,7 +247,8 @@ engine/build.sh --clean    # re-fetch the sources too
 If the engine can't load, previews fall back to the JavaScript look-alikes in `www/effects.js`.
 
 Pushes to `main` run the tests and publish `ghcr.io/ofaolin/glowsmith:latest`; `v*` tags publish versioned
-images.
+images. Each build is also published as `ghcr.io/ofaolin/wled-studio` (the name before the rename), with a notice
+in the app asking those installs to switch.
 
 ## License
 

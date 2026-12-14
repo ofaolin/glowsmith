@@ -79,9 +79,12 @@ export function createApp(opts = {}) {
     haLivePollMs: opts.haLivePollMs ?? 15000,
     haLiveOptions: opts.haLiveOptions || {},  // { pingMs, pongTimeoutMs, backoffMs, WebSocketImpl } (tests)
     autostart: opts.autostart ?? true,    // pollers + scheduler
+    // set when this runs from the pre-rename image (ghcr.io/ofaolin/wled-studio): the app asks to switch
+    oldImage: opts.oldImage ?? (process.env.GLOWSMITH_OLD_IMAGE || ""),
   };
   const { log } = o;
   const version = readVersion();
+  const NEW_IMAGE = "ghcr.io/ofaolin/glowsmith:latest";
   const engineVersion = readEngineVersion();
   const started = Date.now();
   fs.mkdirSync(o.dataDir, { recursive: true });
@@ -311,7 +314,7 @@ export function createApp(opts = {}) {
     if ((a === "health" || a === "events") && seg.length === 1 && m !== "GET" && m !== "HEAD") return notAllowed();
     if (a === "health" && seg.length === 1) {
       const warnings = Object.values(stores).map(s => s.corrupt).filter(Boolean);
-      return ok({ ok: true, version, ...(engineVersion ? { engine: engineVersion } : {}), node: process.versions.node, uptime: Math.round((Date.now() - started) / 1000), ...(warnings.length ? { warnings } : {}) });
+      return ok({ ok: true, version, ...(engineVersion ? { engine: engineVersion } : {}), node: process.versions.node, uptime: Math.round((Date.now() - started) / 1000), ...(warnings.length ? { warnings } : {}), ...(o.oldImage ? { oldImage: o.oldImage, image: NEW_IMAGE } : {}) });
     }
     if (a === "events" && seg.length === 1) return sse.handle(req, res);
 

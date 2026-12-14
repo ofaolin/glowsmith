@@ -26,6 +26,20 @@ import { onConnection, subscribe } from "./sse.js";
 import { api } from "./api.js";
 import { THEMES, getTheme, setTheme, isCollapsed, setCollapsed } from "./theme.js";
 
+// Running from the pre-rename image: say where Glowsmith lives now (hidden for a week when dismissed)
+const MOVED_KEY = "glowsmith:movedNoticeHidden";
+async function movedNotice(main) {
+  let r; try { r = await api.health(); } catch { return; }
+  if (!r?.oldImage) return;
+  try { if (Date.now() - (+localStorage.getItem(MOVED_KEY) || 0) < 7 * 864e5) return; } catch {}
+  const el = h("div", { class: "moved-note", role: "status" });
+  el.innerHTML = `<div><b>Glowsmith has a new home.</b> This server runs the old image, <code>${esc(r.oldImage)}</code>, which will stop getting
+    updates. Change the image to <code>${esc(r.image)}</code> and pull again: keep your volume and settings as they are, and everything stays.
+    <a href="${GITHUB_URL}#upgrading-from-the-old-name-30" target="_blank" rel="noopener">How to switch</a></div>
+    <button class="btn btn-sm btn-ghost" type="button" aria-label="Hide for a week">Later</button>`;
+  el.querySelector("button").onclick = () => { try { localStorage.setItem(MOVED_KEY, String(Date.now())); } catch {} el.remove(); };
+  main.prepend(el);
+}
 // the Studio link goes straight back to the controller used last (studio.html alone picks one too)
 const lastStudioHref = () => { let c = null; try { c = localStorage.getItem("glowsmith:lastStudio"); } catch {} return c ? "studio.html?c=" + encodeURIComponent(c) : "studio.html"; };
 const navHref = (k, href) => (k === "studio" ? lastStudioHref() : href);
@@ -120,6 +134,7 @@ export function mountShell({ page = "", title = "", subtitle = "", actions = nul
     main.prepend(headEl);
     setPageTitle(title, subtitle);
     setPageActions(actions);
+    if (server) movedNotice(main);
   }
   return main;
 }
