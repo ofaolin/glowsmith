@@ -169,8 +169,12 @@ test("several layers + a color set: the set is spread over them; the draft strip
     await page.evaluate(() => { L = []; renderAll(); changed(); });
     await page.locator("#addlayer").click();
     await page.locator('#addmenu [data-add="perrun"]').click();
+    // (other specs may leave layouts on this controller: keep only this layout's layers)
+    await page.evaluate(id => { L = L.filter(l => l.target?.[0]?.layout === id); renderAll(); changed(); }, lay.id);
     await expect(page.locator("#layers .lrow")).toHaveCount(3);
-    expect(await page.evaluate(() => stripLeds()?.length)).toBe(150);
+    // the strip shows the LEDs the layouts use, not all 300
+    expect(await page.evaluate(() => { const m = stripLeds(), used = LIGHTS.used.reduce((t, [a, b]) => t + b - a, 0); return [m?.length, used]; }))
+      .toEqual(await page.evaluate(() => { const used = LIGHTS.used.reduce((t, [a, b]) => t + b - a, 0); return [used < COUNT ? used : undefined, used]; }));
     // select all, Rainbow: one color each (Solid shows one), in strip order
     await page.locator("#selall").check();
     await page.locator('#editor [data-act="sets"]').click();
@@ -183,10 +187,12 @@ test("several layers + a color set: the set is spread over them; the draft strip
     await page.evaluate(() => setField("fx", FX.indexOf("Chase")));
     expect(await firsts()).toEqual(["#ff0000", "#00ff00", "#ff0000"]);
     // the draft strip is all lit, and its right end is the Right run
-    const dark = await page.evaluate(() => { const c = renderBuild(); return stripLeds().filter(p => !c[p]).length; });
+    const dark = await page.evaluate(() => { const c = renderBuild(); return [...Array(150).keys()].filter(p => !c[p]).length; });
     expect(dark).toBe(0);
+    // clicking the strip picks the layer at that LED (strip positions → LEDs)
     const box = await page.locator("#cvBuild").boundingBox();
-    await page.mouse.click(box.x + box.width - 3, box.y + 8);
+    const x = await page.evaluate(w => { const m = stripLeds(), n = m ? m.length : COUNT, j = m ? stripIndex(m, 120) : 120; return (j + 0.5) / n * w; }, box.width);
+    await page.mouse.click(box.x + x, box.y + 8);
     expect(await page.evaluate(() => lname(focusLayer()))).toBe("Right");
     // paint layers take the set too
     await page.locator("#selall").check();
