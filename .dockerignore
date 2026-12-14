@@ -12,3 +12,4 @@ docs
 docker-compose*.yml
 server/test
 .DS_Store
+site

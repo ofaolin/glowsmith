@@ -1,0 +1,45 @@
+name: Publish site
+
+# The showcase site (site/index.html) on GitHub Pages, with the README's screenshots
+# and the app's own logo and font. Repo settings → Pages → Source must be "GitHub Actions".
+on:
+  push:
+    branches: [main]
+    paths:
+      - "site/**"
+      - "docs/screenshots/**"
+      - "www/anvil.svg"
+      - "www/title.svg"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Assemble
+        run: |
+          mkdir -p _site/assets/fonts _site/screenshots
+          cp site/index.html _site/
+          cp docs/screenshots/* _site/screenshots/
+          cp www/anvil.svg www/title.svg www/favicon.svg www/favicon-32.png _site/assets/
+          cp www/fonts/silkscreen-*.woff2 www/fonts/Silkscreen-OFL.txt _site/assets/fonts/
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - id: deployment
+        uses: actions/deploy-pages@v4

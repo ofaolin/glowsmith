@@ -9,18 +9,102 @@ It's a single Node.js process with no npm dependencies, serving the app, a small
 proxy to each controller and the scheduler. Phones are first-class: it installs to the home screen and works
 at 360 px wide.
 
+<p align="center">
+  <img src="docs/screenshots/dashboard.jpg" alt="The Glowsmith dashboard: a photo of a house with its roofline lit, a spiral tree and a matrix panel, all live" width="100%">
+</p>
+
+<p align="center">
+  <a href="https://ofaolin.github.io/glowsmith/"><b>Website</b></a> ·
+  <a href="#install"><b>Install</b></a> ·
+  <a href="#screenshots"><b>Screenshots</b></a> ·
+  <a href="#using-it"><b>Using it</b></a> ·
+  <a href="#home-assistant-outlets"><b>Home Assistant</b></a> ·
+  <a href="#development"><b>Development</b></a>
+</p>
+
 ## Screenshots
 
-*(to be added)*
+| | |
+|---|---|
+| ![The Forge: three layers on the roofline, a red, green and white pattern selected](docs/screenshots/forge.png) | ![The Forge's effect picker: 216 WLED effects in categories](docs/screenshots/forge-effects.png) |
+| **The Forge.** Stack layers over sections of your lights; each gets an effect, a repeating pattern, painted bulbs or a frame-by-frame effect. *Animate* runs WLED's own effect code in the browser. | **Every WLED effect**, grouped and searchable, previewed live before anything is sent to the lights. |
+| ![The Layouts editor in Live mode: runs of LEDs traced over a photo of a house](docs/screenshots/layouts.jpg) | ![Schedules grouped by time of day, with a 7-day timeline](docs/screenshots/schedules.png) |
+| **Layouts.** Trace your lights over a photo of the house, split them into sections, and watch them live. | **Schedules** at a time or at sunrise/sunset, with date ranges for the season. They run on the server. |
+| ![Settings: four controllers online, Home Assistant connected](docs/screenshots/settings.png) | ![The setup wizard's welcome step](docs/screenshots/setup.png) |
+| **Settings.** Controllers, Home Assistant outlets and devices, location, color sets, themes. | **First-run setup** walks you through controllers, outlets, location, holidays and teams. |
 
-- Dashboard with the Layout view (all your layouts on one canvas, every controller live; arrange and save it)
-- Forge: layers, the draft on the drawn shape, the layer editor, painting bulbs
-- Layout designer (drawing a roofline over a photo, sections)
-- Schedules with the 7-day timeline
-- Settings: controllers and Home Assistant outlets
-- Phone: dashboard and the Forge
+<p align="center">
+  <img src="docs/screenshots/phone-dashboard.jpg" alt="The dashboard on a phone" width="260">
+  &nbsp;&nbsp;
+  <img src="docs/screenshots/phone-forge.png" alt="The Forge on a phone" width="260">
+  <br><em>On a phone: it installs to the home screen and works at 360 px wide.</em>
+</p>
 
-## Quick start
+<sub>The screenshots come from virtual controllers (`npm run dev`) and a public-domain house photo; `node tools/screenshots.mjs` makes them again.</sub>
+
+## Install
+
+### What you need
+
+- One or more **[WLED](https://kno.wled.ge) controllers** on your network (ESP32 or ESP8266). Give each a
+  **DHCP reservation** in your router so its address doesn't change.
+- An **always-on machine** to run Glowsmith on, such as a Raspberry Pi, a NAS or a home server. It runs your
+  schedules, so it should stay on. Docker images are published for `amd64`, `arm64` and `arm/v7`
+  (Raspberry Pi 2 and newer), or run it with Node.js 20+ directly.
+- Optional: **Home Assistant**, if your controllers are powered by smart plugs or you want Govee, Hue and other
+  lights on the dashboard.
+
+Glowsmith has no accounts and no cloud. Anyone who can reach the port can use it, so keep it on your home network
+(or behind your own VPN or reverse proxy with authentication).
+
+### Option 1: Docker Compose (recommended)
+
+Make a folder, save this as `docker-compose.yml` (it's also [in the repo](docker-compose.yml)) and set your
+time zone:
+
+```yaml
+services:
+  glowsmith:
+    image: ghcr.io/ofaolin/glowsmith:latest
+    restart: unless-stopped
+    environment:
+      TZ: America/New_York        # your time zone: schedules run in it
+    ports:
+      - "8080:80"                 # open http://<this machine>:8080/
+    volumes:
+      - glowsmith-data:/data      # everything Glowsmith keeps
+volumes:
+  glowsmith-data:
+```
+
+```bash
+docker compose up -d
+```
+
+Then open `http://<docker host>:8080/`.
+
+**To find controllers automatically** (mDNS, `_wled._tcp`), the container has to be on the host's network. Use
+this instead; Glowsmith then listens on `PORT` directly:
+
+```yaml
+services:
+  glowsmith:
+    image: ghcr.io/ofaolin/glowsmith:latest
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      TZ: America/New_York
+      PORT: 8080
+    volumes:
+      - glowsmith-data:/data
+volumes:
+  glowsmith-data:
+```
+
+Host networking works on Linux. On Docker Desktop for Mac or Windows, use the first file and add controllers
+by address. Either way, adding controllers by address always works.
+
+### Option 2: `docker run`
 
 ```bash
 docker run -d --name glowsmith --restart unless-stopped \
@@ -30,42 +114,112 @@ docker run -d --name glowsmith --restart unless-stopped \
   ghcr.io/ofaolin/glowsmith:latest
 ```
 
-Open `http://<docker host>:8080/`. The first visit starts a short **setup**: add your controllers (found on the
-network, or by address), optionally connect Home Assistant and pick each controller's smart outlet, set your
-location for sunrise/sunset schedules, then choose which holidays (the common US ones are preselected; there are
-70+ from many traditions) and which sports teams (NFL, NBA, WNBA, MLB, NHL, MLS, NWSL, college, Premier League and
-more) get ready-made color sets in the Forge. Change any of it later in Settings (*Color sets*, *Run setup again*).
-Give each controller a DHCP reservation so its address doesn't change.
-Images are published for `amd64`, `arm64` and `arm/v7` (Raspberry Pi).
+For discovery use `--network host -e PORT=8080` in place of `-p 8080:80`.
 
-Everything Glowsmith keeps — controllers, schedules, layouts, settings — is in `/data` (JSON files, written
-atomically), so keep that volume. The container runs as the unprivileged `node` user (uid 1000); a bind-mounted
-folder must be writable by it (`chown 1000:1000 <folder>`).
+### Option 3: Raspberry Pi
 
-### Docker Compose
+Any Pi that runs a 32- or 64-bit Raspberry Pi OS works (a Pi 3 or newer is comfortable). On a fresh install:
 
-[`docker-compose.yml`](docker-compose.yml):
-
-```yaml
-services:
-  glowsmith:
-    image: ghcr.io/ofaolin/glowsmith:latest
-    restart: unless-stopped
-    environment:
-      TZ: America/New_York
-    ports:
-      - "8080:80"
-    volumes:
-      - glowsmith-data:/data
-volumes:
-  glowsmith-data:
+```bash
+curl -fsSL https://get.docker.com | sh       # Docker's install script
+sudo usermod -aG docker $USER                # then log out and back in
+mkdir ~/glowsmith && cd ~/glowsmith
+curl -fsSLO https://raw.githubusercontent.com/ofaolin/glowsmith/main/docker-compose.yml
+nano docker-compose.yml                      # set TZ (and switch to network_mode: host for discovery)
+docker compose up -d
 ```
 
-`docker compose up -d`. To build the image yourself, use `build: .` instead of `image:`.
+Open `http://<pi's address>:8080/` (`hostname -I` shows the address).
 
-**Finding controllers** (mDNS, `_wled._tcp`) only works when the container is on the host network:
-`network_mode: host`, drop `ports:` and set `PORT` (e.g. `PORT: 8080`). Adding controllers by address works
-either way.
+### Option 4: NAS, Unraid, Portainer and other container UIs
+
+Create a container from these settings:
+
+| Setting | Value |
+|---|---|
+| Image | `ghcr.io/ofaolin/glowsmith:latest` |
+| Port | container `80` → any free host port, e.g. `8080` (or host networking with `PORT` set) |
+| Volume | a folder or named volume → `/data` |
+| Environment | `TZ`, e.g. `Europe/London` |
+| Restart policy | unless stopped / always |
+
+If you map a **folder** (not a named volume) to `/data`, it must be writable by uid 1000, the unprivileged user
+the container runs as: `chown -R 1000:1000 /path/to/folder`. On Synology, give the folder's permissions to
+"Everyone" read/write, or create it over SSH with that `chown`.
+
+### Option 5: Without Docker (Node.js)
+
+Glowsmith has no npm dependencies and no build step. With Node.js 20 or newer:
+
+```bash
+git clone https://github.com/ofaolin/glowsmith.git
+cd glowsmith
+PORT=8080 DATA_DIR=./data TZ=America/New_York npm start
+```
+
+To keep it running on Linux, a systemd service (`/etc/systemd/system/glowsmith.service`):
+
+```ini
+[Unit]
+Description=Glowsmith for WLED
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=pi
+WorkingDirectory=/home/pi/glowsmith
+Environment=PORT=8080 DATA_DIR=/home/pi/glowsmith/data TZ=America/New_York
+ExecStart=/usr/bin/node server/index.js
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl daemon-reload && sudo systemctl enable --now glowsmith
+```
+
+To update: `git pull && sudo systemctl restart glowsmith`.
+
+### First run
+
+The first visit starts a short **setup**:
+
+1. **Controllers**: pick the ones found on the network, or type an address.
+2. **Smart outlets** (optional): connect Home Assistant and choose the plug that powers each controller.
+3. **Other devices** (optional): Home Assistant lights, plugs and fans to show on the dashboard.
+4. **Location**: for sunrise and sunset schedules.
+5. **Holidays and teams**: which ready-made color sets you want in the Forge. The common US holidays are
+   preselected; there are 70+ holidays from many traditions and teams from the NFL, NBA, WNBA, MLB, NHL, MLS,
+   NWSL, college, the Premier League and more.
+
+Everything is saved as you go, and you can change any of it later in **Settings** (*Color sets*, *Run setup
+again*). Then **draw a layout** of your lights (Layouts) and open **the Forge** to build your first scene.
+
+On a phone, use Safari → Share → *Add to Home Screen* (or *Install* in Chrome) to get a full-screen app.
+
+### Updating
+
+```bash
+docker compose pull && docker compose up -d       # Compose
+```
+
+With `docker run`, pull the image, remove the container and run it again with the same `-v` volume. Your data
+is in the volume, so it carries over. `:latest` follows `main`. To stay on one build, pin its tag instead: every
+build is also published as `:sha-<commit>` (listed on the [package page](https://github.com/ofaolin/glowsmith/pkgs/container/glowsmith)).
+
+### Backups
+
+Everything Glowsmith keeps (controllers, schedules, layouts, settings) is in `/data` as JSON files, written
+atomically. Back up that folder or volume:
+
+```bash
+docker run --rm -v glowsmith-data:/data -v "$PWD":/backup alpine tar czf /backup/glowsmith-data.tgz -C /data .
+```
+
+Scenes, playlists and custom effects you save in the Forge live **on each controller** (as WLED presets and
+`/glowsmith.json`), so WLED's own backup covers those.
 
 ### Environment variables
 
@@ -74,9 +228,23 @@ either way.
 | `PORT` | `80` in the container (`8080` otherwise) | HTTP port to listen on |
 | `DATA_DIR` | `/data` in the container (`./data` otherwise) | where the JSON files are kept |
 | `TZ` | system / UTC | time zone schedules run in, e.g. `America/New_York` |
-| `WLED_HOST` | — | optional, v1 compatibility: on first start with no controllers, adds one named "WLED" at this address |
-| `HA_URL`, `HA_TOKEN` | — | optional: Home Assistant URL and long-lived token, used when no Home Assistant settings are saved yet |
+| `WLED_HOST` | none | optional, v1 compatibility: on first start with no controllers, adds one named "WLED" at this address |
+| `HA_URL`, `HA_TOKEN` | none | optional: Home Assistant URL and long-lived token, used when no Home Assistant settings are saved yet |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` |
+
+### Troubleshooting
+
+- **The container exits with "/data is not writable".** The folder mapped to `/data` isn't writable by uid
+  1000: `chown -R 1000:1000 <folder>`, or use a named volume.
+- **No controllers are found.** Discovery needs host networking (see above), and both must be on the same network
+  or VLAN (mDNS doesn't cross subnets). Add them by address instead: the IP shown in WLED's Wi-Fi settings or
+  your router.
+- **Schedules run at the wrong time.** Set `TZ` to your time zone, and set your location in Settings for
+  sunrise/sunset.
+- **A controller shows "Powered off".** Its Home Assistant outlet is off. Turning the controller on switches the
+  outlet on first.
+- **Health check:** `http://<host>:8080/api/health` answers when the server is up (Docker's health check uses
+  it), and `docker logs glowsmith` shows the log (`LOG_LEVEL=debug` for more).
 
 ## Home Assistant outlets
 
@@ -136,9 +304,6 @@ outlet just get WLED's own on/off.
   playlist, brightness, or any WLED state. They run on the server, in `TZ`; sunrise/sunset needs your location
   (Settings → Location). Missed runs older than 2 minutes are skipped after a restart, and nothing runs twice.
 - **Settings** — controllers (add, reorder, edit, outlet), Home Assistant, location, about.
-
-**On a phone:** Safari → Share → *Add to Home Screen* (or *Install* in Chrome). It opens full-screen with its own
-pixel-art icon.
 
 ### Multiple controllers and several people at once
 
@@ -229,6 +394,11 @@ node --test engine/test/*.js          # WLED engine (wasm)
 node --test emu/test/*.js             # virtual controllers
 node --test test/layout/*.test.js     # layout model
 ```
+
+Screenshots in `docs/screenshots/` are made by `node tools/screenshots.mjs` (needs the e2e suite's Playwright:
+`cd test/e2e && npm install && npx playwright install chromium`). It runs its own demo stack on ports 8090, 9301-9304
+and 9400, so `npm run dev` can keep running. The showcase site is `site/index.html`, published to GitHub Pages
+by `.github/workflows/pages.yml` together with those screenshots.
 
 The web app (`www/`) is plain ES modules and classic scripts with no build step: edit and reload. Architecture
 and API contract: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).

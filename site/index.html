@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Glowsmith for WLED: design, schedule and lay out your lights</title>
+<meta name="description" content="A self-hosted web app for every WLED controller in the house: layered scenes previewed with WLED's real effect code, server-side schedules, layouts drawn over a photo of your house, and Home Assistant outlets.">
+<meta property="og:title" content="Glowsmith for WLED">
+<meta property="og:description" content="Design, schedule and lay out the lights on every WLED controller in the house. Self-hosted, one Docker container.">
+<meta property="og:image" content="screenshots/dashboard.jpg">
+<meta name="theme-color" content="#110e0c">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="assets/favicon-32.png" sizes="32x32">
+<style>
+@font-face { font-family: "Silkscreen"; src: url("assets/fonts/silkscreen-400.woff2") format("woff2"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "Silkscreen"; src: url("assets/fonts/silkscreen-700.woff2") format("woff2"); font-weight: 700; font-display: swap; }
+:root {
+  /* the app's Ember theme (www/css/tokens.css) */
+  --bg: #110e0c; --panel: #1b1714; --panel-2: #221d19; --line: #322a25; --line-strong: #433933;
+  --text: #f3ece6; --text-2: #cbbfb5; --dim: #a09385;
+  --accent: #ff9e45; --accent-strong: #ffb46f; --accent-ink: #241100; --accent-soft: #3a2413;
+  --good: #6cc78c;
+  --rainbow: linear-gradient(90deg, #ff4d4d, #ff9e45, #ffd84a, #6cc78c, #6aa8ff, #c49bff);
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font: 17px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  background-image: radial-gradient(rgba(255,255,255,.035) 1px, transparent 1px);
+  background-size: 18px 18px;
+}
+a { color: var(--accent-strong); }
+img { max-width: 100%; height: auto; display: block; }
+.wrap { max-width: 1180px; margin: 0 auto; padding: 0 24px; }
+.px { font-family: "Silkscreen", monospace; letter-spacing: .08em; text-transform: uppercase; }
+
+/* header */
+header.top { position: sticky; top: 0; z-index: 10; background: rgba(17,14,12,.86); backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--line); }
+header.top::after { content: ""; display: block; height: 1px; background: var(--rainbow); opacity: .35; }
+header.top .wrap { display: flex; align-items: center; gap: 14px; height: 60px; }
+header.top .brand { display: flex; align-items: center; gap: 10px; text-decoration: none; color: var(--text); }
+header.top .brand img.anvil { width: 40px; image-rendering: pixelated; }
+header.top .brand img.title { height: 16px; width: auto; image-rendering: pixelated; }
+header.top nav { margin-left: auto; display: flex; gap: 22px; font-size: 15px; }
+header.top nav a { color: var(--text-2); text-decoration: none; }
+header.top nav a:hover { color: var(--text); }
+@media (max-width: 720px) { header.top nav a:not(.gh) { display: none; } }
+
+/* hero */
+.hero { text-align: center; padding: 72px 0 40px; }
+.hero .logo { display: flex; justify-content: center; align-items: center; gap: 22px; margin-bottom: 26px; }
+.hero .logo .anvil { width: 108px; image-rendering: pixelated; }
+.hero .logo .title { width: min(520px, 62vw); height: auto; image-rendering: pixelated; }
+.hero .sub { color: var(--dim); margin: -12px 0 22px; font-size: 15px; }
+.hero h1 { font-size: clamp(28px, 4.4vw, 46px); line-height: 1.15; margin: 0 auto 16px; max-width: 860px; font-weight: 700; }
+.hero p.lede { color: var(--text-2); max-width: 720px; margin: 0 auto 30px; font-size: 19px; }
+.btns { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+.btn { display: inline-flex; align-items: center; gap: 8px; padding: 12px 22px; border-radius: 10px; font-weight: 600;
+  text-decoration: none; border: 1px solid var(--line-strong); color: var(--text); background: var(--panel); }
+.btn:hover { border-color: var(--dim); }
+.btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.btn.primary:hover { background: var(--accent-strong); }
+.shot { border-radius: 14px; border: 1px solid var(--line-strong); overflow: hidden;
+  box-shadow: 0 30px 80px rgba(0,0,0,.55), 0 0 0 1px rgba(255,158,69,.06); background: var(--panel); }
+.hero .shot { margin-top: 48px; }
+
+/* pills */
+.pills { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; margin: 40px 0 0; padding: 0; list-style: none; }
+.pills li { padding: 6px 14px; border: 1px solid var(--line); border-radius: 999px; color: var(--text-2); font-size: 14px; background: var(--panel); }
+.pills li b { color: var(--accent-strong); font-weight: 600; }
+
+/* features */
+section { padding: 80px 0; }
+section + section { border-top: 1px solid var(--line); }
+.label { color: var(--accent); font-size: 13px; margin: 0 0 10px; }
+h2 { font-size: clamp(24px, 3vw, 34px); line-height: 1.2; margin: 0 0 14px; }
+.feature { display: grid; grid-template-columns: 1fr 1.55fr; gap: 56px; align-items: center; }
+.feature.flip { grid-template-columns: 1.55fr 1fr; }
+.feature.flip .text { order: 2; }
+.feature p { color: var(--text-2); margin: 0 0 14px; }
+.feature ul { color: var(--text-2); padding-left: 20px; margin: 0; }
+.feature li { margin: 6px 0; }
+@media (max-width: 900px) { .feature, .feature.flip { grid-template-columns: 1fr; gap: 28px; } .feature.flip .text { order: 0; } }
+
+.grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; margin-top: 34px; }
+@media (max-width: 900px) { .grid3 { grid-template-columns: 1fr; } }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 22px; }
+.card h3 { margin: 0 0 8px; font-size: 17px; }
+.card p { margin: 0; color: var(--text-2); font-size: 15px; }
+
+.phones { display: flex; gap: 28px; justify-content: center; }
+.phones .shot { width: 260px; border-radius: 28px; }
+@media (max-width: 640px) { .phones .shot { width: 44vw; border-radius: 18px; } }
+
+/* install */
+.install { text-align: center; }
+.install p { color: var(--text-2); max-width: 680px; margin: 0 auto 24px; }
+pre { text-align: left; background: #0c0a08; border: 1px solid var(--line-strong); border-radius: 12px;
+  padding: 20px 22px; overflow-x: auto; font: 14px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--text); max-width: 760px; margin: 0 auto 18px; position: relative; }
+pre .c { color: var(--dim); }
+.copy { position: absolute; top: 10px; right: 10px; font: 600 12px/1 -apple-system, sans-serif; padding: 6px 10px;
+  border-radius: 7px; border: 1px solid var(--line-strong); background: var(--panel-2); color: var(--text-2); cursor: pointer; }
+.copy:hover { color: var(--text); }
+.platforms { color: var(--dim); font-size: 14px; }
+
+footer { border-top: 1px solid var(--line); padding: 34px 0 48px; color: var(--dim); font-size: 14px; }
+footer .wrap { display: flex; flex-wrap: wrap; gap: 10px 26px; justify-content: space-between; }
+footer a { color: var(--text-2); }
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="#"><img class="anvil" src="assets/anvil.svg" alt=""><img class="title" src="assets/title.svg" alt="Glowsmith"></a>
+    <nav>
+      <a href="#forge">Forge</a>
+      <a href="#layouts">Layouts</a>
+      <a href="#schedules">Schedules</a>
+      <a href="#install">Install</a>
+      <a class="gh" href="https://github.com/ofaolin/glowsmith">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="hero wrap">
+    <div class="logo"><img class="anvil" src="assets/anvil.svg" alt=""><img class="title" src="assets/title.svg" alt="Glowsmith"></div>
+    <p class="sub px">for WLED</p>
+    <h1>Design, schedule and lay out every light in the house.</h1>
+    <p class="lede">One self-hosted web app for all your <a href="https://kno.wled.ge">WLED</a> controllers. Build layered scenes
+      previewed with WLED's real effect code, trace your lights over a photo of the house, and run schedules on the
+      server, with every browser closed.</p>
+    <div class="btns">
+      <a class="btn primary" href="#install">Install in one command</a>
+      <a class="btn" href="https://github.com/ofaolin/glowsmith">View on GitHub</a>
+    </div>
+    <div class="shot"><img src="screenshots/dashboard.jpg" alt="The dashboard: a photo of a house with its roofline lit, a spiral tree and a matrix panel, all live" width="2880" height="1800"></div>
+    <ul class="pills">
+      <li><b>216</b> WLED effects</li>
+      <li><b>70+</b> holiday color sets</li>
+      <li>Sports team colors</li>
+      <li>Home Assistant outlets</li>
+      <li>Works on phones</li>
+      <li>No cloud, no accounts</li>
+    </ul>
+  </div>
+
+  <section id="forge">
+    <div class="wrap feature">
+      <div class="text">
+        <p class="label px">The Forge</p>
+        <h2>Layers, like a design app, for your lights.</h2>
+        <p>Each layer covers part of your lights: a section of the roofline, a window, a few bulbs you lassoed. Higher
+          layers paint over lower ones.</p>
+        <ul>
+          <li><b>Effect</b>: any WLED effect, with colors, palette and sliders</li>
+          <li><b>Pattern</b>: repeating colors from holiday, team or your own sets</li>
+          <li><b>Paint</b>: color bulbs one by one</li>
+          <li><b>Custom</b>: frame-by-frame effects of your own</li>
+        </ul>
+        <p style="margin-top:14px">Animate the draft right on the drawing, then <em>Send to lights</em>. Scenes are saved as
+          ordinary WLED presets, so they work from WLED and Home Assistant too.</p>
+      </div>
+      <div class="shot"><img src="screenshots/forge.png" alt="The Forge: three layers on the roofline" loading="lazy" width="2880" height="1800"></div>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap feature flip">
+      <div class="text">
+        <p class="label px">Real effects</p>
+        <h2>The preview is WLED itself.</h2>
+        <p>Glowsmith compiles WLED's own effect code to WebAssembly and runs it in your browser, so what you see while
+          designing is what the lights will do, frame for frame.</p>
+        <p>Every effect is grouped and searchable, including the 2D ones for matrix panels and the music-reactive ones.</p>
+      </div>
+      <div class="shot"><img src="screenshots/forge-effects.png" alt="The effect picker with effects grouped into categories" loading="lazy" width="2880" height="1800"></div>
+    </div>
+  </section>
+
+  <section id="layouts">
+    <div class="wrap feature">
+      <div class="text">
+        <p class="label px">Layouts</p>
+        <h2>Draw your lights where they really are.</h2>
+        <p>Trace the roofline over a photo of your house, or start from a template: tree, window, arch, matrix. Set how
+          many LEDs each run has and where it starts, split runs into named sections, and watch them live.</p>
+        <p>A layout can span several controllers, and the dashboard puts every layout on one canvas.</p>
+      </div>
+      <div class="shot"><img src="screenshots/layouts.jpg" alt="The layout editor showing a house with lit runs traced over it" loading="lazy" width="2880" height="1800"></div>
+    </div>
+  </section>
+
+  <section id="schedules">
+    <div class="wrap feature flip">
+      <div class="text">
+        <p class="label px">Schedules</p>
+        <h2>On at sunset. Off at eleven. All season.</h2>
+        <p>Schedules run on the server at a set time or at sunrise/sunset with an offset, on the days you choose, and
+          optionally only between two dates, like Nov 25 to Jan 6.</p>
+        <p>Turn lights on or off, play a scene or playlist, or set brightness. With a smart plug in Home Assistant,
+          "off" really cuts the power.</p>
+      </div>
+      <div class="shot"><img src="screenshots/schedules.png" alt="Schedules grouped by time of day with a 7-day timeline" loading="lazy" width="2880" height="1800"></div>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap feature">
+      <div class="text">
+        <p class="label px">Anywhere</p>
+        <h2>Built for the phone in your pocket.</h2>
+        <p>Add it to your home screen and it opens full-screen like an app. The dashboard, the Forge and the layout
+          editor all work by touch, down to 360 px wide.</p>
+        <p>Several people can use it at once: it talks to each controller one request at a time and keeps every
+          open page in sync.</p>
+      </div>
+      <div class="phones">
+        <div class="shot"><img src="screenshots/phone-dashboard.jpg" alt="The dashboard on a phone" loading="lazy" width="1170" height="2532"></div>
+        <div class="shot"><img src="screenshots/phone-forge.png" alt="The Forge on a phone" loading="lazy" width="1170" height="2532"></div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap">
+      <p class="label px" style="text-align:center">And more</p>
+      <h2 style="text-align:center">Everything in one small container.</h2>
+      <div class="grid3">
+        <div class="card"><h3>Home Assistant outlets</h3><p>Power each controller from a smart plug: switched on before use, off after the lights fade.</p></div>
+        <div class="card"><h3>Other lights too</h3><p>Govee, Hue and other Home Assistant lights, plugs and fans sit on the dashboard next to WLED.</p></div>
+        <div class="card"><h3>Holidays and teams</h3><p>Ready-made color sets for 70+ holidays from many traditions, and teams across the NFL, NBA, MLB, NHL, MLS, college and more.</p></div>
+        <div class="card"><h3>Many controllers</h3><p>Every controller in the house on one dashboard, with live status pushed to every open page.</p></div>
+        <div class="card"><h3>Your data stays home</h3><p>No cloud and no accounts. Settings are plain JSON files in one folder; scenes live on the controllers.</p></div>
+        <div class="card"><h3>Tiny</h3><p>One Node.js process with no npm dependencies. Runs happily on a Raspberry Pi.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="install" class="install">
+    <div class="wrap">
+      <p class="label px">Install</p>
+      <h2>Up and running in a minute.</h2>
+      <p>On any machine with Docker that stays on (a Raspberry Pi, a NAS, a home server):</p>
+<pre><button class="copy" type="button">Copy</button><code>docker run -d --name glowsmith --restart unless-stopped \
+  -p 8080:80 \
+  -e TZ=America/New_York \
+  -v glowsmith-data:/data \
+  ghcr.io/ofaolin/glowsmith:latest</code></pre>
+      <p>Then open <code>http://&lt;that machine&gt;:8080/</code>. A short setup finds your controllers and gets you going.</p>
+      <p class="platforms">amd64 · arm64 · arm/v7 (Raspberry Pi) · also runs with plain Node.js 20+</p>
+      <div class="btns" style="margin-top:28px">
+        <a class="btn primary" href="https://github.com/ofaolin/glowsmith#install">Full install guide</a>
+        <a class="btn" href="https://github.com/ofaolin/glowsmith">Source on GitHub</a>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>Glowsmith for WLED · MIT licensed · the WLED engine stays under WLED's EUPL-1.2</span>
+    <span>Not affiliated with the <a href="https://kno.wled.ge">WLED</a> project. House photo: public domain, Bruce W. Stracener.</span>
+  </div>
+</footer>
+
+<script>
+for (const b of document.querySelectorAll(".copy")) b.addEventListener("click", async () => {
+  try { await navigator.clipboard.writeText(b.nextElementSibling.textContent); b.textContent = "Copied"; }
+  catch { b.textContent = "Select and copy"; }
+  setTimeout(() => (b.textContent = "Copy"), 1600);
+});
+</script>
+</body>
+</html>
