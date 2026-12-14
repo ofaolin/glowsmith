@@ -298,13 +298,32 @@ const MYPALS = () => ["* Color 1", "* Colors 1&2", "* Color Gradient", "* Colors
 const isBlack = c => !c || (c[0] | c[1] | c[2]) === 0;
 // The palette that makes a "palette colors" effect use this layer's colors
 function myColorsPal(s) {
+  if (s.kind === "pattern") return palId("* Color 1");      // a pattern: each color on its own
   const n = isBlack(s.col[2]) ? (isBlack(s.col[1]) ? 1 : 2) : 3;
   return palId(n === 1 ? "* Color 1" : n === 2 ? "* Colors 1&2" : "* Colors Only");
 }
 // The palette WLED's own UI would give the effect (fxdata default, e.g. Pacifica → Ocean)
 function fxDefaultPal(fx) { const m = /(?:^|,)pal=(\d+)/.exec((FXM[fx] || "").split(";")[4] || ""); return m ? +m[1] : 0; }
+// How WLED's effects treat a pattern (each pattern color runs the effect on its own; measured
+// with the WLED engine, a 3-color pattern, every 1D effect). Most keep each color as it is.
+// These keep them only with a palette of that one color (with Default they bring in other colors):
+const PAT_ONE_PAL = new Set(["Blink Rainbow", "Chase Rainbow", "Dancing Shadows", "Dissolve Rnd", "Glitter", "PS 1D Balance", "PS Chase",
+  "PS Dancing Shadows", "PS DripDrop", "PS Fire 1D", "PS Pinball", "PS Spray 1D", "Ripple", "Sinelon Rainbow", "Theater Rainbow", "Twinklecat", "Twinklefox"]);
+// These can't show a pattern: they bring their own colors, or their only motion is a change of color
+// (with the pattern's colors they stand still):
+const PAT_NO = new Set(["Aurora", "Chase Flash Rnd", "Chase Random", "Colorful", "Colorloop", "Copy Segment", "Dynamic", "Fill Noise", "Fire 2012", "Fireworks 1D",
+  "Fireworks Starburst", "Flow", "Flow Stripe", "Image", "Noise 1", "Noise 4", "Noise Pal", "PacMan", "Palette", "Pride 2015", "PS Fireworks 1D", "PS Hourglass", "PS Sparkler",
+  "PS Starburst", "Rainbow", "Rainbow Runner", "Random Colors", "Slow Transition", "Stream", "Stream 2", "Strobe Rainbow", "Sunrise", "Sweep Random", "Traffic Light",
+  "TV Simulator", "Washing Machine", "Wipe Random"]);
+const patternNo = fx => colorMode(fx) === "fixed" || PAT_NO.has(fxName(fx)) || is2D(fx);
 // After an effect change: keep the layer in its own colors where the effect allows it.
 function adaptColors(s) {
+  if (s.kind === "pattern") {          // a pattern: each color on its own
+    const one = palId("* Color 1"), mine = s.pal === 0 || MYPALS().includes(s.pal);
+    if (colorMode(s.fx) === "palette" ? mine : PAT_ONE_PAL.has(fxName(s.fx))) { if (one > 0) s.pal = one; }
+    else if (MYPALS().includes(s.pal)) s.pal = 0;      // Default: the effect draws its background from it (dark)
+    return;
+  }
   if (colorMode(s.fx) === "palette" && s.pal === 0) { const p = myColorsPal(s); if (p > 0) s.pal = p; }
 }
 let EFFECTS = [];   // [name, id], Solid first then A–Z

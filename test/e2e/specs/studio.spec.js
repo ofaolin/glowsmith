@@ -201,6 +201,24 @@ test("several layers + a color set: the set is spread over them; the draft strip
     const mid = () => page.evaluate(() => { const m = L.find(l => lname(l) === "Middle"); return `${kindOf(m)} ${fxName(m.fx)}`; });
     await page.locator('#editor [data-kind="pattern"]').click();
     expect(await mid()).toBe("pattern Solid");
+    // every effect on the pattern shows only the pattern's colors (its Effect-tab colors stay out)
+    const patCols = () => page.evaluate(() => {
+      // a lit LED must be one of the pattern's colors, maybe dimmed (twinkles and fades)
+      const m = L.find(l => lname(l) === "Middle"), want = m.pattern.colors.map(h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16))), rs = getCompiled().ranges[m.id];
+      const dimOf = (c, w) => { const k = Math.max(...c) / Math.max(...w); return c.every((v, i) => Math.abs(v - k * w[i]) <= 12); };
+      let bad = 0;
+      for (const t of [0.4, 1.1, 2.3]) { const fr = renderBuild(t); for (const [a, b] of rs) for (let p = a; p < b; p++) { const c = fr[p]; if (c && Math.max(...c) > 24 && !want.some(w => dimOf(c, w))) bad++; } }
+      return bad;
+    });
+    for (const name of ["Blink", "Twinklefox"]) {
+      await page.evaluate(n => setField("fx", FX.indexOf(n)), name);
+      expect(await patCols(), name).toBe(0);
+    }
+    expect(await page.evaluate(() => PAL[L.find(l => lname(l) === "Middle").pal])).toBe("* Color 1");
+    // an effect that can't show a pattern says so
+    await page.evaluate(() => setField("fx", FX.indexOf("Aurora")));
+    await expect(page.locator("#editor .ed-nopat")).toContainText("doesn't show your pattern");
+    await page.evaluate(() => setField("fx", 0));
     await page.locator('#editor [data-kind="effect"]').click();
     expect(await mid()).toBe("effect Scanner");
     // adding a run that a layer higher in the list already shows: the editor says so, Move it above fixes it

@@ -92,6 +92,9 @@ test("compile: pattern layers shift the start per color run (v1 pattern builder)
   const cols = M.renderLayers([ly], { ...opts, t: null });
   assert.deepEqual(cols.slice(10, 18), [[255, 0, 0], [255, 0, 0], [0, 255, 0], null, [255, 0, 0], [255, 0, 0], [0, 255, 0], null]);
   assert.equal(cols[9], null);
+  // the layer's own other colors (from its Effect tab) don't leak into the pattern's segments
+  const ly2 = M.normLayer({ ...ly, col: [[1, 2, 3], [255, 128, 0], [255, 255, 0]] });
+  assert.deepEqual(M.compileBuild([ly2], opts).segs.map(s => s.col.slice(1)), [[[0, 0, 0], [0, 0, 0]], [[0, 0, 0], [0, 0, 0]]]);
 });
 
 test("compile: paint layers use WLED per-LED colors, merging runs over uncovered gaps", () => {

@@ -34,6 +34,7 @@
   const gLights = () => (typeof LIGHTS !== "undefined" ? LIGHTS : null);
   const gMaxseg = () => (typeof MAXSEG !== "undefined" ? MAXSEG : 32);
   const gFn = name => (typeof G[name] === "function" ? G[name] : null);
+  const gPal = () => (typeof PAL !== "undefined" && Array.isArray(PAL) ? PAL : null);
 
   let uidN = 0;
   function uid(prefix = "ly_") {
@@ -254,9 +255,13 @@
         const pat = layer.pattern, runs = pat ? patternRuns(pat.cells) : [];
         if (!runs.length) problems.push({ layerId: layer.id, msg: "the pattern has no colors" });
         const unit = pat ? pat.cells.length : 1;
+        // each color is its own segment: only that color (the layer's other color slots belong to
+        // its Effect tab), and a "your colors" palette becomes a palette of just that color
+        const pals = gPal(), one = pals ? pals.indexOf("* Color 1") : -1;
+        const pal = one > 0 && /^\* Colo/.test(pals[look.pal] || "") ? one : look.pal;
         for (const [a, b] of rs) for (const r of runs) {
           const start = a + r.pos; if (start >= b) continue;
-          out.push({ start, stop: b, grp: r.w, spc: unit - r.w, of: 0, ...look, col: [hexToRgb(pat.colors[r.c]), look.col[1], look.col[2]] });
+          out.push({ start, stop: b, grp: r.w, spc: unit - r.w, of: 0, ...look, pal, col: [hexToRgb(pat.colors[r.c]), [0, 0, 0], [0, 0, 0]] });
         }
       } else if (layer.kind === "paint") {
         const pm = layer.paint || {}, painted = [];

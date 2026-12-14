@@ -482,8 +482,9 @@ function effectHtml(sel, { colors = true, spacing = true, title = "" } = {}) {
         <button class="star${store.favFx.includes(s.fx) ? " on" : ""}" type="button" data-act="favfx" title="${store.favFx.includes(s.fx) ? "Remove from favorite effects" : "Add to favorite effects"}">${store.favFx.includes(s.fx) ? "★" : "☆"}</button></div>
       <div class="fxchips"></div></div></div>
     ${!mixed && is2D(s.fx) ? `<div class="f"><span></span><span class="cnote">${TAG_2D} ${esc(fxName(s.fx))} is made for 2D matrix panels. On a strip it shows only one line of it.</span></div>` : ""}
-    ${cmode === "fixed" ? `<div class="f"><span></span><span class="cnote fixed" title="${esc(MODE_TIP.fixed)}">${esc(fxName(s.fx))} has its own built-in colors${colors ? ", so the colors you pick aren't used" : ""}.</span></div>` : ""}
-    ${cmode === "palette" ? `<div class="f"><span></span><span class="cnote" title="${esc(MODE_TIP.palette)}">${MYPALS().includes(s.pal)
+    ${!colors && !mixed && patternNo(s.fx) && !is2D(s.fx) ? `<div class="f"><span></span><span class="cnote fixed ed-nopat" title="${esc(PAT_LOCK_TIP)}">${esc(fxName(s.fx))} doesn't show your pattern: ${colorMode(s.fx) === "fixed" || !PAT_NO.has(fxName(s.fx)) ? "it has its own built-in colors" : "it brings its own colors, or its only motion is a change of color"}. Pick an effect without 🔒.</span></div>`
+      : cmode === "fixed" ? `<div class="f"><span></span><span class="cnote fixed" title="${esc(MODE_TIP.fixed)}">${esc(fxName(s.fx))} has its own built-in colors${colors ? ", so the colors you pick aren't used" : ""}.</span></div>` : ""}
+    ${cmode === "palette" && !(!colors && patternNo(s.fx)) ? `<div class="f"><span></span><span class="cnote" title="${esc(MODE_TIP.palette)}">${MYPALS().includes(s.pal)
         ? `Using <b>your colors</b> through the “${esc(PAL[s.pal])}” palette. <button class="mini" type="button" data-act="owncol" title="Let the effect use its own palette instead">Use its own colors</button>`
         : `Using the <b>${esc(PAL[s.pal] || "Default")}</b> palette's colors, not yours. <button class="mini" type="button" data-act="mycol" title="Switch to a palette made from your colors">Use my colors</button>`}</span></div>` : ""}
     ${m.pal ? `<div class="f" title="Where the effect gets its colors. Default uses this layer's own colors; others use a ready-made gradient"><label>Palette</label><div>
@@ -603,7 +604,7 @@ edBox.addEventListener("click", e => {
   if (a === "sets") return openSets();
   if (a === "palpick") return openSets(WLED_PALS);
   if (a === "favfx") { const id = f.fx, on = !store.favFx.includes(id); updateStore(st => setMember(st.favFx, id, on)); return renderEditor(); }
-  if (a === "mycol" || a === "owncol") return edEdit(forSel(x => { if (colorMode(x.fx) === "palette") x.pal = a === "mycol" ? Math.max(0, kindOf(x) === "pattern" ? palId("* Color 1") : myColorsPal(x)) : fxDefaultPal(x.fx); }), { merge: false, rerender: true });
+  if (a === "mycol" || a === "owncol") return edEdit(forSel(x => { if (colorMode(x.fx) === "palette") x.pal = a === "mycol" ? Math.max(0, myColorsPal(x)) : fxDefaultPal(x.fx); }), { merge: false, rerender: true });
   if (a === "eye") return setLayersOn([f.id], !f.on);
   if (a === "dup") return duplicateLayers(sel.map(l => l.id));
   if (a === "del") return askDelete(sel.map(l => l.id));
@@ -786,15 +787,20 @@ function openFx(mode = "layer") {
   if (!phoneMQ.matches) $("#fxsearch").focus();      // on phones that would pop the keyboard over half the picker
 }
 const fxCurrent = () => edSel()[0]?.fx;
+// a pattern's effect: 🔒 marks the effects that can't show the pattern's colors
+const PAT_LOCK_TIP = "Doesn't show your pattern: it brings its own colors, or its only motion is a change of color";
 function renderFxDialog() {
-  const q = $("#fxsearch").value.trim().toLowerCase(), cur = fxCurrent();
+  const q = $("#fxsearch").value.trim().toLowerCase(), cur = fxCurrent(), sel = edSel();
+  const pat = sel.length > 0 && sel.every(l => kindOf(l) === "pattern");
+  const locked = i => pat ? patternNo(i) : colorMode(i) === "fixed", lockTip = i => pat ? PAT_LOCK_TIP : MODE_TIP[colorMode(i)];
+  const hl = $("#fxhidefixed").parentElement; if (hl) { hl.lastChild.textContent = pat ? " Hide 🔒 effects that don't show a pattern" : " Hide 🔒 fixed-color effects"; hl.title = pat ? "Hide effects marked 🔒: they bring their own colors, or stand still, on a pattern" : "Hide effects marked 🔒: they use their own built-in colors instead of yours"; }
   const inCat = c => EFFECTS.filter(([, i]) => c === "all" || (c === "fav" ? store.favFx.includes(i) : fxCat(i) === c));
   $("#fxcats").innerHTML = FX_CATS.map(([c, n]) => { const k = inCat(c).length; return (k || c === "fav") ? `<button class="gi${c === fxCatSel && !q ? " sel" : ""}" type="button" data-cat="${c}" title="Show ${esc(n)}">${esc(n)}<span class="n">${k}</span></button>` : ""; }).join("");
   let list = q ? EFFECTS.filter(([n]) => n.toLowerCase().includes(q)) : inCat(fxCatSel);
-  if ($("#fxhidefixed").checked) list = list.filter(([, i]) => colorMode(i) !== "fixed" || i === cur);
-  $("#fxlist").innerHTML = list.map(([n, i]) => `<div class="fxi${i === cur ? " sel" : ""}" data-fx="${i}" role="button" tabindex="0" title="Try ${esc(n)}${colorMode(i) === "fixed" ? " (uses its own colors)" : ""}">
+  if ($("#fxhidefixed").checked) list = list.filter(([, i]) => !locked(i) || i === cur);
+  $("#fxlist").innerHTML = list.map(([n, i]) => `<div class="fxi${i === cur ? " sel" : ""}${pat && locked(i) ? " nopat" : ""}" data-fx="${i}" role="button" tabindex="0" title="Try ${esc(n)}${locked(i) ? pat ? " (doesn't show your pattern)" : " (uses its own colors)" : ""}">
       <button class="star${store.favFx.includes(i) ? " on" : ""}" type="button" data-star="${i}" title="${store.favFx.includes(i) ? "Remove from favorites" : "Add to favorites"}">${store.favFx.includes(i) ? "★" : "☆"}</button>
-      <span class="nm">${esc(n)}</span>${is2D(i) ? TAG_2D : ""}${MODE_TAG[colorMode(i)] ? `<span class="tag ${colorMode(i)}" title="${esc(MODE_TIP[colorMode(i)])}">${MODE_TAG[colorMode(i)]}</span>` : ""}${colorMode(i) === "fixed" ? `<span class="fxstrip" style="background:${fixedCss(i)}" title="The colors ${esc(n)} uses"></span>` : ""}</div>`).join("") ||
+      <span class="nm">${esc(n)}</span>${is2D(i) ? TAG_2D : ""}${locked(i) ? `<span class="tag fixed" title="${esc(lockTip(i))}">🔒</span>` : ""}${colorMode(i) === "fixed" ? `<span class="fxstrip" style="background:${fixedCss(i)}" title="The colors ${esc(n)} uses"></span>` : ""}</div>`).join("") ||
     `<p class="muted" style="padding:6px">${fxCatSel === "fav" && !q ? "No favorites yet: tap ☆ on any effect." : "No effects match."}</p>`;
 }
 $("#fxcats").addEventListener("click", e => { const b = e.target.closest("[data-cat]"); if (!b) return; fxCatSel = ui.fxCat = b.dataset.cat; saveUi(); $("#fxsearch").value = ""; renderFxDialog(); });
