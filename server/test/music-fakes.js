@@ -40,10 +40,15 @@ const ARCHIVE_ITEMS = {
 };
 const PLEX_TRACK = {
   ratingKey: "501", type: "track", title: "Christmas Eve / Sarajevo 12/24", grandparentTitle: "Trans-Siberian Orchestra", parentTitle: "Christmas Eve and Other Stories", duration: 204000,
+  grandparentRatingKey: "601", parentRatingKey: "701",
   Media: [{ container: "mp3", Part: [{ key: "/library/parts/9001/1/file.mp3", container: "mp3" }] }],
 };
 
 // an Apple Lossless track (only Safari plays it): Plex converts it to MP3 for us
+const PLEX_TRACK2 = {
+  ratingKey: "502", type: "track", title: "Wizards in Winter", grandparentTitle: "Trans-Siberian Orchestra", parentTitle: "The Lost Christmas Eve", duration: 185000,
+  grandparentRatingKey: "601", parentRatingKey: "702", Media: [{ container: "mp3", Part: [{ key: "/library/parts/9002/1/file.mp3", container: "mp3" }] }],
+};
 const PLEX_ALAC = {
   ratingKey: "503", type: "track", title: "Easy on Me", grandparentTitle: "A Singer", parentTitle: "Thirty", duration: 224000,
   Media: [{ container: "mp4", audioCodec: "alac", Part: [{ key: "/library/parts/9003/1/file.m4a", container: "mp4" }] }],
@@ -85,16 +90,19 @@ export function fakeMusicFetch({ log = [] } = {}) {
       const p = u.searchParams;
       if (p.get("titles")) return json({ batchcomplete: true, query: { pages: p.get("titles").split("|").map(commonsPage) } });
       if (p.get("generator") === "search") {
-        const words = p.get("gsrsearch").toLowerCase().replace("filetype:audio", "").split(/\s+/).filter(Boolean);
-        const hits = Object.keys(COMMONS).filter(t => words.some(w => t.toLowerCase().includes(w.replace(/s$/, ""))));
+        const words = p.get("gsrsearch").toLowerCase().replace("filetype:audio", "").replace(/intitle:|"/g, " ").split(/\s+/).filter(Boolean);
+        // like Commons: a title (intitle:) in the file's name; other words anywhere on the page (the description names the artist)
+        const inTitle = /intitle:/.test(p.get("gsrsearch"));
+        const hits = Object.keys(COMMONS).filter(t => words.some(w => `${t} ${inTitle ? "" : COMMONS[t].artist || ""}`.toLowerCase().includes(w.replace(/s$/, ""))));
         return json({ batchcomplete: true, query: { pages: hits.map((t, i) => commonsPage("File:" + t, i)) } });
       }
       return json({ error: "bad request" }, 400);
     }
     if (u.hostname === "archive.test") {
       if (u.pathname === "/advancedsearch.php") {
-        const terms = u.searchParams.get("q").match(/^\((.*?)\)/)[1].toLowerCase().split(/\s+/);
-        const ids = Object.keys(ARCHIVE_ITEMS).filter(id => terms.some(w => ARCHIVE_ITEMS[id].metadata.title.toLowerCase().includes(w.replace(/s$/, ""))));
+        const [, fld, t] = u.searchParams.get("q").match(/^(?:(title|creator):)?\((.*?)\)/);
+        const terms = t.toLowerCase().split(/\s+/), of = id => String(ARCHIVE_ITEMS[id].metadata[fld || "title"] || "").toLowerCase();
+        const ids = Object.keys(ARCHIVE_ITEMS).filter(id => terms.some(w => of(id).includes(w.replace(/s$/, "")) || (!fld && String(ARCHIVE_ITEMS[id].metadata.creator).toLowerCase().includes(w))));
         return json({ response: { numFound: ids.length, docs: ids.map(identifier => ({ identifier })) } });
       }
       const m = u.pathname.match(/^\/metadata\/(.+)$/);
@@ -109,9 +117,16 @@ export function fakeMusicFetch({ log = [] } = {}) {
       if (u.pathname === "/library/sections") return json({ MediaContainer: { Directory: [{ type: "artist", title: "Music" }, { type: "movie", title: "Movies" }] } });
       if (u.pathname === "/hubs/search") {
         const q = (u.searchParams.get("query") || "").toLowerCase();
-        const hit = /christmas|sarajevo|siberian/.test(q);
-        return json({ MediaContainer: { Hub: [{ type: "artist", Metadata: [{ type: "artist", title: "Trans-Siberian Orchestra" }] }, { type: "track", Metadata: hit ? [PLEX_TRACK] : /easy/.test(q) ? [PLEX_ALAC] : [] }] } });
+        const hit = /christmas|sarajevo|siberian/.test(q), tso = /siberian|orchestra/.test(q);
+        return json({ MediaContainer: { Hub: [
+          { type: "artist", Metadata: tso ? [{ type: "artist", ratingKey: "601", title: "Trans-Siberian Orchestra" }] : [] },
+          { type: "album", Metadata: tso || /christmas/.test(q) ? [{ type: "album", ratingKey: "701", title: "Christmas Eve and Other Stories", parentTitle: "Trans-Siberian Orchestra", year: 1996 }] : [] },
+          { type: "track", Metadata: hit ? [PLEX_TRACK] : /easy/.test(q) ? [PLEX_ALAC] : [] }] } });
       }
+      if (u.pathname === "/library/metadata/601/allLeaves") return json({ MediaContainer: { Metadata: [PLEX_TRACK, PLEX_TRACK2] } });
+      if (u.pathname === "/library/metadata/701/children") return json({ MediaContainer: { Metadata: [PLEX_TRACK] } });
+      if (u.pathname === "/library/metadata/502") return json({ MediaContainer: { Metadata: [PLEX_TRACK2] } });
+      if (u.pathname === "/library/parts/9002/1/file.mp3") return audio(init);
       if (u.pathname === "/library/metadata/501") return json({ MediaContainer: { Metadata: [PLEX_TRACK] } });
       if (u.pathname === "/library/metadata/503") return json({ MediaContainer: { Metadata: [PLEX_ALAC] } });
       if (u.pathname === "/library/parts/9003/1/file.m4a") return new Response(Buffer.from("....ftypM4A ....stsd........alac"), { headers: { "content-type": "audio/mp4" } });

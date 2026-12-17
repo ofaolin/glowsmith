@@ -1,21 +1,14 @@
 // The music catalog (lib/music.js): Wikimedia Commons, the Internet Archive,
-// Openverse, your Plex server and the hand-picked list (a fake world:
+// Openverse and your Plex server (a fake world:
 // music-fakes.js); adding a song to a show; the playlist order of shows.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { startApp, api } from "./helpers.js";
 import { MusicCatalog, parseLicense, licenseName, mayBeOwned, MUSIC_LICENSES } from "../lib/music.js";
-import { PICKS } from "../lib/music-picks.js";
 import { FAKE, OV_IDS, fakeMusicFetch, fakeWav } from "./music-fakes.js";
 
-const PICK_LIST = [
-  { source: "commons", key: "Jingle Bells (ISRC USUAN1100187).mp3", title: "Jingle Bells", creator: "Kevin MacLeod", group: "Kevin MacLeod" },
-  { source: "archive", key: "DeckTheHalls_163/Deck_the_Halls_USAFB.mp3", title: "Deck the Halls", group: "US Air Force Band" },
-  { source: "commons", key: "A noncommercial carol.mp3", group: "Oops" },                // its license doesn't allow it: left out
-  { source: "commons", key: "Not there any more.mp3", group: "Gone" },                   // gone from its source: left out
-];
-const catalog = (extra = {}) => new MusicCatalog({ fetch: fakeMusicFetch(extra), api: FAKE.openverse, commonsApi: FAKE.commons, archive: FAKE.archive, picks: PICK_LIST, ...extra });
+const catalog = (extra = {}) => new MusicCatalog({ fetch: fakeMusicFetch(extra), api: FAKE.openverse, commonsApi: FAKE.commons, archive: FAKE.archive, ...extra });
 const SONG = fakeWav();
 
 test("licenses: what's offered, by name and by URL", () => {
@@ -32,10 +25,6 @@ test("licenses: what's offered, by name and by URL", () => {
   assert.equal(licenseName("by-sa", "3.0"), "CC BY-SA 3.0");
   assert.equal(licenseName("own"), "Your music");
   assert.ok(mayBeOwned("Jingle bell rock") && mayBeOwned("Last Christmas") && !mayBeOwned("Jingle Bells") && !mayBeOwned("Silent Night"));
-  // every pick is a known source, once
-  const keys = PICKS.map(p => `${p.source}:${p.key}`);
-  assert.equal(new Set(keys).size, keys.length);
-  assert.ok(PICKS.every(p => ["commons", "archive"].includes(p.source) && p.group));
 });
 
 test("Wikimedia Commons: music only, MP3 where there is one, the performers, no clips or MIDI", async () => {
@@ -79,18 +68,28 @@ test("the Internet Archive: the military bands and pre-1926 78s; one per title; 
   await assert.rejects(m.track("archive:nc_christmas/christmas.mp3"), e => e.status === 409);
 });
 
-test("picks: resolved at their sources, re-checked, in order; searchable", async () => {
-  const m = catalog();
-  const r = await m.search({ source: "picks" });
-  assert.deepEqual(r.tracks.map(t => [t.title, t.group, t.licenseName]), [["Jingle Bells", "Kevin MacLeod", "CC BY 3.0"], ["Deck the Halls", "US Air Force Band", "Public domain"]]);
-  assert.equal(r.tracks[0].creator, "Kevin MacLeod");
-  assert.deepEqual((await m.search({ source: "picks", q: "air force" })).tracks.map(t => t.title), ["Deck the Halls"]);
-  // cached for a day; a source that's down later keeps the last list
-  const calls = [];
-  const m2 = new MusicCatalog({ fetch: async (u, i) => { calls.push(u); if (calls.length > 3) throw new Error("down"); return fakeMusicFetch()(u, i); }, api: FAKE.openverse, commonsApi: FAKE.commons, archive: FAKE.archive, picks: PICK_LIST });
-  assert.equal((await m2.picks()).length, 2);
-  m2.picksCache.at = 0;
-  assert.equal((await m2.picks()).length, 2, "stale beats nothing");
+test("search by title, artist or album; nothing suggested for an empty search", async () => {
+  const log = [];
+  const m = catalog({ log });
+  for (const source of ["commons", "archive", "openverse"]) assert.deepEqual((await m.search({ source, q: "" })).tracks, [], `${source}: nothing for nothing`);
+  assert.equal(log.length, 0, "an empty search asks nobody");
+  await assert.rejects(m.search({ source: "commons", q: "x", field: "composer" }), e => e.status === 400);
+  // Openverse: title= / creator= instead of q=
+  await m.search({ source: "openverse", q: "Waltz", field: "title" });
+  await m.search({ source: "openverse", q: "Jamendo Artist", field: "artist" });
+  const ov = log.filter(u => u.includes("openverse.test")).map(u => new URL(u).searchParams);
+  assert.deepEqual([ov[0].get("title"), ov[0].get("q")], ["Waltz", null]);
+  assert.deepEqual([ov[1].get("creator"), ov[1].get("q")], ["Jamendo Artist", null]);
+  // Commons: a title in the file's name
+  const c = await m.search({ source: "commons", q: "deck", field: "title" });
+  assert.deepEqual(c.tracks.map(t => t.title), ["Deck the Halls - Brass"]);
+  assert.match(new URL(log.find(u => u.includes("commons.test") && u.includes("gsrsearch"))).searchParams.get("gsrsearch"), /^intitle:"deck" filetype:audio$/);
+  // the Internet Archive: by creator
+  const a = await m.search({ source: "archive", q: "Elizabeth Spencer", field: "artist" });
+  assert.deepEqual(a.tracks.map(t => t.creator), ["Elizabeth Spencer"]);
+  assert.match(new URL(log.find(u => u.includes("advancedsearch"))).searchParams.get("q"), /^creator:\(Elizabeth Spencer\) AND mediatype:audio/);
+  assert.equal(m.sources()[0].id, "plex", "your own music first");
+  assert.ok(!m.sources().some(s => /christmas/i.test(s.name + s.hint)), "no seasonal defaults");
 });
 
 test("Plex: search your music, the token stays on the server, test the connection", async () => {
@@ -99,11 +98,22 @@ test("Plex: search your music, the token stays on the server, test the connectio
   await assert.rejects(m.search({ source: "plex", q: "christmas" }), e => e.status === 409 && /Settings → Music/.test(e.message));
   assert.equal(m.sources().find(s => s.id === "plex").configured, false);
   cfg = { url: FAKE.plex, token: FAKE.plexToken };
+  assert.deepEqual((await m.search({ source: "plex", q: "" })).tracks, []);
   const r = await m.search({ source: "plex", q: "christmas" });
-  assert.equal(r.tracks.length, 1, "tracks only (not artists)");
+  assert.equal(r.tracks.length, 1);
+  assert.deepEqual(r.albums, [{ key: "701", title: "Christmas Eve and Other Stories", artist: "Trans-Siberian Orchestra", year: 1996 }]);
   const t = r.tracks[0];
   assert.deepEqual([t.id, t.title, t.creator, t.album, t.type, t.licenseName], ["plex:501", "Christmas Eve / Sarajevo 12/24", "Trans-Siberian Orchestra", "Christmas Eve and Other Stories", "audio/mpeg", "Your music"]);
   assert.equal(t.url, "/api/music/preview/plex:501", "the browser listens through this server");
+  assert.deepEqual([t.artistKey, t.albumKey], ["601", "701"]);
+  // an artist: found, then all their songs; an album's songs; a field narrows the songs
+  const byArtist = await m.search({ source: "plex", q: "siberian", field: "artist" });
+  assert.deepEqual(byArtist.artists, [{ key: "601", name: "Trans-Siberian Orchestra" }]);
+  assert.deepEqual((await m.search({ source: "plex", artist: "601" })).tracks.map(x => x.title), ["Christmas Eve / Sarajevo 12/24", "Wizards in Winter"]);
+  assert.deepEqual((await m.search({ source: "plex", album: "701" })).tracks.map(x => x.title), ["Christmas Eve / Sarajevo 12/24"]);
+  assert.deepEqual((await m.search({ source: "plex", q: "christmas", field: "title" })).tracks.map(x => x.title), ["Christmas Eve / Sarajevo 12/24"]);
+  assert.deepEqual((await m.search({ source: "plex", q: "christmas", field: "artist" })).tracks, [], "no artist called that");
+  await assert.rejects(m.search({ source: "plex", artist: "../x" }), e => e.status === 400);
   assert.ok(!JSON.stringify(r).includes(FAKE.plexToken), "the token is never in what the browser gets");
   assert.deepEqual(await m.plexTest({ url: FAKE.plex, token: FAKE.plexToken }), { ok: true, name: "Living Room", version: "1.41.0", libraries: ["Music"] });
   const bad = await m.plexTest({ url: FAKE.plex, token: "wrong" });
@@ -113,12 +123,14 @@ test("Plex: search your music, the token stays on the server, test the connectio
 });
 
 test("the app: sources, search, add a song from each source; Plex settings and previews", async t => {
-  const s = await startApp({ musicFetch: fakeMusicFetch(), musicApi: FAKE.openverse, musicCommonsApi: FAKE.commons, musicArchive: FAKE.archive, musicPicks: PICK_LIST });
+  const s = await startApp({ musicFetch: fakeMusicFetch(), musicApi: FAKE.openverse, musicCommonsApi: FAKE.commons, musicArchive: FAKE.archive });
   t.after(() => s.close());
   let r = await api(s.base, "/api/music/sources");
-  assert.deepEqual(r.json().sources.map(x => x.id), ["picks", "commons", "archive", "openverse", "plex"]);
+  assert.deepEqual(r.json().sources.map(x => x.id), ["plex", "commons", "archive", "openverse"]);
+  r = await api(s.base, "/api/music/search?source=commons&q=jingle&field=title");
+  assert.ok(r.json().tracks.length >= 1);
   r = await api(s.base, "/api/music/search?source=picks");
-  assert.equal(r.json().tracks.length, 2);
+  assert.equal(r.status, 400, "the Christmas picks are gone");
   r = await api(s.base, "/api/music/search?source=nope");
   assert.equal(r.status, 400);
 

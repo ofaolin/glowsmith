@@ -297,40 +297,48 @@ test("a short show plays to its end; reorder (menu and drag); Play all plays the
   await expect(page.getByRole("button", { name: "Play all" })).toBeVisible();
 });
 
-test("find a song: picked recordings, Wikimedia Commons, the Internet Archive; a hint on covers; the credit is kept", async ({ page, stack }) => {
+test("find a song: search by title or artist (no suggestions); Commons, the Internet Archive; a hint on covers; the credit is kept", async ({ page, stack }) => {
   await page.goto("/shows.html");
-  await page.evaluate(() => localStorage.removeItem("glowsmith:musicSource"));
+  await page.evaluate(() => { localStorage.removeItem("glowsmith:musicSource"); localStorage.removeItem("glowsmith:musicField"); });
   const d = await settings(page, "Jingle");
   await d.getByRole("button", { name: "Find a song" }).click();
   const f = page.getByRole("dialog", { name: "Find a song" });
   const tab = name => f.getByRole("tab", { name });
-  // hand-picked first (the ones the fake world has: two on Commons, one on the Archive)
-  await expect(tab("Picked for Christmas")).toHaveAttribute("aria-selected", "true");
-  await expect(f.locator(".pl-track .pl-track-main b")).toHaveText(["Jingle Bells", "Silent Night", "Deck the Halls"]);
-  await expect(f.locator(".pl-track").first()).toContainText("Kevin MacLeod");
-  await expect(f.locator(".pl-lic").first()).toHaveText("CC BY 3.0");
-  // Wikimedia Commons: a cover of a song still under copyright is flagged and asks first
-  await tab("Wikimedia Commons").click();
-  await f.locator("[data-shelf='Jingle bells']").click();
+  const find = async (words, by = "Search by: anything") => {
+    await f.getByLabel("Search by").selectOption({ label: by });
+    await f.getByLabel("Search songs").fill(words);
+    await f.getByRole("button", { name: "Search", exact: true }).click();
+  };
+  // nothing suggested: Wikimedia Commons (no Plex connected), waiting for a search
+  await expect(f.getByRole("tab")).toHaveText(["Your Plex", "Wikimedia Commons", "Internet Archive", "Community"]);
+  await expect(tab("Wikimedia Commons")).toHaveAttribute("aria-selected", "true");
+  await expect(f.locator(".pl-none")).toHaveText("Search for a song, an artist.");
+  await expect(f).not.toContainText("Picked for Christmas");
+  // by title: a cover of a song still under copyright is flagged and asks first
+  await find("jingle bell", "By song title");
   await expect(f.locator(".pl-track", { hasText: "Jingle bell rock" }).locator(".pl-owned")).toContainText("still under copyright");
   await expect(f.locator(".pl-track", { hasText: "noncommercial" })).toHaveCount(0);
   await f.getByRole("button", { name: "Use Jingle bell rock (cover)" }).click();
   await page.getByRole("dialog", { name: "Still under copyright?" }).getByRole("button", { name: "Cancel" }).click();
-  // the Internet Archive: an old 78 (public domain: recorded before 1926)
+  // the Internet Archive: the same search there, then an old 78 (public domain: recorded before 1926), and more by its artist
   await tab("Internet Archive").click();
-  await f.getByLabel("Search songs").fill("silent");
-  await f.getByRole("button", { name: "Search" }).click();
+  await find("silent");
   await expect(f.locator(".pl-track")).toHaveCount(1);
   await expect(f.locator(".pl-track")).toContainText("Elizabeth Spencer");
   await expect(f.locator(".pl-lic")).toHaveText("Public domain");
+  await f.locator(".pl-track").getByRole("button", { name: "Elizabeth Spencer" }).click();
+  await expect(f.getByLabel("Search songs")).toHaveValue("Elizabeth Spencer");
+  await expect(f.getByLabel("Search by")).toHaveValue("artist");
+  await expect(f.locator(".pl-track")).toHaveCount(1);
   // Your Plex, not connected yet: where to connect it
   await tab("Your Plex").click();
   await expect(f.getByRole("link", { name: /Settings/ }).first()).toHaveAttribute("href", "settings.html#music");
   await expect(f.locator("[data-note]")).toContainText("ASCAP");
-  // use a picked one
-  await tab("Picked for Christmas").click();
-  await f.getByRole("button", { name: "Use Jingle Bells" }).click();
-  await expect(page.locator(".toast", { hasText: "Song added: “Jingle Bells” by Kevin MacLeod" })).toBeVisible();
+  // use one from Commons
+  await tab("Wikimedia Commons").click();
+  await find("Kevin MacLeod", "By artist");
+  await f.getByRole("button", { name: "Use Jingle Bells (ISRC USUAN1100187)" }).click();
+  await expect(page.locator(".toast", { hasText: "Song added: “Jingle Bells (ISRC USUAN1100187)” by Kevin MacLeod" })).toBeVisible();
   await expect(f).toHaveCount(0);
   await expect(d.locator("[data-song-name]")).toHaveText("Jingle Bells (ISRC USUAN1100187)");
   await expect(d).toContainText("CC BY 3.0");
@@ -362,8 +370,20 @@ test("your Plex: connect it in Settings → Music, then pick a song you own", as
   const d = await settings(page, "Jingle");
   await d.getByRole("button", { name: "Find a song" }).click();
   const f = page.getByRole("dialog", { name: "Find a song" });
-  await f.getByRole("tab", { name: "Your Plex" }).click();
-  await expect(f.locator(".pl-track")).toHaveCount(1);     // "Christmas" by default
+  await expect(f.getByRole("tab", { name: "Your Plex" })).toHaveAttribute("aria-selected", "true");   // your own music first, once connected
+  await expect(f.locator(".pl-track")).toHaveCount(0);      // nothing until you search
+  await f.getByLabel("Search songs").fill("trans-siberian orchestra");
+  await f.getByRole("button", { name: "Search", exact: true }).click();
+  // an artist and an album to open
+  await expect(f.getByRole("group", { name: "Artists" }).getByRole("button")).toHaveText(["Trans-Siberian Orchestra"]);
+  await expect(f.getByRole("group", { name: "Albums" })).toContainText("Christmas Eve and Other Stories");
+  await f.getByRole("group", { name: "Artists" }).getByRole("button", { name: "Trans-Siberian Orchestra" }).click();
+  await expect(f.locator("[data-crumbs]")).toContainText("every song by this artist");
+  await expect(f.locator(".pl-track .pl-track-main b")).toHaveText(["Christmas Eve / Sarajevo 12/24", "Wizards in Winter"]);
+  await f.getByRole("button", { name: "Back" }).click();
+  await expect(f.getByRole("group", { name: "Artists" })).toBeVisible();
+  await f.getByRole("group", { name: "Albums" }).getByRole("button").first().click();
+  await expect(f.locator(".pl-track")).toHaveCount(1);
   await expect(f.locator(".pl-track")).toContainText("Trans-Siberian Orchestra");
   await expect(f.locator(".pl-lic")).toHaveText("Your music");
   // listening goes through Glowsmith's server (the token stays there)

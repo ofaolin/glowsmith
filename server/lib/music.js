@@ -1,9 +1,6 @@
 // Music for shows: a catalog of songs from several sources, added to a show
 // by the server (it downloads the file; the browser never hands it a URL).
 //
-//   picks     hand-picked Christmas recordings (music-picks.js), resolved from
-//             their source and re-checked there: Kevin MacLeod's arrangements
-//             (CC BY), US military bands (public domain), orchestras
 //   commons   Wikimedia Commons: audio files, MP3 versions where Commons has them
 //   archive   the Internet Archive: public-domain and CC BY / BY-SA audio
 //   openverse Openverse (mostly Jamendo uploads): "the community", ranked last
@@ -14,21 +11,23 @@
 // asking: CC0, public domain, CC BY, CC BY-SA. Their credit goes with the song
 // (show.audio.credit) and is shown on the listen page. A track id is
 // "<source>:<key>"; adding one looks it up again at its source (license, file).
+// Searches can be by title, artist or album (and Plex can be browsed by artist
+// and album); nothing is suggested: an empty search finds nothing.
 // See docs/ARCHITECTURE.md "Music catalog".
 import { Readable } from "node:stream";
 import { HttpError } from "./http-util.js";
-import { PICKS } from "./music-picks.js";
 
 export const MUSIC_API = "https://api.openverse.org/v1";
 export const COMMONS_API = "https://commons.wikimedia.org/w/api.php";
 export const ARCHIVE = "https://archive.org";
 export const MUSIC_LICENSES = ["cc0", "pdm", "by", "by-sa"];
-export const SOURCES = ["picks", "commons", "archive", "openverse", "plex"];
+export const SOURCES = ["plex", "commons", "archive", "openverse"];
+export const FIELDS = ["any", "title", "artist", "album"];
 const UA = "Glowsmith (WLED light shows; https://github.com/ofaolin/glowsmith)";
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const FILETYPES = { mp3: "audio/mpeg", mp32: "audio/mpeg", ogg: "audio/ogg", oga: "audio/ogg", opus: "audio/ogg", wav: "audio/wav", flac: "audio/flac", m4a: "audio/mp4", aac: "audio/aac", mp4: "audio/mp4" };
 const LICENSE_NAMES = { cc0: "CC0", pdm: "Public domain", by: "CC BY", "by-sa": "CC BY-SA", own: "Your music" };
-const PAGE_SIZE = 20, CACHE_MS = 10 * 60 * 1000, CACHE_MAX = 300, PICKS_MS = 24 * 3600 * 1000, MIN_MS = 40000;
+const PAGE_SIZE = 20, CACHE_MS = 10 * 60 * 1000, CACHE_MAX = 300, MIN_MS = 40000;
 
 // Christmas songs written after 1930 and still under copyright in the US: a
 // "free" recording of one is a cover the uploader couldn't license. A hint
@@ -48,6 +47,7 @@ export const mayBeOwned = title => OWNED_RE.test(String(title || ""));
 export const isTrackId = id => typeof id === "string" && id.length <= 400 && /^[a-z]+:./.test(id);
 export const licenseName = (l, v) => (LICENSE_NAMES[l] || "CC " + String(l || "").toUpperCase()) + (v && l !== "cc0" && l !== "pdm" && l !== "own" ? " " + v : "");
 
+const plexKey = v => /^\d{1,12}$/.test(String(v ?? "")) ? String(v) : null;
 const str = (v, n = 300) => typeof v === "string" ? v.slice(0, n) : null;
 const httpsUrl = v => { try { const u = new URL(v); return u.protocol === "https:" ? u.href : null; } catch { return null; } };
 const stripHtml = s => String(s || "").replace(/<[^>]*>/g, " ").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&[a-z]+;/g, " ").replace(/\s+/g, " ").trim();
@@ -97,10 +97,10 @@ export function toTrack(r) {
 
 export class MusicCatalog {
   // fetch: injectable (tests); api / commonsApi / archive: base URLs; plex: () => settings.music.plex | null
-  constructor({ fetch: f = globalThis.fetch, api = MUSIC_API, commonsApi = COMMONS_API, archive = ARCHIVE, plex = () => null, picks = PICKS, log, timeoutMs = 15000 } = {}) {
+  constructor({ fetch: f = globalThis.fetch, api = MUSIC_API, commonsApi = COMMONS_API, archive = ARCHIVE, plex = () => null, log, timeoutMs = 15000 } = {}) {
     this.fetch = f; this.api = api.replace(/\/$/, ""); this.commonsApi = commonsApi; this.archive = archive.replace(/\/$/, "");
-    this.plexCfg = plex; this.pickList = picks; this.log = log; this.timeoutMs = timeoutMs;
-    this.cache = new Map(); this.picksCache = null;
+    this.plexCfg = plex; this.log = log; this.timeoutMs = timeoutMs;
+    this.cache = new Map();
   }
 
   async #get(url, { json = true, headers = {}, what = "the music catalog" } = {}) {
@@ -127,31 +127,33 @@ export class MusicCatalog {
   sources() {
     const plex = this.plexCfg();
     return [
-      { id: "picks", name: "Picked for Christmas", hint: "Hand-picked recordings that are free to play in public: Kevin MacLeod's arrangements, US military bands, orchestras." },
+      { id: "plex", name: "Your Plex", hint: plex ? "Your own music on your Plex server: search, or browse an artist or album." : "Connect your Plex server in Settings → Music to pick songs you own.", configured: !!plex },
       { id: "commons", name: "Wikimedia Commons", hint: "Free recordings on Wikimedia Commons: public domain, CC0, CC BY and CC BY-SA." },
       { id: "archive", name: "Internet Archive", hint: "Public-domain and openly licensed audio on the Internet Archive, most downloaded first." },
       { id: "openverse", name: "Community", hint: "Openly licensed uploads found through Openverse (mostly Jamendo). Quality varies." },
-      { id: "plex", name: "Your Plex", hint: plex ? "Your own music on your Plex server." : "Connect your Plex server in Settings → Music to pick songs you own.", configured: !!plex },
     ];
   }
 
-  /** { source, q, page } → { source, q, page, pages, tracks } */
-  async search({ source = "picks", q = "", page = 1 } = {}) {
+  /**
+   * { source, q, field: any | title | artist | album, page } → { source, q, field, page, pages, tracks, artists?, albums? }
+   * Plex also: { artist: key } (all their songs) or { album: key } (its songs), and finds artists and albums.
+   * An empty search finds nothing (nothing is suggested).
+   */
+  async search({ source = "commons", q = "", field = "any", page = 1, artist = null, album = null } = {}) {
     if (!SOURCES.includes(source)) throw new HttpError(400, `source must be ${SOURCES.join(", ")}`);
+    if (!FIELDS.includes(field)) throw new HttpError(400, `field must be ${FIELDS.join(", ")}`);
     q = String(q || "").trim().slice(0, 100);
     page = Math.min(Math.max(Math.floor(Number(page)) || 1, 1), 12);
-    if (source === "picks") {
-      const all = await this.picks();
-      const words = q.toLowerCase().split(/\s+/).filter(Boolean);
-      const tracks = all.filter(t => words.every(w => `${t.title} ${t.creator || ""} ${t.group || ""}`.toLowerCase().includes(w)));
-      return { source, q, page: 1, pages: 1, tracks };
+    const none = { source, q, field, page: 1, pages: 1, tracks: [] };
+    if (source === "plex") {
+      if (artist || album) return { ...none, tracks: await this.#plexChildren(artist ? "artist" : "album", String(artist || album)) };
+      return q ? { ...none, ...(await this.#plexSearch(q, field)) } : none;
     }
-    const query = q || "christmas";
-    if (source === "plex") return { source, q, page: 1, pages: 1, tracks: await this.#plexSearch(query) };
-    return this.#cached(`${source}|${query.toLowerCase()}|${page}`, async () => {
-      if (source === "openverse") return { source, q, ...(await this.#openverseSearch(query, page)) };
-      if (source === "commons") return { source, q, ...(await this.#commonsSearch(query, page)) };
-      return { source, q, ...(await this.#archiveSearch(query, page)) };
+    if (!q) return none;
+    return this.#cached(`${source}|${field}|${q.toLowerCase()}|${page}`, async () => {
+      if (source === "openverse") return { source, q, field, ...(await this.#openverseSearch(q, field, page)) };
+      if (source === "commons") return { source, q, field, ...(await this.#commonsSearch(q, field, page)) };
+      return { source, q, field, ...(await this.#archiveSearch(q, field, page)) };
     });
   }
 
@@ -190,31 +192,12 @@ export class MusicCatalog {
     return { track, size, stream: Readable.fromWeb(r.body) };
   }
 
-  // ---------------------------------------------------------------- picks
-  async picks() {
-    const c = this.picksCache;
-    if (c && Date.now() - c.at < PICKS_MS) return c.tracks;
-    try {
-      const commons = this.pickList.filter(p => p.source === "commons");
-      const archive = this.pickList.filter(p => p.source === "archive");
-      const [ct, at] = await Promise.all([this.#commonsByTitles(commons.map(p => p.key)), Promise.all(archive.map(p => this.#archiveTrack(p.key).catch(() => null)))]);
-      const byId = new Map([...ct, ...at.filter(Boolean)].map(t => [t.id, t]));
-      const tracks = this.pickList.map(p => {
-        const t = byId.get(`${p.source}:${p.key}`);
-        return t && MUSIC_LICENSES.includes(t.license) ? { ...t, group: p.group, ...(p.title ? { title: p.title } : {}), ...(p.creator ? { creator: p.creator } : {}) } : null;
-      }).filter(Boolean);
-      this.picksCache = { at: Date.now(), tracks };
-      return tracks;
-    } catch (e) {
-      if (c) return c.tracks;   // stale beats nothing
-      throw e;
-    }
-  }
-
   // ---------------------------------------------------------------- Openverse
-  async #openverseSearch(q, page) {
+  async #openverseSearch(q, field, page) {
     const u = new URL(this.api + "/audio/");
-    u.search = new URLSearchParams({ q, license: MUSIC_LICENSES.join(","), category: "music", mature: "false", page: String(page), page_size: String(PAGE_SIZE) }).toString();
+    // Openverse searches a title or a creator on their own (not with q)
+    const what = field === "title" ? { title: q } : field === "artist" ? { creator: q } : { q };
+    u.search = new URLSearchParams({ ...what, license: MUSIC_LICENSES.join(","), category: "music", mature: "false", page: String(page), page_size: String(PAGE_SIZE) }).toString();
     const d = await this.#get(u.href, { what: "Openverse" });
     const tracks = (Array.isArray(d.results) ? d.results : []).map(toTrack).filter(t => t.url && t.type && MUSIC_LICENSES.includes(t.license));
     return { page, pages: Math.min(Number(d.page_count) || 1, 12), tracks };
@@ -260,8 +243,11 @@ export class MusicCatalog {
     }
     return out;
   }
-  async #commonsSearch(q, page) {
-    const d = await this.#get(this.#commonsParams({ generator: "search", gsrnamespace: "6", gsrsearch: `${q} filetype:audio`, gsrlimit: "40", gsroffset: String((page - 1) * 40) }), { what: "Wikimedia Commons" });
+  async #commonsSearch(q, field, page) {
+    // a title: in the file's name; an artist or album: anywhere on its page (the description names the performers)
+    const words = q.replace(/["\\]/g, " ").trim();
+    const term = field === "title" ? `intitle:"${words}"` : field === "any" ? words : `"${words}"`;
+    const d = await this.#get(this.#commonsParams({ generator: "search", gsrnamespace: "6", gsrsearch: `${term} filetype:audio`, gsrlimit: "40", gsroffset: String((page - 1) * 40) }), { what: "Wikimedia Commons" });
     const pages = (d?.query?.pages || []).slice().sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
     const tracks = pages.map(p => this.#commonsTrack(p)).filter(t => t && t.file && t.type && MUSIC_LICENSES.includes(t.license) && (t.durationMs ?? 0) >= MIN_MS
       && !/^(LL-|[A-Z][a-z]{1,2}(-[a-z]{2})?-)/.test(t.id.slice(8)));   // pronunciation clips (LL-Q…, En-…, En-us-…)
@@ -301,10 +287,12 @@ export class MusicCatalog {
   }
   // Only what's surely free: the US military bands' own uploads, and 78 rpm records from 1925 or before (in the US,
   // the recording and the song are public domain). Uploaders' own license labels on the rest are too often wrong.
-  async #archiveSearch(q, page) {
-    const terms = q.replace(/[^\p{L}\p{N}\s'-]/gu, " ").trim() || "christmas";
+  async #archiveSearch(q, field, page) {
+    const terms = q.replace(/[^\p{L}\p{N}\s'-]/gu, " ").trim();
+    if (!terms) return { page: 1, pages: 1, tracks: [] };
+    const what = field === "title" ? `title:(${terms})` : field === "artist" ? `creator:(${terms})` : `(${terms})`;
     const u = new URL(this.archive + "/advancedsearch.php");
-    u.search = new URLSearchParams([["q", `(${terms}) AND mediatype:audio AND (creator:(${US_BANDS.map(b => `"${b}"`).join(" OR ")}) OR (collection:78rpm AND date:[1890-01-01 TO ${PD_YEAR}-12-31]))`],
+    u.search = new URLSearchParams([["q", `${what} AND mediatype:audio AND (creator:(${US_BANDS.map(b => `"${b}"`).join(" OR ")}) OR (collection:78rpm AND date:[1890-01-01 TO ${PD_YEAR}-12-31]))`],
       ["fl[]", "identifier"], ["rows", "8"], ["page", String(page)], ["sort[]", "downloads desc"], ["output", "json"]]).toString();
     const d = await this.#get(u.href, { what: "the Internet Archive" });
     const ids = (d?.response?.docs || []).map(x => x.identifier).filter(Boolean);
@@ -340,15 +328,32 @@ export class MusicCatalog {
       directPlay: "0", directStream: "0", musicBitrate: "320", maxAudioBitrate: "320", session: "glowsmith-" + m.ratingKey });
     return {
       id: "plex:" + m.ratingKey, source: "plex", sourceName: "Your Plex", title: str(m.title, 200) || "Untitled", creator: str(m.originalTitle || m.grandparentTitle, 120), album: str(m.parentTitle, 120),
+      artistKey: plexKey(m.grandparentRatingKey), albumKey: plexKey(m.parentRatingKey),
       license: "own", licenseVersion: null, licenseName: LICENSE_NAMES.own, licenseUrl: null, landing: null, attribution: null,
       durationMs: Number.isFinite(m.duration) ? m.duration : null, url: `/api/music/preview/plex:${encodeURIComponent(m.ratingKey)}`,
       file: asIs ? `${base}${part.key}` : transcode, type: "audio/mpeg", converted: !asIs, format: codec || container || null, owned: false,
     };
   }
-  async #plexSearch(q) {
+  // Plex finds songs, artists and albums at once; a field keeps the songs whose title / artist / album has the words
+  async #plexSearch(q, field = "any") {
     const base = this.#plexBase();
     const d = await this.#get(`${base}/hubs/search?${new URLSearchParams({ query: q, limit: "40", includeCollections: "0" })}`, { headers: this.#plexHeaders(), what: "your Plex server" });
-    return (d?.MediaContainer?.Hub || []).filter(h => h.type === "track").flatMap(h => h.Metadata || []).map(m => this.#plexTrackOf(m, base)).filter(t => t && t.type);
+    const hubs = d?.MediaContainer?.Hub || [], of = type => hubs.filter(h => h.type === type).flatMap(h => h.Metadata || []).filter(m => m.type === type && plexKey(m.ratingKey));
+    const words = q.toLowerCase().split(/\s+/).filter(Boolean), has = v => words.every(w => String(v || "").toLowerCase().includes(w));
+    let tracks = of("track").map(m => this.#plexTrackOf(m, base)).filter(t => t && t.type);
+    if (field === "title") tracks = tracks.filter(t => has(t.title));
+    else if (field === "artist") tracks = tracks.filter(t => has(t.creator));
+    else if (field === "album") tracks = tracks.filter(t => has(t.album));
+    const artists = field === "any" || field === "artist" ? of("artist").slice(0, 12).map(m => ({ key: plexKey(m.ratingKey), name: str(m.title, 120) || "Unknown artist" })) : [];
+    const albums = field === "any" || field === "album" || field === "artist" ? of("album").slice(0, 12).map(m => ({ key: plexKey(m.ratingKey), title: str(m.title, 120) || "Untitled", artist: str(m.parentTitle, 120), year: Number.isFinite(m.year) ? m.year : null })) : [];
+    return { tracks, artists, albums };
+  }
+  // an artist's songs (every album), or an album's
+  async #plexChildren(kind, key) {
+    if (!plexKey(key)) throw new HttpError(400, `not a Plex ${kind} id`);
+    const base = this.#plexBase();
+    const d = await this.#get(`${base}/library/metadata/${key}/${kind === "artist" ? "allLeaves" : "children"}`, { headers: this.#plexHeaders(), what: "your Plex server" });
+    return (d?.MediaContainer?.Metadata || []).slice(0, 500).map(m => this.#plexTrackOf(m, base)).filter(t => t && t.type);
   }
   async #plexTrack(key) {
     if (!/^\d{1,12}$/.test(key)) throw new HttpError(400, "not a Plex track id");

@@ -510,8 +510,6 @@ button.dev-set:focus-visible { box-shadow: var(--focus); }
 
 /* find a free song */
 .pl-find-q { gap: var(--s2); }
-.pl-shelves { gap: 6px; }
-.pl-shelves .chip { cursor: pointer; }
 .pl-find .dialog-body > * { flex-shrink: 0; }
 .pl-tracks { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: var(--r); min-height: 120px; }
 .pl-track { display: flex; align-items: center; gap: var(--s3); padding: var(--s2) var(--s3); min-height: 56px; }
@@ -701,3 +699,11 @@ button.dev-set:focus-visible { box-shadow: var(--focus); }
 .listen-credit { margin: 0; overflow-wrap: anywhere; }
 .listen-more summary { cursor: pointer; color: var(--text-2); }
 .listen-foot { max-width: 34ch; }
+/* Find a song: search by a field; artists and albums (Plex) to open; an artist or album name in a result is a link */
+.pl-field { width: auto; }
+.pl-browse { gap: 6px; align-items: center; }
+.pl-browse > .small { min-width: 56px; }
+.pl-browse .chip { cursor: pointer; }
+.pl-crumbs { gap: var(--s2); align-items: center; }
+.pl-link { background: none; border: 0; padding: 0; font: inherit; color: inherit; cursor: pointer; text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 40%, transparent); text-underline-offset: 2px; }
+.pl-link:hover { color: var(--text); }

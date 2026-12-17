@@ -128,7 +128,6 @@ export function createApp(opts = {}) {
     musicApi: opts.musicApi || undefined,         // tests: the sources' base URLs
     musicCommonsApi: opts.musicCommonsApi || undefined,
     musicArchive: opts.musicArchive || undefined,
-    musicPicks: opts.musicPicks || undefined,     // tests: the "Picked for Christmas" list
     stemsFetch: opts.stemsFetch || null,           // tests: the instrument separator's files (lib/stems.js)
     stemsAssets: opts.stemsAssets || undefined,
     stemsRunner: opts.stemsRunner || undefined,      // tests: separating on this server without the model (lib/stems-jobs.js)
@@ -206,7 +205,7 @@ export function createApp(opts = {}) {
   const stems = new StemAssets({ dir: file("stems-cache"), log, ...(o.stemsFetch ? { fetch: o.stemsFetch } : {}), ...(o.stemsAssets ? { assets: o.stemsAssets } : {}) });
   const stemJobs = new StemJobs({ assets: stems, log, ...(o.stemsRunner ? { runner: o.stemsRunner } : {}), ...(o.stemsTotalMem ? { totalMem: o.stemsTotalMem } : {}) });
   const plexCfg = () => { const p = stores.settings.get().music?.plex; return p?.url && p.token ? p : null; };
-  const music = new MusicCatalog({ log, api: o.musicApi, commonsApi: o.musicCommonsApi, archive: o.musicArchive, plex: plexCfg, ...(o.musicPicks ? { picks: o.musicPicks } : {}), ...(o.musicFetch ? { fetch: o.musicFetch } : {}) });
+  const music = new MusicCatalog({ log, api: o.musicApi, commonsApi: o.musicCommonsApi, archive: o.musicArchive, plex: plexCfg, ...(o.musicFetch ? { fetch: o.musicFetch } : {}) });
   // a set GLOWSMITH_AUDIO_CMD or a chosen device knows better; tests with fake players have no sound card to look for
   const noSoundCard = () => o.audioCommand || showSettings().device ? null : o.soundDevice ? o.soundDevice() : o.audioPlayers ? null : soundDeviceProblem();
   const songCommand = (song, startMs) => {
@@ -803,7 +802,8 @@ export function createApp(opts = {}) {
       }
       if (b === "search" && seg.length === 2) {
         if (m !== "GET") return notAllowed();
-        return ok(await music.search({ source: url.searchParams.get("source") || "picks", q: url.searchParams.get("q") || "", page: url.searchParams.get("page") || 1 }));
+        const sp = url.searchParams;
+        return ok(await music.search({ source: sp.get("source") || "commons", q: sp.get("q") || "", field: sp.get("field") || "any", page: sp.get("page") || 1, artist: sp.get("artist"), album: sp.get("album") }));
       }
       // a song from your Plex server, for listening in the song finder (the token stays here)
       if (b === "preview" && seg.length === 3 && /^plex:\d{1,12}$/.test(decodeURIComponent(c))) {

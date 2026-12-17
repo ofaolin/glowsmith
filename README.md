@@ -362,10 +362,10 @@ outlet just get WLED's own on/off.
   can also switch a Home Assistant plug (the transmitter, an amp) on with the show, and sets the FM station shown
   on the **listen page** (`/listen.html`), where visitors can hear the music on their phones. **Schedules** can
   play a list of shows, on repeat until a set time, and stop them.
-  **Music**: upload your own song, or *Find a song*: hand-picked Christmas recordings that are free to play
-  anywhere (Kevin MacLeod's arrangements, the US Air Force, Army, Navy and Marine bands), searches of Wikimedia
-  Commons and the Internet Archive (only what's surely free: CC0, public domain, CC BY, CC BY-SA), the community
-  (Openverse), or **your own Plex server** (Settings → Music). Free songs' credits are shown on the listen page.
+  **Music**: upload your own song, or *Find a song*: search **your own Plex server** (Settings → Music; browse
+  an artist or an album), Wikimedia Commons and the Internet Archive (only what's surely free: CC0, public domain,
+  CC BY, CC BY-SA), or the community (Openverse), by anything, a song's title, an artist or an album. Free songs'
+  credits are shown on the listen page.
   See [About music](#about-music) below.
 - **Settings** — controllers (add, reorder, edit, outlet), Home Assistant, location, about.
 

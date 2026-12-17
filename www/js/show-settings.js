@@ -1,6 +1,6 @@
 // A show's settings shared by the Shows page (its settings sheet) and the
 // timeline editor: the controllers & LEDs table, and "Find a song"
-// (the music catalog, lib/music.js → Openverse).
+// (the music catalog, lib/music.js).
 import { api } from "./api.js";
 import { icon, esc, h, toast, withBusy, confirmDialog, openDialog } from "./ui.js";
 
@@ -75,15 +75,14 @@ function outputWarnings(outs, seqCh, timeline, controllers) {
   return w;
 }
 
-// ------------------------------------------------------------------ find a free song (lib/music.js → Openverse)
-const SHELVES = { commons: ["Christmas", "Carol", "Jingle bells", "Nutcracker", "Air Force Band"], archive: ["Christmas", "Carol", "Silent night", "Noel", "Navy Band"],
-  openverse: ["Christmas", "Christmas carols", "Jingle bells", "Holiday", "Winter"], plex: ["Christmas", "Holiday", "Jingle", "Carol"] };
-const SOURCE_KEY = "glowsmith:musicSource";
+// ------------------------------------------------------------------ find a song (lib/music.js)
+const SOURCE_KEY = "glowsmith:musicSource", FIELD_KEY = "glowsmith:musicField";
+const FIELD_NAMES = { any: "Anything", title: "Song title", artist: "Artist", album: "Album" };
 
 /**
- * Find a song (lib/music.js): hand-picked Christmas recordings, Wikimedia Commons, the Internet Archive, the
- * community (Openverse), or your own Plex server; listen, then add it to the show (the server downloads it).
- * onAdded(show) after.
+ * Find a song (lib/music.js): your own Plex server, Wikimedia Commons, the Internet Archive or the community
+ * (Openverse). Search by anything, a song's title, an artist or an album; in Plex, open an artist or an album to
+ * see all its songs. Listen, then add it to the show (the server downloads it). onAdded(show) after.
  */
 export function findSong(showId, { onAdded } = {}) {
   const d = h("dialog", { class: "dialog wide pl-find", "aria-labelledby": "fs-t" });
@@ -92,20 +91,24 @@ export function findSong(showId, { onAdded } = {}) {
     <div class="dialog-body stack gap-4">
       <div class="segmented pl-sources" role="tablist" aria-label="Where from" data-sources><span class="small dim">Loading…</span></div>
       <p class="small dim" data-hint></p>
-      <form class="row pl-find-q" role="search" data-form>
-        <div class="search-input grow">${icon("search")}<input class="input" type="search" data-q aria-label="Search songs" autocomplete="off" spellcheck="false"></div>
+      <form class="row wrap pl-find-q" role="search" data-form>
+        <div class="search-input grow">${icon("search")}<input class="input" type="search" data-q aria-label="Search songs" placeholder="A song, an artist or an album" autocomplete="off" spellcheck="false"></div>
+        <select class="select pl-field" data-field aria-label="Search by"></select>
         <button class="btn" type="submit">Search</button>
       </form>
-      <div class="row wrap pl-shelves" role="group" aria-label="Ideas" data-shelves></div>
-      <ul class="pl-tracks" data-results aria-live="polite" aria-busy="true"></ul>
+      <div class="row wrap pl-crumbs" data-crumbs hidden></div>
+      <div class="stack gap-2" data-browse hidden></div>
+      <ul class="pl-tracks" data-results aria-live="polite" aria-busy="false"></ul>
       <div class="row" data-more-row hidden><button class="btn btn-sm" type="button" data-more-results>More songs</button></div>
       <p class="small dim pl-find-note" data-note></p>
     </div>`;
   document.body.append(d);
   const q = s => d.querySelector(s);
   const preview = new Audio(); preview.preload = "none";
-  let sources = [], source = (() => { try { return localStorage.getItem(SOURCE_KEY) || "picks"; } catch { return "picks"; } })();
-  let page = 1, query = "", playingId = null, seq = 0, tracks = [];
+  const pref = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch {} return null; };
+  let sources = [], source = pref(SOURCE_KEY), field = FIELD_NAMES[pref(FIELD_KEY)] ? pref(FIELD_KEY) : "any";
+  // what's shown: a search ({ q, field }) or, in Plex, an artist's or album's songs ({ artist | album: { key, name } })
+  let view = null, page = 1, playingId = null, seq = 0, tracks = [], found = { artists: [], albums: [] };
   d.querySelectorAll("[data-close]").forEach(b => b.onclick = () => d.close());
   d.addEventListener("close", () => { preview.pause(); preview.removeAttribute("src"); d.remove(); });
   preview.onended = () => { playingId = null; paint(); };
@@ -114,7 +117,13 @@ export function findSong(showId, { onAdded } = {}) {
     const on = b.dataset.preview === playingId;
     b.innerHTML = icon(on ? "stop" : "play"); b.setAttribute("aria-label", `${on ? "Stop" : "Listen to"} ${b.dataset.title}`); b.classList.toggle("is-on", on);
   });
-  const sub = t => [t.creator, t.group && t.group !== t.creator ? t.group : t.album, source === "openverse" ? t.sourceName : null, t.durationMs ? mmss(t.durationMs) : null].filter(Boolean).map(esc).join(" · ");
+  // the artist and album are links: everything by them (Plex: their songs; elsewhere: a search by that field)
+  const by = (t, kind) => {
+    const name = kind === "artist" ? t.creator : t.album, key = kind === "artist" ? t.artistKey : t.albumKey;
+    if (!name) return "";
+    return `<button type="button" class="pl-link" data-by="${kind}" data-key="${esc(key || "")}" data-name="${esc(name)}" title="${kind === "artist" ? "More by" : "The album"} ${esc(name)}">${esc(name)}</button>`;
+  };
+  const sub = t => [by(t, "artist"), t.group && t.group !== t.creator ? esc(t.group) : by(t, "album"), source === "openverse" ? esc(t.sourceName || "") : "", t.durationMs ? mmss(t.durationMs) : ""].filter(Boolean).join(" · ");
   const render = append => {
     const ul = q("[data-results]");
     const html = tracks.slice(append ? ul.querySelectorAll(".pl-track").length : 0).map(t => `<li class="pl-track" data-id="${esc(t.id)}">
@@ -126,31 +135,56 @@ export function findSong(showId, { onAdded } = {}) {
       <button class="btn btn-sm btn-primary" type="button" data-use="${esc(t.id)}" aria-label="Use ${esc(t.title)}">Use</button>
     </li>`).join("");
     if (append) ul.insertAdjacentHTML("beforeend", html);
-    else ul.innerHTML = html || `<li class="small dim pl-none">No songs found${query ? ` for “${esc(query)}”` : ""}. Try another word${source !== "picks" ? "" : ", or another source"}.</li>`;
+    else ul.innerHTML = html || (found.artists.length || found.albums.length ? "" : `<li class="small dim pl-none">No songs found${view?.q ? ` for “${esc(view.q)}”` : ""}${view?.field && view.field !== "any" ? ` in ${FIELD_NAMES[view.field].toLowerCase()}s` : ""}. Try other words, search by something else, or another source.</li>`);
+    ul.hidden = !html && !!(found.artists.length || found.albums.length) && !append;
     paint();
+  };
+  // Plex: the artists and albums it found, to open
+  const renderBrowse = () => {
+    const b = q("[data-browse]"), { artists, albums } = found;
+    b.hidden = !artists.length && !albums.length;
+    b.innerHTML = (artists.length ? `<div class="row wrap pl-browse" role="group" aria-label="Artists"><span class="small dim">Artists</span>${artists.map(a => `<button type="button" class="chip" data-artist="${esc(a.key)}" data-name="${esc(a.name)}"><span>${esc(a.name)}</span></button>`).join("")}</div>` : "")
+      + (albums.length ? `<div class="row wrap pl-browse" role="group" aria-label="Albums"><span class="small dim">Albums</span>${albums.map(a => `<button type="button" class="chip" data-album="${esc(a.key)}" data-name="${esc(a.title)}" title="${esc([a.artist, a.year].filter(Boolean).join(", "))}">${icon("music", { size: 12 })}<span>${esc(a.title)}${a.artist ? ` <span class="dim">· ${esc(a.artist)}</span>` : ""}</span></button>`).join("")}</div>` : "");
+  };
+  const renderCrumbs = () => {
+    const c = q("[data-crumbs]"), open = view?.artist || view?.album;
+    c.hidden = !open;
+    c.innerHTML = open ? `<button type="button" class="btn btn-sm btn-ghost" data-back>${icon("chevron-left")}<span>Back</span></button><b>${esc(open.name)}</b><span class="small dim">${view.artist ? "every song by this artist" : "the album"}</span>` : "";
   };
   const NOTES = {
     plex: "Your own music. Playing songs you bought at a free show at home is what most light shows do; if you take donations or charge admission, you need public performance licenses (ASCAP, BMI, SESAC, GMR). Videos of your show online get matched and muted.",
-    free: "Only songs whose license lets you play them in public: CC0, public domain, CC BY, CC BY-SA. The credit is kept with the song and shown on the listen page. Uploaders can get it wrong: a “free” cover of a newer song (say, a 1980s pop Christmas song) isn't really free, because the song itself still belongs to its writers. Old carols are safe.",
+    free: "Only songs whose license lets you play them in public: CC0, public domain, CC BY, CC BY-SA. The credit is kept with the song and shown on the listen page. Uploaders can get it wrong: a “free” cover of a newer song isn't really free, because the song itself still belongs to its writers.",
   };
+  const fieldsOf = c => c.id === "plex" || c.id === "archive" || c.id === "commons" ? ["any", "title", "artist", ...(c.id === "plex" ? ["album"] : [])] : ["any", "title", "artist"];
   const renderSources = () => {
     q("[data-sources]").innerHTML = sources.map(x => `<button type="button" role="tab" data-src="${x.id}" aria-selected="${x.id === source}" aria-pressed="${x.id === source}">${esc(x.name)}</button>`).join("");
     const c = cur();
     q("[data-hint]").innerHTML = c.id === "plex" && !c.configured ? `${esc(c.hint)} <a href="settings.html#music">Open Settings</a>` : esc(c.hint);
-    q("[data-shelves]").innerHTML = (SHELVES[c.id] || []).map(x => `<button type="button" class="chip" data-shelf="${esc(x)}">${esc(x)}</button>`).join("");
-    q("[data-q]").placeholder = c.id === "picks" ? "Filter the list" : c.id === "plex" ? "Search your music" : "Christmas";
+    const fs = fieldsOf(c);
+    if (!fs.includes(field)) field = "any";
+    q("[data-field]").innerHTML = fs.map(f => `<option value="${f}"${f === field ? " selected" : ""}>${f === "any" ? "Search by: anything" : `By ${FIELD_NAMES[f].toLowerCase()}`}</option>`).join("");
     q("[data-note]").textContent = c.id === "plex" ? NOTES.plex : NOTES.free;
     q("[data-form]").hidden = c.id === "plex" && !c.configured;
   };
+  const prompt = () => {
+    const c = cur();
+    q("[data-results]").innerHTML = c.id === "plex" && !c.configured
+      ? `<li class="pl-none small dim">Connect your Plex Media Server in <a href="settings.html#music">Settings → Music</a>, then pick songs you own here.</li>`
+      : `<li class="pl-none small dim">Search for a song, an artist${c.id === "plex" ? " or an album" : ""}.</li>`;
+    q("[data-results]").hidden = false;
+    q("[data-more-row]").hidden = true;
+  };
   const search = async (append = false) => {
     const my = ++seq, ul = q("[data-results]"), c = cur();
+    renderCrumbs();
+    if (!view || (!view.q && !view.artist && !view.album) || (c.id === "plex" && !c.configured)) { found = { artists: [], albums: [] }; renderBrowse(); prompt(); return; }
     ul.setAttribute("aria-busy", "true");
-    if (c.id === "plex" && !c.configured) { ul.innerHTML = `<li class="pl-none small dim">Connect your Plex Media Server in <a href="settings.html#music">Settings → Music</a>, then pick songs you own here.</li>`; q("[data-more-row]").hidden = true; ul.setAttribute("aria-busy", "false"); return; }
-    if (!append) { page = 1; ul.innerHTML = `<li class="pl-none"><div class="sk-line" style="width:70%"></div><div class="sk-line" style="width:50%"></div></li>`; }
+    if (!append) { page = 1; ul.hidden = false; ul.innerHTML = `<li class="pl-none"><div class="sk-line" style="width:70%"></div><div class="sk-line" style="width:50%"></div></li>`; }
     try {
-      const r = await api.music.search(query, page, c.id);
+      const r = await api.music.search({ source: c.id, q: view.q || "", field: view.field || "any", page, artist: view.artist?.key, album: view.album?.key });
       if (my !== seq) return;
       tracks = append ? tracks.concat(r.tracks) : r.tracks;
+      if (!append) { found = { artists: r.artists || [], albums: r.albums || [] }; renderBrowse(); }
       render(append);
       q("[data-more-row]").hidden = r.page >= r.pages;
     } catch (e) {
@@ -159,17 +193,36 @@ export function findSong(showId, { onAdded } = {}) {
       q("[data-more-row]").hidden = true;
     } finally { if (my === seq) ul.setAttribute("aria-busy", "false"); }
   };
+  const go = v => { preview.pause(); playingId = null; view = v; search(); };
   q("[data-sources]").onclick = e => {
     const b = e.target.closest("[data-src]"); if (!b) return;
-    source = b.dataset.src; try { localStorage.setItem(SOURCE_KEY, source); } catch {}
-    query = ""; q("[data-q]").value = "";
-    preview.pause(); playingId = null;
-    renderSources(); search();
+    source = b.dataset.src; pref(SOURCE_KEY, source);
+    renderSources();
+    // the same search in the other source (an artist or album opened in Plex is Plex's own)
+    go(view?.q ? { q: view.q, field: fieldsOf(cur()).includes(view.field) ? view.field : "any" } : null);
   };
-  q("[data-form]").onsubmit = e => { e.preventDefault(); query = q("[data-q]").value.trim(); search(); };
-  q("[data-shelves]").onclick = e => { const b = e.target.closest("[data-shelf]"); if (!b) return; q("[data-q]").value = query = b.dataset.shelf; search(); };
+  q("[data-field]").onchange = e => { field = e.target.value; pref(FIELD_KEY, field); if (q("[data-q]").value.trim()) q("[data-form]").requestSubmit(); };
+  q("[data-form]").onsubmit = e => { e.preventDefault(); go({ q: q("[data-q]").value.trim(), field }); };
   q("[data-more-results]").onclick = ev => { page++; withBusy(ev.currentTarget, search(true)); };
+  q("[data-crumbs]").onclick = e => { if (e.target.closest("[data-back]")) go(view?.from || null); };
+  q("[data-browse]").onclick = e => {
+    const b = e.target.closest("[data-artist], [data-album]"); if (!b) return;
+    const it = { key: b.dataset.artist || b.dataset.album, name: b.dataset.name };
+    go(b.dataset.artist ? { artist: it, from: view } : { album: it, from: view });
+  };
   q("[data-results]").addEventListener("click", async e => {
+    const link = e.target.closest("[data-by]");
+    if (link) {
+      const kind = link.dataset.by, name = link.dataset.name;
+      // Plex: open the artist or album; elsewhere: search that artist (or album name) by that field
+      if (source === "plex" && link.dataset.key) go({ [kind]: { key: link.dataset.key, name }, from: view });
+      else {
+        field = kind === "album" && !fieldsOf(cur()).includes("album") ? "any" : kind; pref(FIELD_KEY, field);
+        q("[data-q]").value = name; q("[data-field]").value = field;
+        go({ q: name, field });
+      }
+      return;
+    }
     const pv = e.target.closest("[data-preview]");
     if (pv) {
       const t = tracks.find(x => x.id === pv.dataset.preview);
@@ -198,7 +251,9 @@ export function findSong(showId, { onAdded } = {}) {
   openDialog(d);
   api.music.sources().then(r => {
     sources = r.sources;
-    if (!sources.some(x => x.id === source)) source = "picks";
+    // your Plex first when it's connected, then Wikimedia Commons
+    if (!sources.some(x => x.id === source)) source = sources.find(x => x.id === "plex" && x.configured) ? "plex" : "commons";
     renderSources(); search();
+    if (!matchMedia("(pointer: coarse)").matches) q("[data-q]").focus();
   }).catch(e => { q("[data-results]").innerHTML = `<li class="pl-none small warn">${esc(e.message)}</li>`; });
 }

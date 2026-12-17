@@ -281,8 +281,9 @@ GET    /api/stems/assets/:name             one of them (fetched and checked firs
 POST   /api/stems/jobs                     separate on the server: 16-bit planar PCM at 44.1 kHz (X-Sample-Rate, X-Channels, X-Bpm?, X-Offset-Ms?) → { id }
 GET    /api/stems/jobs/:id                 → { state: waiting|loading|separating|listening|done|error|cancelled, done, total, etaMs, ahead?, assets?, result?, error? }
 DELETE /api/stems/jobs/:id                 cancel it
-GET    /api/music/sources                  → { sources: [{ id: picks|commons|archive|openverse|plex, name, hint, configured? }] }
-GET    /api/music/search?source=&q=&page=  → { source, q, page, pages, tracks: [Track] } (409 plex: not connected)
+GET    /api/music/sources                  → { sources: [{ id: plex|commons|archive|openverse, name, hint, configured? }] }
+GET    /api/music/search?source=&q=&field=any|title|artist|album&page=   → { source, q, field, page, pages, tracks: [Track], artists?, albums? }
+                                            (Plex: &artist=<key> or &album=<key> for their songs; 409 plex: not connected)
 GET    /api/music/preview/plex:<key>       a Plex track streamed through the server (Range: 206)
 POST   /api/music/plex/test                body { url?, token? } (default: the saved ones) → { ok, name?, version?, libraries?, error? }
 POST   /api/shows/:id/play                 body { startMs?, loop? } → PlayerStatus (409: no sequence / no outputs)
@@ -1157,35 +1158,37 @@ sound device (`devices: /dev/snd`).
 smart plug) switched on when anything starts playing and off `powerOffSec`
 after the player goes idle (not between the shows of a list).
 
-### Music catalog (`lib/music.js`, `lib/music-picks.js`)
+### Music catalog (`lib/music.js`)
 
 **Find a song** (a show's settings sheet, or *Song & settings* in the editor;
-`www/js/show-settings.js`) has five sources. A track id is `"<source>:<key>"`;
+`www/js/show-settings.js`) has four sources: your Plex first (chosen when it's
+connected), then Commons. Nothing is suggested: an empty search finds nothing
+and asks nobody. A search is by anything, a song's title, an artist, or (Plex)
+an album; a result's artist and album are links (Plex: open them; elsewhere: a
+search by that field). A track id is `"<source>:<key>"`;
 adding one (`POST /api/shows/:id/audio/catalog`) looks it up again at its
 source (never trusting the browser's URL or license) and downloads it (≤ 200
 MB, not text/HTML; https for public sources) into the show's song, with its
 `credit`. Searches are cached 10 min.
 
-- **Picked for Christmas** (`music-picks.js`): recordings checked by hand to
-  be free to play in public, of songs that are public domain themselves: Kevin
-  MacLeod's arrangements (CC BY, on Commons), the US Air Force, Army, Navy and
-  Marine bands (US government works: public domain; on Commons and the
-  Internet Archive), a few orchestras. Resolved at their sources and their
-  licenses re-checked (a day's cache; the last good list if a source is down).
 - **Wikimedia Commons** (`commons.wikimedia.org/w/api.php`, search in the File
-  namespace, `filetype:audio`): the license from `extmetadata`, the MP3 Commons
+  namespace, `filetype:audio`; a title as `intitle:"…"`, an artist as a phrase
+  anywhere on the file's page): the license from `extmetadata`, the MP3 Commons
   makes of Ogg/Opus/WAV files when there is one (the server's sound player and
   Safari need it), the performers from "Performance:" in the artist; no MIDI,
   no pronunciation clips, ≥ 40 s.
 - **Internet Archive** (`advancedsearch.php`, then each item's `metadata`):
-  only what's surely free, because uploaders' own license labels are too often
+  `title:(…)` / `creator:(…)` for a field; only what's surely free, because uploaders' own license labels are too often
   wrong: the US military bands' uploads, and 78 rpm records from 1925 or before
   (recording and song public domain in the US; the year moves with the Music
   Modernization Act). An explicit NC/ND label is respected; one track per title
   per item (a 78's page has several transfers).
-- **Community**: Openverse (mostly Jamendo uploads), ranked last.
+- **Community**: Openverse (mostly Jamendo uploads; `title=` / `creator=` for a field), ranked last.
 - **Your Plex**: your Plex Media Server (`settings.music.plex = { url, token }`,
-  Settings → Music; the token never leaves the server): `/hubs/search` (tracks),
+  Settings → Music; the token never leaves the server): `/hubs/search` (tracks,
+  artists and albums; a field keeps the tracks whose title / artist / album has
+  the words), an artist's songs (`/library/metadata/:key/allLeaves`), an album's
+  (`…/children`),
   `/library/metadata/:key` and the part's file; previews stream through
   `GET /api/music/preview/plex::key` (Range passes through). Your own music: no
   license check, the credit is just its name and artist.

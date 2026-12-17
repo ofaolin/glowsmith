@@ -151,8 +151,9 @@ export const api = {
   music: {
     /** → { sources: [{ id, name, hint, configured? }] } */
     sources: () => get("/api/music/sources"),
-    /** source: picks | commons | archive | openverse | plex → { tracks, page, pages } */
-    search: (q, page = 1, source = "picks") => get(`/api/music/search?${new URLSearchParams({ source, q: q || "", page: String(page) })}`, { timeout: 30000 }),
+    /** { source: plex | commons | archive | openverse, q, field: any | title | artist | album, page, artist?, album? (Plex keys) }
+     *  → { tracks, page, pages, artists?, albums? } */
+    search: ({ source, q = "", field = "any", page = 1, artist = null, album = null }) => get(`/api/music/search?${new URLSearchParams({ source, q, field, page: String(page), ...(artist ? { artist } : {}), ...(album ? { album } : {}) })}`, { timeout: 30000 }),
     /** your Plex server: { url?, token? } (default: the saved ones) → { ok, name?, version?, libraries?, error? } */
     plexTest: body => post("/api/music/plex/test", body || {}, { timeout: 20000 }),
   },
