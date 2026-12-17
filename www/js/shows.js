@@ -474,7 +474,6 @@ const song = new SongFollower({
   delayMs,
   onBlocked: () => renderNow(),
 });
-const audio = song.audio;
 
 function listenControls() {
   return `<label class="check small"><input type="checkbox" data-listen ${listening() ? "checked" : ""}> Play the song here</label>
@@ -609,7 +608,7 @@ subscribe("status", st => {
 subscribe("hello", () => { if (loaded) load(); });
 
 // for e2e tests
-window.__shows = { audio, song, get player() { return player; }, position, get shows() { return shows; } };
+window.__shows = { get audio() { return song.audio; }, song, get player() { return player; }, position, get shows() { return shows; } };
 
 renderNow();
 load();

@@ -926,9 +926,23 @@ list = null | { index, count, loop, untilAt: ISO | null, label, next: null | { s
   channel order, so a wrong order or start channel shows as a break in the gradient.
 - The song plays from the server (see "Sound from the server") or in a browser
   (Shows page, "Play the song here"; the editor; the listen page), following
-  the server's position (`www/js/show-sync.js` `SongFollower`): seek when it is
-  more than 0.5 s off, otherwise play up to 5 % faster/slower until it is within
-  20 ms; a per-browser "song delay" (ms) shifts it.
+  the server's position (`www/js/show-sync.js` `SongFollower`). The position
+  readings are smoothed first (their offset from the page's clock over the last
+  4 s, highest and lowest 3 left out; a jump of over 1 s starts over). Then:
+  - **Web Audio** (`BufferFollower`, the usual way): the whole song decoded once
+    and scheduled on the sound card's clock (`AudioBufferSourceNode.start(when,
+    offset)`, `getOutputTimestamp()` for what's heard now), sample-exact. Once
+    playing it isn't touched (no seeking or speed changes, which some browsers make
+    audible: Safari cut in and out). Started again at the right place, crossfaded
+    over 30 ms, only when the show jumps (over 1 s off) or the clocks have drifted
+    (the last 4 s, trimmed, over 50 ms off: rare, as they differ by parts per
+    million). On iPhones `navigator.audioSession.type = "playback"` lets it play
+    with the silent switch on.
+  - **An `<audio>` element** (`ElementFollower`) for songs over 60 MB or that Web
+    Audio can't decode: jump when over 0.5 s off (at most every 3 s, waiting for
+    it to sound again before judging, and jumping ahead by how long that takes,
+    learned), otherwise 1.5-3 % faster/slower from 40 ms off until within 10 ms.
+  A per-browser "song delay" (ms) shifts it.
 - Scheduler actions keep working during a show: WLED applies them underneath,
   and they show once the show ends. The dashboard shows a "Live: DDP" chip while a
   controller is in realtime mode (from Status `live`; the player asks for a status
