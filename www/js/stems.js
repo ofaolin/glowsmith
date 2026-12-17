@@ -9,23 +9,34 @@
 // Both use www/js/stems-analysis.js. The audio of the instruments is not kept,
 // only what the lights follow (each one's loudness, its notes, the singer's pitch).
 //
-//   const w = where();                                     // { mode: "here" | "server", gpu, why, safari }
+//   const w = where();                                     // { mode: "here" | "server", gpu, why, safari } (a first guess)
+//   const w = await whereNow();                            // the same, once the graphics chip has answered
 //   const a = await separate(songBytes, { mix, mixRate, bpm, offsetMs, onProgress, signal });
 //            // → { analysis: { stems, hits, present }, where: "here" | "server", drums?: { rate, x } }
-import { api } from "./api.js";
+import { api, request } from "./api.js";
 import { separateSong, analyze as analyzeTracks, SESSION_OPTIONS, RATE } from "./stems-analysis.js";
 
 export { analyze } from "./stems-analysis.js";
 const OUT_RATE = 22050;
 export const STEM_LABELS = { vocals: "Vocals", drums: "Drums", bass: "Bass", guitar: "Guitar", piano: "Piano", other: "Other" };
 
-/** where it runs: "here" (this browser's graphics chip) or "server", and why */
+// the graphics chip: null until asked, then whether the browser got one (WebGPU can be there with no chip to use)
+let adapter = null, adapterAsk = null;
+function askAdapter() {
+  adapterAsk ||= (async () => {
+    try { adapter = !!(await navigator.gpu.requestAdapter()); } catch { adapter = false; }
+    return adapter;
+  })();
+  return adapterAsk;
+}
+/** where it runs: "here" (this browser's graphics chip) or "server", and why. Sync: a first guess until whereNow() has asked the chip */
 export function where() {
   const safari = /^((?!chrome|chromium|android|crios|fxios|edg).)*safari/i.test(navigator.userAgent || "");
   // localStorage "glowsmith:stems-on" = "server" | "here": choose (troubleshooting, tests)
   let forced = null; try { forced = localStorage.getItem("glowsmith:stems-on"); } catch {}
   if (forced === "server" || forced === "here") return { mode: forced, gpu: forced === "here", why: forced === "server" ? "chosen" : "", safari };
-  const why = !globalThis.isSecureContext ? "insecure" : !navigator.gpu ? "no-webgpu" : safari ? "safari" : "";
+  const why = !globalThis.isSecureContext ? "insecure" : !navigator.gpu ? "no-webgpu" : safari ? "safari" : adapter === false ? "no-gpu" : "";
+  if (!why && adapter === null) askAdapter();   // the answer is there for the next look
   return { mode: why ? "server" : "here", gpu: !why, why, safari };
 }
 
@@ -56,13 +67,30 @@ async function warm(url, onBytes, signal) {
   for (;;) { const { done, value } = await reader.read(); if (done) break; n += value.length; onBytes?.(n, total || n); }
 }
 
+/** where() once the browser has said whether it has a graphics chip for WebGPU */
+export async function whereNow() {
+  let forced = null; try { forced = localStorage.getItem("glowsmith:stems-on"); } catch {}
+  const w = where();
+  if (forced === "server" || forced === "here" || w.mode !== "here") return w;
+  await askAdapter();
+  return where();
+}
+
 /**
  * Separates a song (its file's bytes, any format the browser decodes) and listens to the instruments.
  * opts: mix / mixRate (the song, mono: the loudness reference), bpm / offsetMs (the beat grid, for the drum hits),
  * onProgress({ phase: "server" | "model" | "upload" | "queue" | "loading" | "separate" | "listen", done, total, etaMs, where }), signal.
  */
 export async function separate(songBytes, opts = {}) {
-  return where().mode === "here" ? separateHere(songBytes, opts) : separateOnServer(songBytes, opts);
+  if ((await whereNow()).mode !== "here") return separateOnServer(songBytes, opts);
+  try { return await separateHere(songBytes.slice(0), opts); }
+  catch (e) {
+    if (e?.name === "AbortError") throw e;
+    // the graphics chip couldn't (no adapter after all, out of memory, a driver's refusal): the server does it
+    console.warn("separating here failed, on the server instead:", e);
+    adapter = false;
+    return separateOnServer(songBytes, opts);
+  }
 }
 
 async function separateHere(songBytes, { mix, mixRate, bpm, offsetMs, onProgress, signal }) {
@@ -101,8 +129,11 @@ async function separateOnServer(songBytes, { bpm, offsetMs, onProgress, signal }
   const pcm = new Int16Array(2 * n);
   for (let i = 0; i < n; i++) { pcm[i] = Math.max(-32768, Math.min(32767, Math.round(L[i] * 32767))); pcm[n + i] = Math.max(-32768, Math.min(32767, Math.round(R[i] * 32767))); }
   abortable(signal);
-  const job = await api.stems.start(pcm, { rate: RATE, channels: 2, bpm, offsetMs });
+  // the upload is cancelled with the rest; cancelled just after it got there, the job it started is cancelled too
+  const job = await request("POST", "/api/stems/jobs", new Blob([pcm.buffer]), { timeout: 600000, signal, headers: {
+    "Content-Type": "application/octet-stream", "X-Sample-Rate": String(RATE), "X-Channels": "2", "X-Bpm": String(bpm || ""), "X-Offset-Ms": String(Math.round(offsetMs || 0)) } });
   const cancel = () => api.stems.cancel(job.id).catch(() => {});
+  if (signal?.aborted) { cancel(); throw new DOMException("Cancelled", "AbortError"); }
   signal?.addEventListener("abort", cancel, { once: true });
   try {
     for (;;) {

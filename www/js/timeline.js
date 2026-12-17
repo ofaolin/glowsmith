@@ -53,7 +53,7 @@ const BEAT_ON_NAMES = { beat: "Every beat", half: "Every half beat", bar: "Every
 const STEM_COLORS = { vocals: "#ff6ad5", drums: "#ff5c5c", bass: "#ffb86a", guitar: "#7be0a0", piano: "#6aa8ff", other: "#c49bff" };
 const STEM_REACT = { vocals: "vocals", drums: "drums", bass: "bassline", guitar: "guitar", piano: "piano", other: "other" };
 const stemsPresent = () => Object.keys(tl.stems?.level || {});
-let sepJob = null;               // a separation running: { ctrl, phase, done, total, etaMs, gpu }
+let sepJob = null;               // a separation running: { ctrl, promise, watchers, phase, done, total, etaMs, where }
 const STAGE_KEY = "glowsmith:timelineStage";
 const PROPS_SHUT_KEY = `glowsmith:propsShut:${SHOW_ID}`;   // the controllers whose props are folded away, per show
 let propsShut = (() => { try { const v = JSON.parse(localStorage.getItem(PROPS_SHUT_KEY)); return new Set(Array.isArray(v) ? v : []); } catch { return new Set(); } })();
@@ -61,6 +61,10 @@ let propsShut = (() => { try { const v = JSON.parse(localStorage.getItem(PROPS_S
 let show = null, tl = null, controllers = [], status = {}, settings = null;
 let z = 0.05, playhead = 0, snap = true, sel = new Set(), lastLook = null, selSection = null, lastLane = null, keyParam = "bri";
 let undoStack = [], redoStack = [], saving = false, dirty = false, saveError = null, base = null;   // base: updatedAt our copy is based on
+let mergeKey = null;             // the gesture the last undo step belongs to (slider drags, nudges): steps of the same one merge
+let histSeq = 0;                 // counts the undo steps taken (and undos, redos, timelines adopted): "is the build still the last change?"
+let savePromise = null;          // the save in flight
+let gone = false;                // the show was deleted (or couldn't load): nothing to edit or save
 let mode = "idle";               // idle | preview | lights
 let player = { state: "idle" }, playerAt = 0;
 let FX = [], FXDATA = [], PAL = [], paletteEngine = null;
@@ -77,7 +81,20 @@ let lastBuild = null;            // { options, seed, scope, sets } of the last a
 const $ = s => main.querySelector(s);
 const fmtT = (ms, tenths = true) => { const s = Math.max(0, ms) / 1000, m = Math.floor(s / 60); return `${m}:${(s % 60).toFixed(tenths ? 1 : 0).padStart(tenths ? 4 : 2, "0")}`; };
 const ctl = id => controllers.find(c => c.id === id);
-const cueById = id => tl.cues.find(c => c.id === id);
+// id → cue, rebuilt when the cues change (cueMapFor: the array it was built for)
+let cueMap = new Map(), cueMapFor = null, cueMapN = -1;
+const cueById = id => {
+  if (cueMapFor !== tl.cues || cueMapN !== tl.cues.length) { cueMap = new Map(tl.cues.map(c => [c.id, c])); cueMapFor = tl.cues; cueMapN = tl.cues.length; }
+  const c = cueMap.get(id);
+  return c && c.id === id ? c : tl.cues.find(x => x.id === id);
+};
+const cueEls = new Map();        // cue id → its element on the lanes
+// the song's address, with its version: a new upload is a new URL (the browser's cache, the song follower's)
+const songUrl = () => {
+  if (!show?.audio) return null;
+  const v = show.audio.uploadedAt || "", u = api.shows.audioUrl(show.id, v);
+  return u.includes("?") ? u : `${u}?v=${encodeURIComponent(v)}`;
+};
 const rid = p => p + Math.random().toString(36).slice(2, 10);
 const newId = () => { let id; do id = rid("q_"); while (tl.cues.some(c => c.id === id)); return id; };
 const lookName = c => c.name || c.source?.name || (c.state.gs ? gsName(c.state.gs) : c.state.seg.length > 1 ? `${c.state.seg.length} segments` : FX[c.state.seg[0]?.fx ?? 0] || "Effect");
@@ -115,9 +132,14 @@ async function load() {
     takeProps({ auto: true }).catch(e => console.warn("props:", e));   // a show made before props: take them from the layouts
   } catch (e) { fail(e.status === 404 ? "There's no such show." : e.message, e.status === 404); }
 }
-function fail(msg, gone) {
-  main.innerHTML = `<div class="empty"><div class="empty-art">${icon(gone ? "music" : "wifi-off", { size: 64 })}</div><div class="empty-title">${gone ? "Can't edit this show" : "Couldn't load the show"}</div>
-    <p class="empty-text">${esc(msg)}</p><div class="empty-actions"><a class="btn" href="shows.html">${icon("music")}<span>Shows</span></a>${gone ? "" : `<button class="btn btn-primary" data-retry>${icon("refresh")}<span>Try again</span></button>`}</div></div>`;
+function fail(msg, isGone) {
+  // nothing plays on, nothing saves: the page is a message now
+  gone = true; dirty = false; saving = false;
+  if (mode === "preview") { pv?.pause(); }
+  mode = "idle"; follower.stop(); stopLoop();
+  document.querySelectorAll("dialog.tle-ab, dialog[aria-labelledby=gd-t], dialog[aria-labelledby=rp-t]").forEach(d => d.close());
+  main.innerHTML = `<div class="empty"><div class="empty-art">${icon(isGone ? "music" : "wifi-off", { size: 64 })}</div><div class="empty-title">${isGone ? "Can't edit this show" : "Couldn't load the show"}</div>
+    <p class="empty-text">${esc(msg)}</p><div class="empty-actions"><a class="btn" href="shows.html">${icon("music")}<span>Shows</span></a>${isGone ? "" : `<button class="btn btn-primary" data-retry>${icon("refresh")}<span>Try again</span></button>`}</div></div>`;
   main.querySelector("[data-retry]")?.addEventListener("click", () => location.reload());
 }
 
@@ -137,6 +159,7 @@ function build() {
       <div class="tle-transport">
         <button class="btn btn-sm" data-preview aria-keyshortcuts="Space">${icon("play")}<span>Preview</span></button>
         <button class="btn btn-sm btn-primary" data-lights>${icon("bulb")}<span>On the lights</span></button>
+        <button class="btn btn-sm" data-unblock hidden>${icon("play")}<span>Start sound</span></button>
         <span class="tle-time mono" data-time>0:00.0</span>
       </div>
       <div class="tle-tools">
@@ -176,7 +199,8 @@ function build() {
   </div>`;
   const q = s => main.querySelector(s);
   q("[data-preview]").onclick = () => mode === "preview" ? stopPreview() : startPreview();
-  q("[data-lights]").onclick = ev => mode === "lights" ? withBusy(ev.currentTarget, api.player.stop().then(setPlayer).catch(e => toast(e.message, { kind: "error" }))) : withBusy(ev.currentTarget, playOnLights());
+  q("[data-lights]").onclick = ev => mode === "lights" ? withBusy(ev.currentTarget, api.player.stop().then(r => { if (!r?.replaced) setPlayer(r); }).catch(e => toast(e.message, { kind: "error" }))) : withBusy(ev.currentTarget, playOnLights());
+  q("[data-unblock]").onclick = () => { follower.unlock(); follower.sync(true); renderUnblock(); };
   q("[data-add]").onclick = () => addCue();
   q("[data-auto]").onclick = () => autoBuildDialog();
   q("[data-snap]").onclick = e => { snap = !snap; e.currentTarget.setAttribute("aria-pressed", String(snap)); };
@@ -185,6 +209,8 @@ function build() {
   q("[data-undo]").onclick = undo; q("[data-redo]").onclick = redo;
   q("[data-settings]").onclick = () => { selSection = null; select([]); $(".tle-insp")?.scrollIntoView({ block: "nearest" }); $(".tle-insp [data-show-name]")?.focus(); };
   q("[data-find-sections]").onclick = e => findSongSections(e.currentTarget);
+  // a slider let go, a color picked, a value typed: that gesture's undo step is done (the next change is a new one)
+  q(".tle-insp").addEventListener("change", () => { mergeKey = null; });
   q(".tle-stage-mode").onclick = e => { const b = e.target.closest("[data-stage]"); if (b) setStage(b.dataset.stage); };
   const sc = q(".tle-scroll");
   sc.addEventListener("scroll", () => drawRuler(), { passive: true });
@@ -217,7 +243,7 @@ function build() {
   renderSaveState();
   renderUndo();
   setStage(stageMode);
-  requestAnimationFrame(frame);
+  wake();
 }
 
 // ------------------------------------------------------------------ lanes, cues, layout
@@ -296,7 +322,7 @@ function renderLanes() {
     const entry = { renderer: null, canvas, ctx: canvas.getContext("2d"), img: null, leds: o.leds };
     entry.img = entry.ctx.createImageData(o.leds, 1);
     lanes.set(o.controllerId, entry);
-    LaneRenderer.create({ createEngine, leds: o.leds, timeline: tl, controllerId: o.controllerId, order: order() }).then(r => {
+    LaneRenderer.create({ createEngine, leds: o.leds, timeline: tl, controllerId: o.controllerId, order: order(), at: playhead }).then(r => {
       if (lanes.get(o.controllerId) !== entry) { r.destroy(); return; }
       entry.renderer = r;
       r.onEngine = () => { if (mode === "idle") drawStage(true); };   // a prop's engine is ready
@@ -312,6 +338,7 @@ function renderLanes() {
   box.querySelectorAll("[data-props]").forEach(b => b.onclick = () => toggleProps(b.dataset.props));
   box.querySelector("[data-add-group]").onclick = () => groupDialog(null);
   renderCues();
+  laidFor = "";   // new tracks: their widths and beat lines come with the next layout
   if (stageMode === "house") setStage("house");
 }
 
@@ -324,23 +351,50 @@ function toggleProps(cid) {
   if (b) { b.setAttribute("aria-expanded", String(!shut)); b.dataset.tip = `${shut ? "Show" : "Hide"} its props`; b.innerHTML = icon(shut ? "chevron-right" : "chevron-down", { size: 12 }); }
 }
 
+// the cues on the lanes: an element per cue, kept; one is filled again only when its cue (or how it's selected) changed
+const byStart = (a, b) => a.at - b.at || (a.id < b.id ? -1 : 1);
+let shownSel = new Set();        // the cues drawn as selected
+const selMark = id => sel.has(id) ? (sel.size === 1 ? "1" + keyParam : "m") : "";
+function fillCue(el, c, mark) {
+  const on = !!mark;
+  el.className = "tle-cue" + (on ? " is-sel" : "");
+  el.setAttribute("aria-selected", String(on));
+  el.setAttribute("aria-label", `${lookName(c)}, ${fmtT(c.at)} to ${fmtT(c.at + c.dur)}`);
+  const marks = [c.beat ? `<span class="tle-cue-beat" title="${esc(BEAT_NAMES[c.beat])} on the beat">♪</span>` : "", c.react ? `<span class="tle-cue-mark" title="Follows the ${c.react.to === "bass" ? "bass" : "loudness"}">${icon("wave", { size: 10 })}</span>` : "", c.keys ? `<span class="tle-cue-mark" title="Changes over the cue">◆</span>` : ""].join("");
+  el.innerHTML = `<span class="tle-cue-sw" style="background:${cueSwatch(c)}"></span><span class="tle-cue-name truncate">${esc(lookName(c))}</span>${marks}
+    ${c.fadeIn ? `<i class="tle-fade tle-fade-in" style="width:${(c.fadeIn / c.dur) * 100}%"></i>` : ""}${c.fadeOut ? `<i class="tle-fade tle-fade-out" style="width:${(c.fadeOut / c.dur) * 100}%"></i>` : ""}
+    ${mark[0] === "1" ? keyOverlay(c) : ""}
+    <span class="tle-cue-h tle-cue-l" data-edge="l"></span><span class="tle-cue-h tle-cue-r" data-edge="r"></span>`;
+  el._mark = mark;
+}
 function renderCues() {
+  const byLane = new Map();
+  for (const c of tl.cues) { let a = byLane.get(c.controllerId); if (!a) byLane.set(c.controllerId, a = []); a.push(c); }
+  const seen = new Set(), focused = document.activeElement?.closest?.(".tle-cue");
   for (const track of main.querySelectorAll(".tle-lane .tle-track")) {
-    const lane = track.parentElement.dataset.lane;
-    const cues = laneCues(tl, lane);
-    track.replaceChildren(...cues.map(c => {
-      const on = sel.has(c.id);
-      const el = h("div", { class: "tle-cue" + (on ? " is-sel" : ""), "data-cue": c.id, role: "listitem", tabindex: "0", "aria-selected": String(on),
-        "aria-label": `${lookName(c)}, ${fmtT(c.at)} to ${fmtT(c.at + c.dur)}` });
-      const marks = [c.beat ? `<span class="tle-cue-beat" title="${esc(BEAT_NAMES[c.beat])} on the beat">♪</span>` : "", c.react ? `<span class="tle-cue-mark" title="Follows the ${c.react.to === "bass" ? "bass" : "loudness"}">${icon("wave", { size: 10 })}</span>` : "", c.keys ? `<span class="tle-cue-mark" title="Changes over the cue">◆</span>` : ""].join("");
-      el.innerHTML = `<span class="tle-cue-sw" style="background:${cueSwatch(c)}"></span><span class="tle-cue-name truncate">${esc(lookName(c))}</span>${marks}
-        ${c.fadeIn ? `<i class="tle-fade tle-fade-in" style="width:${(c.fadeIn / c.dur) * 100}%"></i>` : ""}${c.fadeOut ? `<i class="tle-fade tle-fade-out" style="width:${(c.fadeOut / c.dur) * 100}%"></i>` : ""}
-        ${on && sel.size === 1 ? keyOverlay(c) : ""}
-        <span class="tle-cue-h tle-cue-l" data-edge="l"></span><span class="tle-cue-h tle-cue-r" data-edge="r"></span>`;
+    const want = (byLane.get(track.parentElement.dataset.lane) || []).sort(byStart).map(c => {
+      seen.add(c.id);
+      let el = cueEls.get(c.id);
+      if (!el) { el = h("div", { class: "tle-cue", "data-cue": c.id, role: "listitem", tabindex: "0" }); cueEls.set(c.id, el); }
+      const json = JSON.stringify(c), mark = selMark(c.id);
+      if (el._json !== json || el._mark !== mark) { fillCue(el, c, mark); el._json = json; positionCue(el, c); }
       return el;
-    }));
+    });
+    const kids = track.children;
+    if (kids.length !== want.length || want.some((el, i) => kids[i] !== el)) track.replaceChildren(...want);
   }
-  positionCues();
+  for (const [id, el] of cueEls) if (!seen.has(id)) { el.remove(); cueEls.delete(id); }
+  shownSel = new Set(sel);
+  // a cue that moved in the page (to another lane) keeps the keyboard's focus
+  if (focused?.isConnected && document.activeElement !== focused) focused.focus({ preventScroll: true });
+}
+// only what the selection changed: the cues selected before and now
+function paintSel() {
+  for (const id of new Set([...shownSel, ...sel])) {
+    const el = cueEls.get(id), c = el && cueById(id), mark = selMark(id);
+    if (c && el._mark !== mark) fillCue(el, c, mark);
+  }
+  shownSel = new Set(sel);
 }
 function cueSwatch(c) {
   if (c.state.gs) { const cols = musicColors(c.state.gs).slice(0, 6).map(rgbHex); return cols.length > 1 ? `linear-gradient(90deg, ${cols.join(", ")})` : cols[0] || "#444"; }
@@ -358,14 +412,18 @@ function keyOverlay(c) {
   const line = pts.length > 1 ? `<svg class="tle-keyline" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><polyline points="${[[0, pts[0][1]], ...pts, [100, pts.at(-1)[1]]].map(p => p.join(",")).join(" ")}"/></svg>` : "";
   return `<span class="tle-kf">${line}${ks.map(([t, v], i) => `<span class="tle-key" data-key="${i}" style="left:${pts[i][0]}%;top:${pts[i][1]}%;${keyParam === "col" ? `background:${rgbHex(v)}` : ""}" title="${KEY_NAMES[keyParam]} ${keyParam === "col" ? rgbHex(v) : v} at ${(t / 1000).toFixed(2)} s into the cue"></span>`).join("")}</span>`;
 }
-function positionCues() {
-  for (const el of main.querySelectorAll(".tle-cue")) {
-    const c = cueById(el.dataset.cue);
-    if (!c) continue;
-    el.style.left = `${c.at * z}px`;
-    el.style.width = `${Math.max(4, c.dur * z)}px`;
-    el.classList.toggle("is-narrow", c.dur * z < 46);
-  }
+function positionCue(el, c) {
+  el.style.left = `${c.at * z}px`;
+  el.style.width = `${Math.max(4, c.dur * z)}px`;
+  el.classList.toggle("is-narrow", c.dur * z < 46);
+}
+// ids: only these cues (a drag); else every cue and the sections
+function positionCues(ids = null) {
+  if (ids) { for (const id of ids) { const el = cueEls.get(id), c = el && cueById(id); if (c) positionCue(el, c); } return; }
+  for (const [id, el] of cueEls) { const c = cueById(id); if (c) positionCue(el, c); }
+  positionSections();
+}
+function positionSections() {
   for (const el of main.querySelectorAll(".tle-sec")) {
     const i = tl.sections.findIndex(s => s.id === el.dataset.sec);
     if (i < 0) continue;
@@ -392,7 +450,8 @@ function layout() {
     } else t.classList.remove("has-beats");
   }
   positionCues();
-  drawRuler(); drawWave(); placePlayhead();
+  laidFor = layoutKey();
+  drawRuler(); placePlayhead();
 }
 
 function fit() {
@@ -432,7 +491,7 @@ function renderSections() {
       el.firstElementChild.textContent = s.name || "Section";
       el.setAttribute("aria-label", `${s.name || "Section"}, ${fmtT(s.at, false)} to ${fmtT(sectionEnd(i), false)}`);
     });
-    positionCues();
+    positionSections();
     return;
   }
   track.replaceChildren(...tl.sections.map((s, i) => {
@@ -442,7 +501,7 @@ function renderSections() {
     return el;
   }));
   if (!tl.sections.length) track.innerHTML = `<span class="tle-sec-none small dim">${song?.energy ? "No sections yet: find them, or double-click to add one" : "Sections"}</span>`;
-  positionCues();
+  positionSections();
 }
 function onSectionsDown(e) {
   if (e.button !== 0) return;
@@ -451,20 +510,21 @@ function onSectionsDown(e) {
   const id = el.dataset.sec, i = tl.sections.findIndex(s => s.id === id);
   if (e.target.closest("[data-sec-edge]") && i > 0) {   // move where it starts
     e.preventDefault();
-    const before = JSON.stringify(tl);
+    const before = snapshot();
     const lo = tl.sections[i - 1].at + 500, hi = sectionEnd(i) - 500;
-    const mv = ev => { const t = snap && !ev.altKey && tl.bpm ? snapBar(timeAtX(ev.clientX)) : timeAtX(ev.clientX); tl.sections[i].at = Math.round(clamp(t, lo, hi)); positionCues(); };
+    const mv = ev => { const t = snap && !ev.altKey && tl.bpm ? snapBar(timeAtX(ev.clientX)) : timeAtX(ev.clientX); tl.sections[i].at = Math.round(clamp(t, lo, hi)); positionSections(); };
     const up = () => {
       removeEventListener("pointermove", mv); removeEventListener("pointerup", up);
-      if (JSON.stringify(tl) !== before) { undoStack.push(before); redoStack = []; undoStack.mergeKey = null; changed({ cues: false }); renderSections(); }
+      mergeKey = null;
+      if (snapshot() !== before) { pushUndo(before); changed({ cues: false }); renderSections(); }
     };
     addEventListener("pointermove", mv); addEventListener("pointerup", up);
     return;
   }
-  selSection = id; sel.clear();
+  selSection = id; sel.clear(); mergeKey = null;
   if (e.shiftKey) { selectSectionCues(id); return; }
   setPlayhead(tl.sections[i].at);
-  renderSections(); renderCues(); renderInspector();
+  renderSections(); paintSel(); renderInspector();
 }
 const snapBar = t => { if (!(tl.bpm > 0)) return t; const bar = 240000 / tl.bpm, off = tl.beatOffsetMs || 0; return Math.max(0, off + Math.round((t - off) / bar) * bar); };
 function selectSectionCues(id) {
@@ -472,8 +532,8 @@ function selectSectionCues(id) {
   if (i < 0) return;
   const a = tl.sections[i].at, b = sectionEnd(i);
   sel = new Set(tl.cues.filter(c => c.at < b && c.at + c.dur > a && c.at >= a - 50).map(c => c.id));
-  selSection = null;
-  renderSections(); renderCues(); renderInspector();
+  selSection = null; mergeKey = null;
+  renderSections(); paintSel(); renderInspector();
   if (!sel.size) toast("No cues start in this section yet.");
 }
 function addSection(at) {
@@ -482,7 +542,7 @@ function addSection(at) {
   const s = { id: rid("s_"), at, name: tl.sections.length ? "Section" : "Intro" };
   edit(t => { t.sections.push(s); t.sections.sort((a, b) => a.at - b.at); });
   selSection = s.id; sel.clear();
-  renderSections(); renderCues(); renderInspector();
+  renderSections(); paintSel(); renderInspector();
 }
 async function findSongSections(btn) {
   if (!song?.energy) { toast(show.audio ? "The song is still loading." : "Add the show's song first: Song & settings.", { kind: "error" }); return false; }
@@ -646,14 +706,20 @@ function drawStage(step = false) {
     l.ctx.putImageData(l.img, 0, 0);
   }
 }
+// the frame loop runs while something moves (preview, the lights, a drag); idle, it stops
+let looping = false;
+function wake() { if (!looping && !gone) { looping = true; requestAnimationFrame(frame); } }
+function stopLoop() { looping = false; }
 function frame() {
+  if (!looping) return;
+  if (!$(".tle-scroll")) { looping = false; return; }
   if (mode === "preview") {
     const t = pv && song?.url && !pv.paused ? pv.currentTime * 1000 : pvStartT + (performance.now() - pvStartAt);
     if (t >= tl.durationMs) { stopPreview(); setPlayhead(0); }
     else { playhead = t; placePlayhead(); followView(); drawStage(); }
   } else if (mode === "lights") {
     playhead = serverPosition(); placePlayhead(); followView(); drawStage();
-  } else lastFrameAt = 0;
+  } else { lastFrameAt = 0; looping = false; return; }
   requestAnimationFrame(frame);
 }
 function followView() {
@@ -669,12 +735,13 @@ function startPreview() {
   pvStartT = playhead; pvStartAt = performance.now();
   if (show.audio) {
     pv ||= new Audio();
-    const u = new URL(api.shows.audioUrl(show.id), location.href).href;
+    const u = new URL(songUrl(), location.href).href;
     if (pv.src !== u) pv.src = u;
     pv.currentTime = playhead / 1000;
     pv.play().catch(() => {});
   }
   syncTransport();
+  wake();
 }
 function stopPreview() {
   if (mode !== "preview") return;
@@ -689,31 +756,40 @@ function syncTransport() {
   b.disabled = mode === "lights";
   l.innerHTML = mode === "lights" ? `${icon("stop")}<span>Stop the lights</span>` : `${icon("bulb")}<span>On the lights</span>`;
   l.classList.toggle("is-live", mode === "lights");
+  renderUnblock();
+}
+// the browser wouldn't start the song (iPhone, no click yet): a button to start it
+function renderUnblock() {
+  const u = $("[data-unblock]");
+  if (u) u.hidden = !(mode === "lights" && follower.blocked);
 }
 
 // ------------------------------------------------------------------ on the lights (the server's player)
 async function playOnLights() {
   if (!tl.cues.length) { toast("Add a cue first.", { kind: "error" }); return; }
   stopPreview();
-  await saveNow();
-  if (dirty) return;
+  // still in the click: browsers (iPhone's) only allow sound from one, and the save below takes a moment
   const browserSong = settings?.shows?.sound !== "server" && show.audio;
-  if (browserSong) follower.unlock(api.shows.audioUrl(show.id));
-  try { setPlayer(await api.shows.play(show.id, { startMs: Math.round(playhead >= tl.durationMs - 50 ? 0 : playhead) })); }
+  if (browserSong) follower.unlock(songUrl());
+  await saveNow();   // waits for a save in flight, then saves what's left
+  if (dirty) { toast(`Not saved${saveError ? `: ${saveError}` : ""}. Try again in a moment.`, { kind: "error" }); return; }
+  // replaced: a later play or stop overtook this one; the player's own status (live updates) says what plays
+  try { const r = await api.shows.play(show.id, { startMs: Math.round(playhead >= tl.durationMs - 50 ? 0 : playhead) }); if (!r?.replaced) setPlayer(r); }
   catch (e) { toast(e.message, { kind: "error" }); }
 }
 function setPlayer(p) {
   player = p; playerAt = performance.now();
   const mine = (p.state === "playing" || p.state === "starting") && p.mode === "show" && p.showId === show?.id;
-  if (mine && mode !== "lights") { stopPreview(); mode = "lights"; syncTransport(); }
+  if (mine && mode !== "lights") { stopPreview(); mode = "lights"; syncTransport(); wake(); }
   else if (!mine && mode === "lights") { mode = "idle"; syncTransport(); follower.stop(); }
   renderLightsNote();
 }
 const serverPosition = () => player.state === "playing" ? Math.min(player.durationMs, player.positionMs + (performance.now() - playerAt)) : (player.positionMs || 0);
 const follower = new SongFollower({
   position: () => mode === "lights" && player.state === "playing" && settings?.shows?.sound !== "server" && show?.audio ? serverPosition() : null,
-  url: () => show?.audio ? api.shows.audioUrl(show.id) : null,
+  url: () => songUrl(),
   delayMs: () => { try { return +localStorage.getItem("glowsmith:showAudioDelay") || 0; } catch { return 0; } },
+  onBlocked: () => renderUnblock(),
 });
 setInterval(() => follower.sync(), 250);
 function renderLightsNote() {
@@ -728,7 +804,7 @@ function renderLightsNote() {
 // ------------------------------------------------------------------ the song: waveform, beats, loudness
 async function loadSong() {
   if (!show.audio) { song = null; drawWave(); renderInspector(); renderSections(); return; }
-  const url = api.shows.audioUrl(show.id) + "?v=" + encodeURIComponent(show.audio.uploadedAt || "");
+  const url = songUrl();
   if (song?.url === url) return;
   song = { url, peaks: null };
   drawWave();
@@ -792,21 +868,50 @@ async function findBeats(btn, { quiet = false } = {}) {
 
 // ------------------------------------------------------------------ editing
 // keepInspector: the change came from the inspector (don't rebuild it under the slider being dragged)
+// The undo history keeps what you edit (cues, sections, groups, props, the length, the beat grid), not what
+// the song analysis found (its loudness, instruments, notes, hits, chords): an undo leaves those as they are.
+const ANALYSIS = new Set(["energy", "stems", "notes", "hits", "chords", "downbeat"]);
+function snapshot() { const o = {}; for (const k in tl) if (!ANALYSIS.has(k)) o[k] = tl[k]; return JSON.stringify(o); }
+function restore(str) { const o = JSON.parse(str); for (const k of ANALYSIS) if (tl[k] !== undefined) o[k] = tl[k]; tl = o; }
+// at most 200 steps, and (big shows) about 40 MB of them: the oldest go first, 30 steps always kept
+const HIST_CHARS = 40e6;
+function pushUndo(before) {
+  undoStack.push(before); redoStack = []; histSeq++;
+  let n = 0; for (const x of undoStack) n += x.length;
+  while (undoStack.length > 200 || (undoStack.length > 30 && n > HIST_CHARS)) n -= undoStack.shift().length;
+}
+// → true when it changed something
 function edit(fn, { undoable = true, merge = false, keepInspector = false } = {}) {
-  const before = JSON.stringify(tl);
+  if (gone) return false;
+  const shot = undoable ? snapshot : () => JSON.stringify(tl);
+  const before = shot();
   fn(tl);
   normalize();
-  if (JSON.stringify(tl) === before) return;
-  if (undoable && !(merge && undoStack.mergeKey === merge)) { undoStack.push(before); if (undoStack.length > 200) undoStack.shift(); redoStack = []; }
-  undoStack.mergeKey = merge || null;
+  if (shot() === before) return false;
+  if (undoable) {
+    if (merge && mergeKey === merge) histSeq++;   // the same gesture (a slider being dragged): one undo step
+    else pushUndo(before);
+    mergeKey = merge || null;
+  }
   changed({ inspector: !keepInspector });
+  return true;
 }
+let laidFor = "";   // what the lanes' widths and beat lines were laid out for
+const layoutKey = () => `${tl.durationMs}|${tl.bpm}|${tl.beatOffsetMs}|${tl.downbeat}|${z}|${HEAD_W()}`;
+let redrawQueued = false;
+// the ruler, waveform and instruments: drawn at the next frame (they read the layout: after this change's DOM writes)
+function redrawSoon() { if (redrawQueued) return; redrawQueued = true; requestAnimationFrame(() => { redrawQueued = false; if (!gone) drawRuler(); }); }
 function changed({ cues = true, inspector = true } = {}) {
+  if (gone) return;
+  cueMapFor = null;
   if (song?.full && tl.hits?.song !== hitsKey()) analyzeSoon();     // the beat grid moved: the hits follow it
-  if (lanesSig !== lanesKey()) renderLanes();                       // groups or props changed
+  const relaned = lanesSig !== lanesKey();
+  if (relaned) renderLanes();                                       // groups or props changed (their cues drawn too)
   for (const l of lanes.values()) l.renderer?.setTimeline(tl);
-  if (cues) { renderCues(); renderSections(); }
-  layout(); if (inspector) renderInspector(); renderUndo();
+  if (cues && !relaned) renderCues();
+  if (cues) renderSections();
+  if (relaned || layoutKey() !== laidFor) layout(); else redrawSoon();
+  if (inspector) renderInspector(); renderUndo();
   dirty = true; saveError = null; renderSaveState(); saveSoon();
   if (mode === "idle") drawStage(true);
 }
@@ -830,9 +935,10 @@ function normalize() {
   for (const id of sel) if (!ids.has(id)) sel.delete(id);
   if (selSection && !tl.sections.some(s => s.id === selSection)) selSection = null;
 }
-function undo() { if (!undoStack.length) return; redoStack.push(JSON.stringify(tl)); tl = JSON.parse(undoStack.pop()); undoStack.mergeKey = null; afterHistory(); }
-function redo() { if (!redoStack.length) return; undoStack.push(JSON.stringify(tl)); tl = JSON.parse(redoStack.pop()); undoStack.mergeKey = null; afterHistory(); }
+function undo() { if (!undoStack.length || gone) return; redoStack.push(snapshot()); restore(undoStack.pop()); afterHistory(); }
+function redo() { if (!redoStack.length || gone) return; undoStack.push(snapshot()); restore(redoStack.pop()); afterHistory(); }
 function afterHistory() {
+  mergeKey = null; histSeq++;
   normalize();
   changed();
 }
@@ -840,10 +946,19 @@ function renderUndo() { const u = $("[data-undo]"), r = $("[data-redo]"); if (u)
 
 const snapT = (t, e) => snap && !e?.altKey ? snapToBeat(tl, t) : t;
 const beatLen = () => tl.bpm ? 60000 / tl.bpm : 500;
-const select = ids => { sel = new Set(ids); selSection = null; renderCues(); renderSections(); renderInspector(); };
+// selecting: the cues' marks change in place (focus stays where it is); a new selection starts a new undo step
+const select = ids => { sel = new Set(ids); selSection = null; mergeKey = null; paintSel(); renderSections(); renderInspector(); };
 
+// a show holds at most TL_LIMITS.cues cues (the server refuses a timeline with more): false (and says so) when n more won't fit
+function roomFor(n) {
+  const room = TL_LIMITS.cues - tl.cues.length;
+  if (n <= room) return true;
+  toast(room > 0 ? `A show holds at most ${TL_LIMITS.cues} cues: there's room for ${room} more, not ${n}.` : `A show holds at most ${TL_LIMITS.cues} cues. Delete some first.`, { kind: "error", timeout: 8000 });
+  return false;
+}
 function addCue({ lane, at } = {}) {
   if (!show.outputs.length) { toast("Add controllers to the show first: Song & settings.", { kind: "error" }); return; }
+  if (!roomFor(1)) return;
   const focus = [...sel].map(cueById).find(Boolean);
   lane ||= focus?.controllerId || lastLane || show.outputs[0].controllerId;
   at = snapT(at ?? playhead);
@@ -862,6 +977,7 @@ function copies(cs, dt, laneMap = null) {
 function commitCopies(list) {
   const ok = list.filter(c => c.at < tl.durationMs - TL_LIMITS.minDurMs);
   if (!ok.length) { toast("That's past the end of the show.", { kind: "error" }); return; }
+  if (!roomFor(ok.length)) return;
   edit(t => { for (const c of ok) { c.id = newId(); t.cues.push(c); } });
   select(ok.map(c => c.id));
 }
@@ -927,8 +1043,9 @@ function onTrackDown(e) {
   const id = el.dataset.cue;
   if (e.shiftKey || e.metaKey || e.ctrlKey) { sel.has(id) ? sel.delete(id) : sel.add(id); select([...sel]); return; }
   if (!sel.has(id)) select([id]);
+  mergeKey = null;
   const edge = e.target.dataset.edge || null;
-  const before = JSON.stringify(tl);
+  const before = snapshot();
   const start = new Map([...sel].map(x => [x, { ...cueById(x) }]));
   const prim = start.get(id), x0 = e.clientX, rows = laneOrder({ shown: true });
   let moved = false, laneShift = 0;
@@ -959,13 +1076,14 @@ function onTrackDown(e) {
         renderCues();
       }
     }
-    positionCues();
+    positionCues(start.keys());
   };
   const up = () => {
     removeEventListener("pointermove", mv); removeEventListener("pointerup", up); removeEventListener("pointercancel", up);
     if (!moved) return;
     normalize();
-    if (JSON.stringify(tl) !== before) { undoStack.push(before); redoStack = []; undoStack.mergeKey = null; changed(); }
+    mergeKey = null;
+    if (snapshot() !== before) { pushUndo(before); changed(); }
   };
   addEventListener("pointermove", mv); addEventListener("pointerup", up); addEventListener("pointercancel", up);
 }
@@ -1000,7 +1118,8 @@ function onMarquee(e) {
 function onKeyDown(e) {
   e.preventDefault(); e.stopPropagation();
   const el = e.target.closest(".tle-key"), cueEl = el.closest(".tle-cue"), c = cueById(cueEl.dataset.cue), i = +el.dataset.key;
-  const before = JSON.stringify(tl), r = cueEl.getBoundingClientRect();
+  const before = snapshot(), r = cueEl.getBoundingClientRect();
+  mergeKey = null;
   const mv = ev => {
     const k = c.keys[keyParam][i];
     k[0] = Math.round(clamp((ev.clientX - r.left) / r.width, 0, 1) * c.dur);
@@ -1012,7 +1131,8 @@ function onKeyDown(e) {
   const up = () => {
     removeEventListener("pointermove", mv); removeEventListener("pointerup", up);
     normalize();
-    if (JSON.stringify(tl) !== before) { undoStack.push(before); redoStack = []; undoStack.mergeKey = null; changed(); }
+    mergeKey = null;
+    if (snapshot() !== before) { pushUndo(before); changed(); }
   };
   addEventListener("pointermove", mv); addEventListener("pointerup", up);
 }
@@ -1051,6 +1171,8 @@ function groupDialog(id) {
     if (!g && tl.groups.length >= TL_LIMITS.groups) { err.textContent = `At most ${TL_LIMITS.groups} groups.`; err.hidden = false; return; }
     const ids = [...order(), ...(tl.props || []).map(p => p.id)].filter(x => picked.has(x));
     d.close();
+    if (gone) return;
+    if (g && !tl.groups.some(x => x.id === id)) { toast("That group was removed (in another window).", { kind: "error" }); return; }
     edit(t => { if (g) Object.assign(t.groups.find(x => x.id === id), { name, controllerIds: ids }); else t.groups.push({ id: rid("g_"), name, controllerIds: ids }); });
     renderLanes(); layout();
   };
@@ -1090,8 +1212,8 @@ async function runBuild({ options, seed, scope, sets = [] }) {
   const from = secI >= 0 ? tl.sections[secI].at : 0, to = secI >= 0 ? sectionEnd(secI) : tl.durationMs;
   const positions = await housePos();
   const r = autoBuild({ tl, outputs: show.outputs.map(o => ({ controllerId: o.controllerId, leds: o.leds })), positions, options, sets, seed, from, to });
-  let made = r.cues;
-  edit(t => {
+  let made = r.cues, cut = 0;
+  const pushed = edit(t => {
     if (scope.mode === "replace") {   // every lane's cues there go (props, groups, "all" too); one that sticks out keeps the part outside
       const out = [];
       for (const c of t.cues) {
@@ -1102,13 +1224,21 @@ async function runBuild({ options, seed, scope, sets = [] }) {
     } else {   // keep yours: leave out what would light the same LEDs at the same time as a cue that's there
       made = made.filter(c => !t.cues.some(x => x.at < c.at + c.dur && x.at + x.dur > c.at && sameLeds(x.controllerId, c.controllerId)));
     }
+    // no more than the show can hold: the first ones (in time) go in
+    const room = Math.max(0, TL_LIMITS.cues - t.cues.length);
+    if (made.length > room) { cut = made.length - room; made = [...made].sort((a, b) => a.at - b.at).slice(0, room); }
     for (const c of made) { c.id = newId(); t.cues.push(c); }
   });
-  lastBuild = { options, seed, scope, sets };
+  // seq: the undo step it made, to take it back for "Try another" only while it's still the last change
+  lastBuild = { options, seed, scope, sets, seq: pushed ? histSeq : -1 };
   select([]);
-  return made.length;
+  return { n: made.length, cut };
 }
-const builtToast = n => toast(`Built ${n} cues`, { kind: "success", timeout: 9000, action: { label: "Try another", onClick: () => tryAnother() } });
+function builtToast({ n, cut }) {
+  const limit = cut ? ` (a show holds ${TL_LIMITS.cues}: ${cut} more left out)` : "";
+  if (!n) { toast(cut ? `No room for more cues: a show holds ${TL_LIMITS.cues}.` : "Nothing to add: your cues already light everything there.", { kind: cut ? "error" : "info", timeout: 8000 }); return; }
+  toast(`Built ${n} cues${limit}`, { kind: cut ? "info" : "success", timeout: 9000, action: { label: "Try another", onClick: () => tryAnother() } });
+}
 function autoBuildDialog(scopeSection = null) {
   if (!show.outputs.length) { toast("Add controllers to the show first: Song & settings.", { kind: "error" }); return; }
   const sec = tl.sections.find(s => s.id === (scopeSection || selSection)) || null;
@@ -1144,7 +1274,9 @@ function autoBuildDialog(scopeSection = null) {
     <div class="dialog-foot"><div class="tle-sep tle-sep-foot" data-ab-sep hidden role="status"><div class="progress"><i></i></div><span class="small"></span></div><button class="btn btn-subtle" type="button" data-no>Cancel</button><button class="btn btn-primary" type="button" data-ok>${icon("sparkle")}<span>Build</span></button></div>`;
   document.body.append(d);
   d.querySelectorAll("[data-no]").forEach(b => b.onclick = () => d.close());
-  d.addEventListener("close", () => { sepJob?.ctrl.abort(); d.remove(); });   // closing it stops a separation it started
+  // closing it stops a separation it started (one started in the Show panel goes on)
+  let mySep = null;
+  d.addEventListener("close", () => { if (mySep && sepJob === mySep) mySep.ctrl.abort(); d.remove(); });
   const press = (grp, v) => grp.querySelectorAll("[data-v]").forEach(x => x.setAttribute("aria-pressed", String(x.dataset.v === v)));
   // color sets: chips of the ones picked, "Add sets" opens the Forge's sets to pick more
   const sameSet = (a, b) => a.name === b.name && a.colors.join() === b.colors.join();
@@ -1181,10 +1313,13 @@ function autoBuildDialog(scopeSection = null) {
     if (opts.colors === "sets" && !chosen.length) { pickSets(); return; }
     if (!await ensureAnalysis()) return;
     analyzeHits();
-    if (needsSep()) {
+    if (needsSep() || sepJob) {   // separate first; or wait for the separation running (its progress here too)
       const box = d.querySelector("[data-ab-sep]");
       box.hidden = false;
-      await runSeparation(text => { box.querySelector("span").textContent = text; box.querySelector(".progress > i").style.width = `${sepJob?.total ? Math.round(100 * sepJob.done / sepJob.total) : 0}%`; });
+      const running = sepJob;
+      const p = runSeparation(text => { if (!d.open) return; box.querySelector("span").textContent = text; box.querySelector(".progress > i").style.width = `${sepJob?.total ? Math.round(100 * sepJob.done / sepJob.total) : 0}%`; });
+      if (!running) mySep = sepJob;
+      await p;
       if (!d.open) return;
       box.hidden = true;
     }
@@ -1194,9 +1329,11 @@ function autoBuildDialog(scopeSection = null) {
   })());
   openDialog(d);
 }
+// the last build again, another way: it takes the build back first while that's still the last change
+// (after other edits, it builds anew over them rather than undoing yours)
 async function tryAnother() {
-  if (!lastBuild) return;
-  undo();
+  if (!lastBuild || gone) return;
+  if (lastBuild.seq >= 0 && lastBuild.seq === histSeq) undo();
   builtToast(await runBuild({ ...lastBuild, seed: lastBuild.seed + 1 }));
 }
 
@@ -1690,10 +1827,13 @@ function renderSectionPanel(box) {
       </div>
     </div>`;
   const q = sel => box.querySelector(sel);
-  q("[data-sname]").onchange = e => { edit(t => { t.sections.find(x => x.id === s.id).name = e.target.value.trim() || "Section"; }, { keepInspector: true }); };
+  // the section may be gone meanwhile (another window): then nothing changes
+  q("[data-sname]").onchange = e => { edit(t => { const x = t.sections.find(y => y.id === s.id); if (x) x.name = e.target.value.trim() || "Section"; }, { keepInspector: true }); };
   q("[data-sat]").onchange = e => {
-    const lo = i > 0 ? tl.sections[i - 1].at + 500 : 0, hi = sectionEnd(i) - 500;
-    edit(t => { t.sections.find(x => x.id === s.id).at = Math.round(clamp(+e.target.value * 1000, lo, hi)); });
+    const j = tl.sections.findIndex(x => x.id === s.id);
+    if (j < 0) return;
+    const lo = j > 0 ? tl.sections[j - 1].at + 500 : 0, hi = sectionEnd(j) - 500;
+    edit(t => { t.sections[j].at = Math.round(clamp(+e.target.value * 1000, lo, hi)); });
   };
   q("[data-sdel]").onclick = () => { edit(t => { t.sections = t.sections.filter(x => x.id !== s.id); }); selSection = null; renderSections(); renderInspector(); };
   q("[data-ssel]").onclick = () => selectSectionCues(s.id);
@@ -1847,14 +1987,14 @@ function instrumentsPanel() {
       <button type="button" class="btn btn-sm btn-ghost" data-sep-cancel>Cancel</button>`;
   }
   const where = w.mode === "here" ? "Runs on this computer's graphics chip: about a minute a song."
-    : `Your Glowsmith server does it: a few minutes a song (it needs about 3.5 GB of memory). ${w.why === "safari" ? "Safari can't give a page the ~2 GB it takes here." : w.why === "insecure" ? "Browsers use the graphics chip only on secure pages (https, or http://localhost)." : "This browser has no WebGPU."}`;
+    : `Your Glowsmith server does it: a few minutes a song (it needs about 3.5 GB of memory). ${w.why === "safari" ? "Safari can't give a page the ~2 GB it takes here." : w.why === "insecure" ? "Browsers use the graphics chip only on secure pages (https, or http://localhost)." : w.why === "no-gpu" ? "This browser can't use this computer's graphics chip." : "This browser has no WebGPU."}`;
   const tip = `${where} The first time, the server downloads the model (about 300 MB). Or separate the song in another app (Ultimate Vocal Remover, Moises, Logic…) and pick its tracks: vocals, drums, bass, guitar, piano, other.`;
   return `<span class="field-label">Instruments ${infoTip(tip, { label: "Separating" })}</span>
     ${names.length ? `<div class="row wrap tle-inst-chips">${names.map(n => `<span class="chip"><i class="mini-dot" style="background:${STEM_COLORS[n]}"></i>${esc(STEM_LABELS[n])}</span>`).join("")}</div>`
       : `<p class="small dim">Split the song so the lights can play each instrument.</p>`}
     ${songUnreadable() ? `<p class="small warn">${esc(unreadableText())}</p>` : ""}
     <div class="row wrap"><button type="button" class="btn btn-sm ${names.length ? "" : "btn-primary"}" data-sep ${show.audio && !songUnreadable() ? "" : "disabled"}>${icon("layers")}<span>${names.length ? "Separate again" : "Separate the instruments"}</span></button>
-      <label class="btn btn-sm btn-ghost show-upload">${icon("upload")}<span>Use tracks I separated</span><input type="file" accept="audio/*" multiple data-sep-files hidden></label></div>
+      <label class="btn btn-sm btn-ghost show-upload"${show.audio && !songUnreadable() ? "" : ` aria-disabled="true"`}>${icon("upload")}<span>Use tracks I separated</span><input type="file" accept="audio/*" multiple data-sep-files hidden ${show.audio && !songUnreadable() ? "" : "disabled"}></label></div>
     <div class="field-hint" data-sep-where>${w.mode === "here" ? "On this computer: about a minute" : "On your Glowsmith server: a few minutes"}</div>`;
 }
 function sepText() {
@@ -1876,6 +2016,8 @@ function bindInstruments(box) {
   box.querySelector("[data-sep-files]")?.addEventListener("change", async ev => {
     const files = [...ev.currentTarget.files]; ev.currentTarget.value = "";
     if (!files.length) return;
+    // the tracks are measured against the song itself
+    if (!song?.full) { toast(!show.audio ? "Add the show's song first." : songUnreadable() ? unreadableText() : "The song is still loading: try again in a moment.", { kind: "error", timeout: 9000 }); return; }
     try {
       const sep = await decodeStemFiles(files);
       applyStems(analyzeStems(sep.tracks, sep.rate, { mix: song.full, mixRate: song.rate, bpm: tl.bpm, offsetMs: tl.beatOffsetMs || 0 }), "upload", sep.tracks.drums ? { rate: sep.rate, x: sep.tracks.drums } : null);
@@ -1883,24 +2025,27 @@ function bindInstruments(box) {
     catch (e) { toast(e.message, { kind: "error", timeout: 9000 }); }
   });
 }
-// onUpdate(text): progress for whoever started it (the Auto-build dialog). → true when it worked
+// onUpdate(text): progress, for the Produce dialog. One runs at a time: asked again while one runs, it waits for that one.
+// → true when it worked
 async function runSeparation(onUpdate = null) {
-  if (sepJob || !show.audio) return false;
+  if (sepJob) { if (onUpdate) { sepJob.watchers.add(onUpdate); onUpdate(sepText()); } return sepJob.promise; }
+  if (!show.audio) return false;
   if (songUnreadable()) { toast(unreadableText(), { kind: "error", timeout: 10000 }); return false; }
   if (!song?.full) { toast("The song is still loading.", { kind: "error" }); return false; }
   const ctrl = new AbortController();
-  sepJob = { ctrl, phase: "start", done: 0, total: 0, where: stemsWhere().mode };
-  const update = () => { renderInstPanel(); onUpdate?.(sepText()); };
+  const job = sepJob = { ctrl, phase: "start", done: 0, total: 0, where: stemsWhere().mode, watchers: new Set(onUpdate ? [onUpdate] : []) };
+  const update = () => { renderInstPanel(); for (const w of job.watchers) w(sepText()); };
   update();
-  try {
-    const bytes = await (await fetch(api.shows.audioUrl(show.id) + "?v=" + encodeURIComponent(show.audio.uploadedAt || ""))).arrayBuffer();
-    const sep = await separateStems(bytes, { mix: song.full, mixRate: song.rate, bpm: tl.bpm, offsetMs: tl.beatOffsetMs || 0, signal: ctrl.signal, onProgress: p => { Object.assign(sepJob, p); update(); } });
+  return (job.promise = (async () => { try {
+    const bytes = await (await fetch(songUrl(), { signal: ctrl.signal })).arrayBuffer();
+    const sep = await separateStems(bytes, { mix: song.full, mixRate: song.rate, bpm: tl.bpm, offsetMs: tl.beatOffsetMs || 0, signal: ctrl.signal, onProgress: p => { Object.assign(job, p); update(); } });
+    if (gone) return false;
     applyStems(sep.analysis, "htdemucs_6s", sep.drums);
     return stemsPresent().length > 0;
   } catch (e) {
-    if (e.name !== "AbortError") toast(`Couldn't separate the instruments: ${e.message}`, { kind: "error", timeout: 10000 });
+    if (e.name !== "AbortError" && !gone) toast(`Couldn't separate the instruments: ${e.message}`, { kind: "error", timeout: 10000 });
     return false;
-  } finally { sepJob = null; renderInstPanel(); }
+  } finally { if (sepJob === job) sepJob = null; renderInstPanel(); } })());
 }
 // what the lights follow (stems-analysis.js analyze()); kept with the show (the audio itself isn't).
 // drums: { rate, x } the drum track, when it was separated here: kept this visit, to find its hits again if the beat grid changes
@@ -1913,7 +2058,7 @@ function applyStems(a, model, drums = null) {
     const old = t.hits || {};
     const kept = { kick: old.kick || [], snare: old.snare || [], hat: old.hat || [], accent: old.accent || [] };
     t.hits = { ...kept, ...a.hits, song: old.song || "", ...(a.hits.kick ? { source: "stems" } : {}) };
-  });
+  }, { undoable: false });
   stemByteCache.clear();
   drawWave(); renderInspector();
   toast(`Instruments: ${a.present.map(n => STEM_LABELS[n]).join(", ")}`, { kind: "success" });
@@ -1921,9 +2066,12 @@ function applyStems(a, model, drums = null) {
 
 // ------------------------------------------------------------------ saving
 const saveSoon = debounce(() => saveNow(), 700);
+// → when it's done; a save in flight is waited for, then what changed since is saved too
 async function saveNow() {
-  if (!dirty || saving) return;
+  while (saving && savePromise) await savePromise;
+  if (!dirty || gone) return;
   saving = true; renderSaveState();
+  let doneSaving; savePromise = new Promise(r => { doneSaving = r; });
   const sent = JSON.stringify(tl);
   try {
     const r = await api.shows.saveTimeline(show.id, tl, base);
@@ -1934,8 +2082,8 @@ async function saveNow() {
     saveError = e.status === 409 && e.data?.updatedAt ? "changed elsewhere" : e.message;
     if (e.status === 409 && e.data?.updatedAt) toast("This timeline was changed in another window.", { kind: "error", timeout: 0, action: { label: "Load theirs", onClick: () => reloadShow() } });
   } finally {
-    saving = false; renderSaveState();
-    if (dirty && !saveError) saveSoon();
+    saving = false; savePromise = null; doneSaving(); renderSaveState();
+    if (dirty && !saveError && !gone) saveSoon();
   }
 }
 function renderSaveState() {
@@ -1945,9 +2093,11 @@ function renderSaveState() {
   el.classList.toggle("warn", !!saveError);
 }
 async function reloadShow() {
-  try { const s = await api.shows.get(show.id); setShow(s); dirty = false; saveError = null; undoStack = []; redoStack = []; sel.clear(); selSection = null; renderLanes(); renderSections(); layout(); renderInspector(); renderSaveState(); renderUndo(); }
+  try { const s = await api.shows.get(show.id); setShow(s); dirty = false; saveError = null; clearHistory(); sel.clear(); selSection = null; renderLanes(); renderSections(); layout(); renderInspector(); renderSaveState(); }
   catch (e) { toast(e.message, { kind: "error" }); }
 }
+// another copy of the timeline was taken (theirs): the undo steps were made on ours, and would bring it back over theirs
+function clearHistory() { undoStack = []; redoStack = []; mergeKey = null; histSeq++; renderUndo(); }
 addEventListener("beforeunload", e => { if (dirty) { saveNow(); e.preventDefault(); e.returnValue = ""; } });
 
 // ------------------------------------------------------------------ keys
@@ -1989,29 +2139,39 @@ addEventListener("keydown", e => {
 // ------------------------------------------------------------------ live updates
 subscribe("player", setPlayer);
 subscribe("shows", async ev => {
-  if (!show || ev?.id !== show.id) return;
+  if (!show || gone || ev?.id !== show.id) return;
   if (ev.deleted) { fail("This show was deleted.", true); return; }
+  // our own save: the event names the version we have (once the save in flight is back): nothing to fetch
+  if (saving && savePromise && ev.updatedAt) await savePromise;
+  if (ev.updatedAt && ev.updatedAt === base) return;
   try {
     const s = await api.shows.get(show.id);
-    if (s.updatedAt === base) return;
+    if (gone || s.updatedAt === base) return;
     if (JSON.stringify(s.timeline) === baseTl) { adopt(s); return; }   // its song, controllers or name changed, not the timeline
     const tlChanged = JSON.stringify(s.timeline) !== JSON.stringify(tl);
     const outsChanged = JSON.stringify(s.outputs) !== JSON.stringify(show.outputs);
     const songChanged = s.audio?.uploadedAt !== show.audio?.uploadedAt;
-    if (dirty || saving) { if (outsChanged || songChanged) { show = { ...show, outputs: s.outputs, audio: s.audio, name: s.name }; if (outsChanged) renderLanes(); if (songChanged) loadSong(); } return; }
+    if (dirty || saving) { if (outsChanged || songChanged) { show = { ...show, outputs: s.outputs, audio: s.audio, name: s.name }; if (outsChanged) { renderLanes(); layout(); } if (songChanged) loadSong(); } return; }
     const groupsChanged = JSON.stringify([s.timeline.groups || [], s.timeline.props || []]) !== JSON.stringify([tl.groups || [], tl.props || []]);
     setShow(s);
-    if (outsChanged || groupsChanged) renderLanes(); else if (tlChanged) { for (const l of lanes.values()) l.renderer?.setTimeline(tl); renderCues(); }
+    // their timeline now: undoing ours would bring it back over theirs (and save that)
+    if (tlChanged) {
+      const had = undoStack.length || redoStack.length;
+      clearHistory();
+      if (had) toast("This timeline was changed in another window: you have theirs now (your undo history was cleared).", { timeout: 8000 });
+    }
+    if (outsChanged || groupsChanged) renderLanes(); else if (tlChanged) { for (const l of lanes.values()) l.renderer?.setTimeline(tl); cueMapFor = null; renderCues(); }
     renderSections();
     if (songChanged) loadSong();
     layout(); renderInspector();
+    if (mode === "idle") drawStage(true);
   } catch {}
 });
-subscribe("controllers", ev => { if (ev?.controllers) { controllers = ev.controllers; if (show) renderLanes(); } });
+subscribe("controllers", ev => { if (ev?.controllers) { controllers = ev.controllers; if (show && !gone) { renderLanes(); layout(); } } });
 subscribe("hello", () => { if (show) api.player.status().then(setPlayer).catch(() => {}); });
 
 // for e2e tests
 window.__timeline = { get tl() { return tl; }, get sel() { return [...sel]; }, get playhead() { return playhead; }, get mode() { return mode; }, get dirty() { return dirty || saving; },
-  get z() { return z; }, lanes, follower, get song() { return song; }, findBeats: () => findBeats(), get house() { return house; }, get stage() { return stageMode; } };
+  get z() { return z; }, get undoDepth() { return undoStack.length; }, get looping() { return looping; }, lanes, follower, get song() { return song; }, findBeats: () => findBeats(), get house() { return house; }, get stage() { return stageMode; } };
 
 load();

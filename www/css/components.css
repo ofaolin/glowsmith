@@ -365,12 +365,14 @@ dialog.dialog.sheet[open] { animation: sheet-in var(--t) var(--ease); }
 [data-tip] { position: relative; }
 @media (hover: hover) {
   [data-tip]:hover::after, [data-tip]:focus-visible::after {
-    content: attr(data-tip); position: absolute; z-index: 60; left: 50%; bottom: calc(100% + 8px); transform: translateX(-50%);
+    content: attr(data-tip); position: absolute; z-index: 60; left: 50%; bottom: calc(100% + 8px); transform: translateX(calc(-50% + var(--tip-dx, 0px)));
     padding: 6px 9px; border-radius: var(--r-sm); background: var(--surface-tip); border: 1px solid var(--line-strong);
     color: var(--tip-fg); font: 500 var(--fs-xs)/1.35 var(--font); white-space: nowrap; pointer-events: none;
     box-shadow: 0 4px 16px #0009; animation: tip-in var(--t-fast) var(--ease) .35s both;
   }
   [data-tip][data-tip-pos=bottom]:hover::after, [data-tip][data-tip-pos=bottom]:focus-visible::after { bottom: auto; top: calc(100% + 8px); }
+  /* ui.js placeTip(): no room above it */
+  [data-tip].tip-below:hover::after, [data-tip].tip-below:focus-visible::after { bottom: auto; top: calc(100% + 8px); }
   [data-tip][data-tip-pos=left]:hover::after, [data-tip][data-tip-pos=left]:focus-visible::after { left: auto; right: 0; transform: none; }
   [data-tip][data-tip-pos=start]:hover::after, [data-tip][data-tip-pos=start]:focus-visible::after { left: 0; transform: none; }
   /* long tips wrap instead of running off the screen */
@@ -382,11 +384,13 @@ dialog.dialog.sheet[open] { animation: sheet-in var(--t) var(--ease); }
 .info-tip:hover, .info-tip:focus-visible { opacity: 1; }
 /* touch screens have no hover: a tap (focus) shows an info tip */
 @media (hover: none) {
+  /* centred over the (i), then kept on screen by ui.js placeTip() (--tip-dx sideways, .tip-below under it) */
   .info-tip:focus::after {
-    content: attr(data-tip); position: absolute; z-index: 60; right: 0; bottom: calc(100% + 8px); width: max-content; max-width: min(260px, 80vw);
+    content: attr(data-tip); position: absolute; z-index: 60; left: 50%; bottom: calc(100% + 8px); transform: translateX(calc(-50% + var(--tip-dx, 0px))); width: max-content; max-width: min(260px, 80vw);
     padding: 6px 9px; border-radius: var(--r-sm); background: var(--surface-tip); border: 1px solid var(--line-strong);
     color: var(--tip-fg); font: 500 var(--fs-xs)/1.35 var(--font); white-space: normal; text-align: left; pointer-events: none; box-shadow: 0 4px 16px #0009;
   }
+  .info-tip.tip-below:focus::after { bottom: auto; top: calc(100% + 8px); }
 }
 
 /* ============================ forms ============================ */

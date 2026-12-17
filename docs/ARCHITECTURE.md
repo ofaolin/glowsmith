@@ -992,6 +992,13 @@ Cue = { …, controllerId: controller id | prop id | group id | "all",
   cset?: { name, colors: ["#rrggbb", …] } }      // the color set its colors came from (1-12 colors): another effect gets them too
 ```
 
+- **Undo** keeps the editor's own changes only (cues, groups, props, sections,
+  settings), not the song's analysis (energy, stems, notes, hits, chords: those
+  stay current), about 40 MB of history at most; a timeline taken in from
+  another window clears it (with a toast when there was some). *Try another*
+  undoes the build only while it's still the last change, else it builds anew
+  as its own step. Adding, pasting, repeating and building stop at
+  `TL_LIMITS.cues`.
 - **Props** (`www/js/show-props.js`, pure): the things a controller's lights
   are on. Every run of a layout and every named section on the show's
   controllers is a prop with its own lane under its controller (a section under

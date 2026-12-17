@@ -1512,6 +1512,28 @@ export function sliderFill(input) {
 if (typeof document !== "undefined") {
   // the same selector as the filled track in components.css
   document.addEventListener("input", e => { if (e.target.type === "range" && e.target.matches("input.slider, .field input")) sliderFill(e.target); }, { capture: true, passive: true });
+  // a tooltip (components.css [data-tip]) near the edge of the screen, or of its dialog, stays inside it
+  const tipAt = e => { const el = e.target?.closest?.("[data-tip]"); if (el) placeTip(el); };
+  document.addEventListener("focusin", tipAt, { capture: true, passive: true });
+  document.addEventListener("pointerover", tipAt, { capture: true, passive: true });
+}
+
+/** Keeps a tooltip on screen: --tip-dx moves it sideways (it's centred over its element), .tip-below when there's no room above. */
+export function placeTip(el) {
+  if (el.dataset.tipPos) return;   // placed by hand (left, start, bottom)
+  const text = el.dataset.tip || "";
+  if (!text) return;
+  const r = el.getBoundingClientRect(), vw = document.documentElement.clientWidth || innerWidth;
+  const dlg = el.closest("dialog[open]")?.getBoundingClientRect();
+  const lo = Math.max(0, dlg ? dlg.left : 0) + 8, hi = Math.min(vw, dlg ? dlg.right : vw) - 8;
+  // its width: as drawn when it's showing; else as it will be (wrapping at 260 px, or 80% of the screen)
+  let w = parseFloat(getComputedStyle(el, "::after").width);
+  if (!(w > 0)) w = Math.min(el.hasAttribute("data-tip-wrap") ? Math.min(260, vw * 0.8) : Infinity, text.length * 6.6 + 20);
+  w = Math.min(w, hi - lo);
+  const left = r.left + r.width / 2 - w / 2, dx = Math.round(Math.min(Math.max(left, lo), hi - w) - left);
+  el.style.setProperty("--tip-dx", `${dx}px`);
+  const lines = el.hasAttribute("data-tip-wrap") ? Math.ceil(text.length * 6.6 / Math.max(80, w - 18)) : 1;
+  el.classList.toggle("tip-below", r.top - (lines * 17 + 22) < Math.max(0, dlg ? dlg.top : 0));
 }
 
 /** iOS home-screen app: the status bar needs extra room (see base.css .ios-app). */

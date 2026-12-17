@@ -154,7 +154,9 @@ test("produce with my color sets: picked as chips, only their colors; remembered
   await expect(d2.getByRole("group", { name: "Where" }).getByRole("button", { name: "Chorus" })).toHaveAttribute("aria-pressed", "true");
   await d2.getByRole("group", { name: "Your cues" }).getByRole("button", { name: "Keep mine" }).click();
   await d2.getByRole("button", { name: "Build" }).click();
-  await expect(page.locator(".toast", { hasText: "Built 0 cues" })).toBeVisible();   // the chorus is full already
+  // the chorus is full already: nothing built (and no "Try another" for nothing)
+  await expect(page.locator(".toast", { hasText: "Nothing to add" })).toBeVisible();
+  await expect(page.locator(".toast", { hasText: "Nothing to add" }).getByRole("button", { name: "Try another" })).toHaveCount(0);
   expect((await tlOf(page)).cues.length).toBe(tl.cues.length);
   await page.locator(".tle-sec").nth(1).click();
   await insp(page).getByRole("button", { name: "Produce this section" }).click();
