@@ -208,6 +208,19 @@ export function createApp(opts = {}) {
   const music = new MusicCatalog({ log, api: o.musicApi, commonsApi: o.musicCommonsApi, archive: o.musicArchive, plex: plexCfg, ...(o.musicFetch ? { fetch: o.musicFetch } : {}) });
   // a set GLOWSMITH_AUDIO_CMD or a chosen device knows better; tests with fake players have no sound card to look for
   const noSoundCard = () => o.audioCommand || showSettings().device ? null : o.soundDevice ? o.soundDevice() : o.audioPlayers ? null : soundDeviceProblem();
+  // the listen page: when the next scheduled show starts (the next 2 weeks) → { at, name, count } | null
+  const nextScheduledShow = () => {
+    const byId = new Map(stores.schedules.get().schedules.map(x => [x.id, x]));
+    const now = Date.now();
+    for (const u of scheduler.upcoming(14, 400)) {
+      const sc = byId.get(u.scheduleId);
+      if (sc?.action?.type !== "show" || Date.parse(u.at) <= now) continue;
+      const ids = sc.action.shows.filter(id => { try { shows.get(id); return true; } catch { return false; } });
+      if (!ids.length) continue;
+      return { at: u.at, name: shows.get(ids[0]).name, count: ids.length };
+    }
+    return null;
+  };
   const songCommand = (song, startMs) => {
     const cfg = showSettings();
     if (cfg.sound !== "server") return null;
@@ -869,7 +882,8 @@ export function createApp(opts = {}) {
         const cfg = showSettings();
         return ok({ state: st.state === "playing" && sh ? "playing" : st.state === "starting" && sh ? "starting" : "idle",
           name: sh?.name || null, showId: sh?.id || null, positionMs: sh ? st.positionMs : 0, durationMs: sh ? st.durationMs : 0,
-          song: !!sh?.audio, songVersion: sh?.audio?.uploadedAt || null, credit: sh?.audio?.credit || null, next: st.list?.next?.name || null, station: cfg.station || null, at: Date.now() });
+          song: !!sh?.audio, songVersion: sh?.audio?.uploadedAt || null, credit: sh?.audio?.credit || null, next: st.list?.next?.name || null,
+          until: st.list?.untilAt || null, upcoming: nextScheduledShow(), station: cfg.station || null, at: Date.now() });
       }
       if (b === "audio" && seg.length === 3 && isId(c)) {
         // only the song that is playing (or the list's next one)

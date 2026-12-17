@@ -363,7 +363,8 @@ outlet just get WLED's own on/off.
   low-power FM transmitter or speakers into the headphone jack or a USB sound card), or in a browser with
   *Play the song here*; either way it stays within a few hundredths of a second of the lights. *Sound & power*
   can also switch a Home Assistant plug (the transmitter, an amp) on with the show, and sets the FM station shown
-  on the **listen page** (`/listen.html`), where visitors can hear the music on their phones. **Schedules** can
+  on the **listen page** (`/listen.html`), where visitors can hear the music on their phones (and, between shows,
+  see when the next scheduled one starts). **Schedules** can
   play a list of shows, on repeat until a set time, and stop them.
   **Music**: upload your own song, or *Find a song*: search **your own Plex server** (Settings → Music; browse
   an artist or an album), Wikimedia Commons and the Internet Archive (only what's surely free: CC0, public domain,

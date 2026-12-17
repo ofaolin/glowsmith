@@ -293,7 +293,8 @@ POST   /api/player/stop                    → PlayerStatus (also ends a list)
 POST   /api/player/list                    body { shows: [ids], loop?, until?: "HH:MM" } → PlayerStatus: shows one after another
 GET    /api/player/sound                   → { players: ["ffplay", "mpg123"] found on the server, custom: bool, playing, error }
 POST   /api/player/sound-test              body { showId?, player? } → { ok, error?, player, song, show }: 5 s of a song from the server
-GET    /api/listen                         → { state, name, showId, positionMs, durationMs, song: bool, songVersion, credit, next, station, at }
+GET    /api/listen                         → { state, name, showId, positionMs, durationMs, song: bool, songVersion, credit, next, until, upcoming, station, at }
+                                            upcoming: the next scheduled show in 2 weeks { at, name, count } | null; until: a list's end time
 GET    /api/listen/audio/:showId           the song, only while that show plays (or is next in the list); Range requests
                                     (see "Shows")
 
@@ -1230,6 +1231,10 @@ For visitors' phones: polls `GET /api/listen` every second (no SSE, no
 controller details) and plays `GET /api/listen/audio/:show` (only the song
 that's playing) in step with the show, using its round-trip time and the
 same `SongFollower`; a per-phone delay (±50 ms steps) for Bluetooth speakers.
+Between shows it says when the next scheduled one starts (`upcoming`: the next
+occurrence of an enabled schedule that plays shows, in the visitor's words:
+"in 12 minutes", "tonight at 6:00 PM", "Friday at 5:30 PM"), or that none is
+scheduled; while a list plays, what's next and until when.
 Shows the FM station if set, and the song's credit (catalog songs). To open it to visitors outside your network,
 put a reverse proxy in front that passes only `/listen.html`, `/js/listen.js`,
 `/js/show-sync.js`, `/css/`, `/anvil.svg`, `/favicon*` and `/api/listen` (GET);

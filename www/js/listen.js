@@ -36,14 +36,35 @@ async function poll() {
   render();
 }
 
+// when a show starts, in the visitor's own words: "in 12 minutes", "tonight at 6:00 PM", "tomorrow at 5:30 PM", "Friday at 6:00 PM"
+function whenText(iso) {
+  const t = new Date(iso), now = new Date(), mins = Math.round((t - now) / 60000);
+  if (mins < 1) return "any moment now";
+  if (mins < 60) return `in ${mins} minute${mins === 1 ? "" : "s"}`;
+  const time = t.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const day = d => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const days = Math.round((day(t) - day(now)) / 86400000);
+  if (days === 0) return `${t.getHours() >= 17 ? "tonight" : "today"} at ${time}`;
+  if (days === 1) return `tomorrow at ${time}`;
+  if (days < 7) return `${t.toLocaleDateString([], { weekday: "long" })} at ${time}`;
+  return `${t.toLocaleDateString([], { weekday: "long", month: "long", day: "numeric" })} at ${time}`;
+}
+const untilText = iso => new Date(iso).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+
 function render() {
   const playing = st?.state === "playing", starting = st?.state === "starting";
   $("[data-station]").hidden = !st?.station;
   $("[data-station]").textContent = st?.station ? `Tune your radio to ${st.station}, or listen here.` : "";
   $(".show-eq").classList.toggle("is-on", playing && wanted);
-  $("[data-name]").textContent = st?.state === "offline" ? "Can't reach the show right now" : playing || starting ? st.name : "Nothing playing right now";
-  $("[data-sub]").textContent = st?.state === "offline" ? "Trying again…" : starting ? "Starting…" : playing ? (st.song ? (wanted ? (song.blocked ? "Tap Listen to start the sound" : "Playing with the lights") : "Tap Listen to hear the music") : "This show has no music")
-    : st?.next ? `Next: ${st.next}` : "The music starts with the next show. Leave this page open.";
+  const up = st?.upcoming;
+  $("[data-name]").textContent = st?.state === "offline" ? "Can't reach the show right now" : playing || starting ? st.name
+    : st?.next ? `Next: ${st.next}` : up ? `The next show starts ${whenText(up.at)}` : "No show is scheduled right now";
+  const extra = [st?.next ? `next: ${st.next}` : "", st?.until ? `shows until ${untilText(st.until)}` : ""].filter(Boolean).join(" · ");
+  $("[data-sub]").textContent = st?.state === "offline" ? "Trying again…" : starting ? "Starting…"
+    : playing ? `${st.song ? (wanted ? (song.blocked ? "Tap Listen to start the sound" : "Playing with the lights") : "Tap Listen to hear the music") : "This show has no music"}${extra ? ` · ${extra}` : ""}`
+    : st?.next ? "The music starts with it. Leave this page open."
+    : up ? `${up.count > 1 ? `${up.count} shows, starting with “${up.name}”` : `“${up.name}”`}. Leave this page open: the music starts with it.`
+    : "Check back later: the music plays here when a show is on.";
   const p = $(".listen-progress");
   p.hidden = !playing;
   if (playing) p.style.setProperty("--p", `${(position() / st.durationMs) * 100}%`);
@@ -88,6 +109,7 @@ document.querySelectorAll("[data-nudge]").forEach(b => b.onclick = () => {
 });
 setInterval(poll, 1000);
 setInterval(() => { song.sync(); if (st?.state === "playing") render(); }, 250);
+setInterval(() => { if (st?.upcoming && st.state === "idle") render(); }, 20000);   // "in 12 minutes" counts down
 poll();
 
 // for e2e tests

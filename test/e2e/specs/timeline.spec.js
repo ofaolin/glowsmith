@@ -243,7 +243,12 @@ test("listen page: the station, and the song follows the show on a phone", async
   const p = await newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   await p.goto("/listen.html");
   await expect(p.getByText("Tune your radio to 88.1 FM, or listen here.")).toBeVisible();
-  await expect(p.getByText("Nothing playing right now")).toBeVisible();
+  // nothing playing: when the next show starts (a schedule above plays one), or that none is scheduled
+  const up = (await stack.api("GET", "/api/listen")).upcoming;
+  if (up) {
+    await expect(p.locator("[data-name]")).toHaveText(/^The next show starts (in \d+ minutes?|today at|tonight at|tomorrow at)/);
+    await expect(p.locator("[data-sub]")).toContainText(up.name);
+  } else await expect(p.locator("[data-name]")).toHaveText("No show is scheduled right now");
   await stack.api("POST", `/api/shows/${showId}/play`, { startMs: 1000 });
   await expect(p.getByText("Winter Beat")).toBeVisible();
   await p.getByRole("button", { name: "Listen here" }).click();

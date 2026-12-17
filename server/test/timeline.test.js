@@ -292,6 +292,19 @@ test("listen API: only the playing show, without controller details", async t =>
   assert.equal((await request(s.base, `/api/listen/audio/${other.id}`)).status, 404, "only the song that plays");
   assert.equal((await api(s.base, "/api/listen", "POST", {})).status, 405);
   await api(s.base, "/api/player/stop", "POST", {});
+  // when the next show starts: nothing scheduled, then a nightly show (the next time it fires)
+  assert.equal((await api(s.base, "/api/listen")).json().upcoming, null);
+  await api(s.base, "/api/schedules", "POST", { name: "Porch light", controllers: [ca.id], trigger: { type: "time", time: "17:00" }, action: { type: "power", on: true } });
+  assert.equal((await api(s.base, "/api/listen")).json().upcoming, null, "only schedules that play shows");
+  r = await api(s.base, "/api/schedules", "POST", { name: "Nightly", trigger: { type: "time", time: "18:30" }, action: { type: "show", shows: [show.id, other.id], loop: true, until: "22:00" } });
+  assert.equal(r.status, 201, r.text());
+  const up = (await api(s.base, "/api/listen")).json().upcoming;
+  assert.deepEqual([up.name, up.count], ["Sing", 2]);
+  const at = new Date(up.at);
+  assert.ok(at > Date.now() && at - Date.now() <= 24 * 3600e3 + 60e3, up.at);
+  assert.deepEqual([at.getHours(), at.getMinutes()], [18, 30]);
+  await api(s.base, `/api/schedules/${r.json().id}`, "PATCH", { enabled: false });
+  assert.equal((await api(s.base, "/api/listen")).json().upcoming, null, "a schedule that's off");
 });
 
 test("schedules: play shows (no lights to pick), stop the show; deleting a show updates them", async t => {
