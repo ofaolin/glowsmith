@@ -116,7 +116,7 @@ test("bad requests never crash the server", async () => {
   const r1 = await request(studio.base, "/api/controllers", { method: "POST", body: "{nope", headers: { "content-type": "application/json" } });
   assert.equal(r1.status, 400);
   assert.match(r1.json().error, /not valid JSON/);
-  const r2 = await request(studio.base, "/api/controllers", { method: "POST", body: Buffer.alloc(300 * 1024, 32) });
+  const r2 = await request(studio.base, "/api/controllers", { method: "POST", body: Buffer.alloc(300 * 1024, 32), headers: { "content-type": "application/json" } });
   assert.equal(r2.status, 413);
   // same without a content-length (chunked)
   const r3 = await new Promise((resolve, reject) => {

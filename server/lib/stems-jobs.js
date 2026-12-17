@@ -16,7 +16,12 @@ import { Worker } from "node:worker_threads";
 import { HttpError } from "./http-util.js";
 import { STEM_MODEL } from "./stems.js";
 
-export const STEM_JOB_LIMITS = { maxSeconds: 30 * 60, maxQueued: 4, keepMs: 10 * 60 * 1000, minMemory: 3.5 * 1024 ** 3 };
+// minMemory: the least a server can have at all. roomyMemory / minFree: a separation takes ~3 GB on top of
+// everything else. With 6 GB or more that's there (the system gives back its file cache, which macOS and Linux
+// count as used, so their "free" figure says little there); below that (a 4 GB Pi) it is only when that much is
+// free when the song starts, or the separator (and maybe the show) would be killed for memory.
+// busyThreads: the cores a separation gets while a show plays, so the show's frames keep their time.
+export const STEM_JOB_LIMITS = { maxSeconds: 30 * 60, maxQueued: 4, keepMs: 10 * 60 * 1000, minMemory: 3.5 * 1024 ** 3, roomyMemory: 6 * 1024 ** 3, minFree: 3.5 * 1024 ** 3, busyThreads: 2 };
 const WORKER = new URL("./stems-worker.js", import.meta.url);
 
 /** the real thing: a worker thread over the cached model. → Promise<result>; onProgress(p); signal ends the thread */
@@ -39,9 +44,9 @@ export function workerRunner({ dir, pcm, channels, bpm, offsetMs, threads }, onP
 
 export class StemJobs {
   // assets: a StemAssets (lib/stems.js); runner: (input, onProgress, signal) → Promise<result> (tests: a fake);
-  // totalMem: the computer's memory (tests)
-  constructor({ assets, runner = workerRunner, log, totalMem = os.totalmem(), threads = Math.max(1, Math.min(8, (os.availableParallelism?.() || os.cpus().length) - 1)), limits = {} } = {}) {
-    this.assets = assets; this.runner = runner; this.log = log; this.totalMem = totalMem; this.threads = threads;
+  // totalMem / freeMem(): the computer's memory (tests); busy(): a show is playing (fewer threads then)
+  constructor({ assets, runner = workerRunner, log, totalMem = os.totalmem(), freeMem = () => os.freemem(), busy = () => false, threads = Math.max(1, Math.min(8, (os.availableParallelism?.() || os.cpus().length) - 1)), limits = {} } = {}) {
+    this.assets = assets; this.runner = runner; this.log = log; this.totalMem = totalMem; this.freeMem = freeMem; this.busy = busy; this.threads = threads;
     this.limits = { ...STEM_JOB_LIMITS, ...limits };
     this.jobs = new Map();     // id → job
     this.queue = [];           // ids waiting
@@ -52,15 +57,25 @@ export class StemJobs {
     if (this.totalMem < this.limits.minMemory) return `this server has ${(this.totalMem / 1024 ** 3).toFixed(1)} GB of memory; separating a song needs about 3.5 GB`;
     return null;
   }
-  start(pcm, { rate, channels, bpm = null, offsetMs = 0 }) {
+  /** whether a song of `bytes` bytes would be taken, before any of it is read (throws the reason) */
+  admit({ rate, channels, bytes }) {
     const why = this.unable();
     if (why) throw new HttpError(507, `Can't separate instruments here: ${why}. Use Chrome or Edge on a computer (it separates the song itself).`);
     if (rate !== STEM_MODEL.sampleRate) throw new HttpError(400, `send the song at ${STEM_MODEL.sampleRate} Hz`);
     if (channels !== 1 && channels !== 2) throw new HttpError(400, "send 1 or 2 channels");
-    const frames = Math.floor(pcm.length / 2 / channels);
-    if (!frames || pcm.length % (2 * channels)) throw new HttpError(400, "that isn't 16-bit PCM");
+    if (!Number.isInteger(bytes) || bytes < 0) throw new HttpError(411, "send the song's length (Content-Length)");
+    const frames = Math.floor(bytes / 2 / channels);
+    if (!frames || bytes % (2 * channels)) throw new HttpError(400, "that isn't 16-bit PCM");
     if (frames > this.limits.maxSeconds * rate) throw new HttpError(413, `songs up to ${this.limits.maxSeconds / 60} minutes`);
     if (this.queue.length >= this.limits.maxQueued) throw new HttpError(503, "the server is separating other songs: try again in a few minutes");
+    if (this.totalMem < this.limits.roomyMemory) {
+      const free = this.freeMem();
+      if (free < this.limits.minFree) throw new HttpError(503, `the server is short of memory right now (${(free / 1024 ** 3).toFixed(1)} GB free; separating needs about ${(this.limits.minFree / 1024 ** 3).toFixed(1)} GB): try again later, or use Chrome or Edge on a computer`);
+    }
+    return frames;
+  }
+  start(pcm, { rate, channels, bpm = null, offsetMs = 0 }) {
+    const frames = this.admit({ rate, channels, bytes: pcm.length });
     this.#sweep();
     const id = crypto.randomBytes(6).toString("hex");
     const job = { id, state: "waiting", done: 0, total: Math.ceil(frames / Math.floor(STEM_MODEL.segment * 3 / 4)), etaMs: null, created: Date.now(), finished: null,
@@ -109,7 +124,8 @@ export class StemJobs {
       for (const a of this.assets.assets) if (a.server || a.name === STEM_MODEL.file) await this.assets.ensure(a.name);
       if (j.ac.signal.aborted) return;
       j.state = "loading";
-      const result = await this.runner({ dir: this.assets.dir, ...j.input, threads: this.threads }, p => {
+      const threads = this.busy() ? Math.min(this.limits.busyThreads, this.threads) : this.threads;
+      const result = await this.runner({ dir: this.assets.dir, ...j.input, threads }, p => {
         if (j.ac.signal.aborted) return;
         if (p.phase === "separate") { j.state = "separating"; j.done = p.done; j.total = p.total; j.etaMs = p.etaMs ?? null; }
         else if (p.phase === "listen") { j.state = "listening"; j.etaMs = null; }

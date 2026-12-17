@@ -12,8 +12,10 @@ const REPEAT_KEY = "glowsmith:showRepeat", LISTEN_KEY = "glowsmith:showListen", 
 const SHOWN = 6;
 const ls = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch {} return null; };
 const mmss = ms => { const s = Math.max(0, Math.round(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
-const lengthOf = s => s.kind === "timeline" ? s.timeline?.durationMs || 0 : s.sequence?.durationMs || 0;
-const missing = s => (s.kind === "timeline" ? !s.timeline?.cues?.length : !s.sequence) ? (s.kind === "timeline" ? "No cues yet" : "No sequence yet") : !s.outputs?.length ? "No controllers" : null;
+// the list's shows are summaries (api.shows.list: no timeline; durationMs, cueCount)
+const lengthOf = s => s.durationMs || 0;
+const missing = s => (s.kind === "timeline" ? !s.cueCount : !s.sequence) ? (s.kind === "timeline" ? "No cues yet" : "No sequence yet") : !s.outputs?.length ? "No controllers" : null;
+const songUrl = s => s?.audio ? api.shows.audioUrl(s.id, s.audio.uploadedAt) : null;
 
 export function showsCard(el, { soundFromServer = () => false } = {}) {
   let shows = null, player = { state: "idle" }, playerAt = 0;
@@ -22,7 +24,7 @@ export function showsCard(el, { soundFromServer = () => false } = {}) {
   const playingShow = () => player.state === "playing" && player.mode === "show" ? shows?.find(x => x.id === player.showId) : null;
   const song = new SongFollower({
     position: () => listening() && playingShow()?.audio ? position() : null,
-    url: () => { const s = playingShow(); return s?.audio ? api.shows.audioUrl(s.id) : null; },
+    url: () => songUrl(playingShow()),
     delayMs: () => +ls(DELAY_KEY) || 0,
     onBlocked: () => render(),
   });
@@ -61,8 +63,9 @@ export function showsCard(el, { soundFromServer = () => false } = {}) {
     t.textContent = `${mmss(p)} / ${mmss(player.durationMs || 0)}`;
     bar.style.width = `${player.durationMs ? Math.min(100, 100 * p / player.durationMs) : 0}%`;
   }
-  const unlock = s => { if (listening() && s?.audio) song.unlock(api.shows.audioUrl(s.id)); };
-  const setPlayer = p => { const was = player; player = p; playerAt = performance.now(); if (was.state !== p.state || was.showId !== p.showId || was.list?.index !== p.list?.index || was.mode !== p.mode) render(); song.sync(); };
+  const unlock = s => { if (listening() && s?.audio) song.unlock(songUrl(s)); };
+  // replaced: a later play or stop overtook this request; its own state comes by SSE
+  const setPlayer = p => { if (!p || p.replaced) return; const was = player; player = p; playerAt = performance.now(); if (was.state !== p.state || was.showId !== p.showId || was.list?.index !== p.list?.index || was.mode !== p.mode) render(); song.sync(); };
   el.addEventListener("click", ev => {
     const b = ev.target.closest("button"); if (!b) return;
     if (b.dataset.play) {
@@ -85,10 +88,29 @@ export function showsCard(el, { soundFromServer = () => false } = {}) {
     if (e.target.checked) { const s = playingShow(); if (s) unlock(s); }
     song.sync(true); render();
   });
-  const load = () => api.shows.list().then(r => { shows = r.shows; render(); }).catch(() => {});
+  let loading = null, loadedAt = 0;
+  const load = () => loading ||= api.shows.list().then(r => { shows = r.shows; loadedAt = performance.now(); render(); }).catch(() => {}).finally(() => { loading = null; });
+  // one show changed: only its row (a save in the timeline editor sends one of these every few seconds)
+  subscribe("shows", async ev => {
+    if (!shows || !ev) return;
+    if (ev.order) {
+      const by = new Map(shows.map(x => [x.id, x]));
+      if (ev.order.length === shows.length && ev.order.every(id => by.has(id))) { shows = ev.order.map(id => by.get(id)); render(); }
+      else load();
+      return;
+    }
+    if (ev.deleted) { shows = shows.filter(x => x.id !== ev.id); render(); return; }
+    if (!ev.id || (ev.updatedAt && shows.find(x => x.id === ev.id)?.updatedAt === ev.updatedAt)) return;
+    try {
+      const s = await api.shows.summary(ev.id);
+      const i = shows.findIndex(x => x.id === s.id);
+      if (i >= 0) { if (shows[i].updatedAt > s.updatedAt) return; shows = shows.map((x, j) => j === i ? s : x); } else shows = [...shows, s];
+      render();
+    } catch (e) { if (e.status === 404) { shows = shows.filter(x => x.id !== ev.id); render(); } }
+  });
   subscribe("player", setPlayer);
-  subscribe("shows", () => load());
-  subscribe("hello", () => { load(); api.player.status().then(setPlayer).catch(() => {}); });
+  // (re)connected: what changed meanwhile. Not again right after the first load (the first "hello" comes with it)
+  subscribe("hello", () => { if (!loading && performance.now() - loadedAt > 3000) load(); api.player.status().then(setPlayer).catch(() => {}); });
   load(); api.player.status().then(setPlayer).catch(() => {});
   setInterval(() => { song.sync(); tick(); }, 250);
   return { render };

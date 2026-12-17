@@ -231,6 +231,7 @@ Scenes, playlists and custom effects you save in the Forge live **on each contro
 | `WLED_HOST` | none | optional, v1 compatibility: on first start with no controllers, adds one named "WLED" at this address |
 | `HA_URL`, `HA_TOKEN` | none | optional: Home Assistant URL and long-lived token, used when no Home Assistant settings are saved yet |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` |
+| `ALLOWED_HOSTS` | none | extra names Glowsmith may be opened by, comma-separated (`lights.example.com, .example.org`: a leading `.` allows everything under it). Without it only IP addresses, `localhost`, one-word names and names ending in `.local`, `.lan`, `.home`, `.home.arpa`, `.internal` or `.ts.net` are answered (this blocks DNS-rebinding attacks); needed behind a reverse proxy or your own domain. Not used by the listen port |
 | `LISTEN_PORT` | none | optional: the listen page alone on this port (and nothing else of Glowsmith), for a tunnel to publish: see [The listen page from outside](#the-listen-page-from-outside) |
 
 ### Troubleshooting

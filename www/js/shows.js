@@ -43,6 +43,7 @@ main.insertAdjacentHTML("beforeend", `
 const $ = s => main.querySelector(s);
 
 let shows = [], controllers = [], status = {}, player = { state: "idle" }, playerAt = 0, loaded = false, settings = null, devices = [];
+let loadedAt = 0;
 let sheet = null;             // the open settings sheet: { id, render, dialog }
 
 const ctlName = id => controllers.find(c => c.id === id)?.name || "Removed controller";
@@ -58,7 +59,7 @@ async function load() {
     shows = s.shows; controllers = c.controllers.slice().sort((a, b) => (a.order ?? 0) - (b.order ?? 0)); status = st || {};
     if (se) settings = se;
     if (p) setPlayer(p);
-    loaded = true;
+    loaded = true; loadedAt = performance.now();
     renderList(); renderNow();
   } catch (e) {
     $("#list").setAttribute("aria-busy", "false");
@@ -69,9 +70,17 @@ async function load() {
 }
 
 // ------------------------------------------------------------------ what a show needs before it plays
-const lengthOf = s => s.kind === "timeline" ? s.timeline?.durationMs || 0 : s.sequence?.durationMs || 0;
+// `shows` holds summaries (api.shows.list: no timeline, its counts instead); a whole show (a save's answer) is summarized
+function summarize(s) {
+  if (!s || "cueCount" in s) return s;
+  const { timeline: tl, ...rest } = s;
+  return { ...rest, durationMs: (tl ? tl.durationMs : s.sequence?.durationMs) || 0, cueCount: tl?.cues?.length || 0,
+    cueControllers: tl?.cues?.length ? new Set(tl.cues.map(c => c.controllerId)).size : 0, bpm: tl?.bpm ?? null };
+}
+const lengthOf = s => s.durationMs || 0;
+const songUrl = s => s?.audio ? api.shows.audioUrl(s.id, s.audio.uploadedAt) : null;
 function missing(s) {
-  if (s.kind === "timeline" ? !s.timeline?.cues.length : !s.sequence) return s.kind === "timeline" ? "No cues yet" : "No sequence yet";
+  if (s.kind === "timeline" ? !s.cueCount : !s.sequence) return s.kind === "timeline" ? "No cues yet" : "No sequence yet";
   if (!s.outputs.length) return "No controllers";
   return null;
 }
@@ -222,9 +231,9 @@ function openSettings(id) {
   st.render = () => {
     const s = show();
     if (!s) { d.close(); return; }
-    const tl = s.kind === "timeline" ? s.timeline : null, seq = s.sequence, au = s.audio, cr = au?.credit;
+    const tl = s.kind === "timeline", seq = s.sequence, au = s.audio, cr = au?.credit;
     const mismatch = seq?.media && au?.name && !cr && seq.media.toLowerCase() !== au.name.toLowerCase();
-    const nCues = tl?.cues.length || 0;
+    const nCues = s.cueCount || 0;
     const focus = document.activeElement && d.contains(document.activeElement) ? document.activeElement.getAttribute("data-f") : null;
     const scroll = d.querySelector(".dialog-body")?.scrollTop || 0;
     d.innerHTML = `
@@ -251,7 +260,7 @@ function openSettings(id) {
 
         ${tl ? `<section class="pl-sec" aria-labelledby="st-tl">
           <h3 class="px-label" id="st-tl">Timeline</h3>
-          <p class="small">${nCues ? `${nCues === 1 ? "1 cue" : nCues + " cues"} on ${new Set(tl.cues.map(c => c.controllerId)).size} of ${s.outputs.length} controllers · ${mmss(tl.durationMs)}${tl.bpm ? ` · ${Math.round(tl.bpm)} BPM` : ""}` : "No cues yet."}</p>
+          <p class="small">${nCues ? `${nCues === 1 ? "1 cue" : nCues + " cues"} on ${s.cueControllers} of ${s.outputs.length} controllers · ${mmss(s.durationMs)}${s.bpm ? ` · ${Math.round(s.bpm)} BPM` : ""}` : "No cues yet."}</p>
           <div class="row wrap"><a class="btn btn-sm btn-primary" href="timeline.html?s=${encodeURIComponent(s.id)}" data-edit>${icon("wave")}<span>${nCues ? "Edit timeline" : "Start the timeline"}</span></a></div>
         </section>` : `<section class="pl-sec" aria-labelledby="st-seq">
           <h3 class="px-label" id="st-seq">Sequence</h3>
@@ -316,6 +325,7 @@ function openSettings(id) {
 
 // ------------------------------------------------------------------ actions
 function changed(show) {
+  show = summarize(show);
   if (show?.id) { const i = shows.findIndex(x => x.id === show.id); if (i >= 0) shows[i] = show; else shows.push(show); }
   renderList();
   if (sheet && (!show?.id || show.id === sheet.id)) sheet.render();
@@ -397,6 +407,7 @@ async function stop() {
 
 // ------------------------------------------------------------------ the player bar
 function setPlayer(p) {
+  if (!p || p.replaced) return;   // a later play or stop overtook that request: its state comes by SSE
   const was = player;
   player = p; playerAt = performance.now();
   if (was.state !== p.state || was.showId !== p.showId || was.mode !== p.mode || !!was.list !== !!p.list || was.list?.next?.showId !== p.list?.next?.showId) { renderList(); sheet?.render(); }
@@ -464,7 +475,7 @@ const delayMs = () => { try { return +localStorage.getItem(DELAY_KEY) || 0; } ca
 const playingShow = () => player.state === "playing" && player.mode === "show" ? shows.find(x => x.id === player.showId) : null;
 const song = new SongFollower({
   position: () => listening() && playingShow()?.audio ? position() : null,
-  url: () => { const s = playingShow() || shows.find(x => x.id === player.showId); return s?.audio ? api.shows.audioUrl(s.id) : null; },
+  url: () => songUrl(playingShow() || shows.find(x => x.id === player.showId)),
   delayMs,
   onBlocked: () => renderNow(),
 });
@@ -487,7 +498,7 @@ function bindListen(el) {
   if (ub) ub.onclick = () => { song.unlock(); syncAudio(true); renderNow(); };
 }
 // browsers only start sound from a click: start (and pause) it now so later syncs can play it
-function unlockAudio(s) { if (s?.audio) song.unlock(api.shows.audioUrl(s.id)); }
+function unlockAudio(s) { if (s?.audio) song.unlock(songUrl(s)); }
 function syncAudio(force = false) { song.sync(force); }
 
 // ------------------------------------------------------------------ sound & power (settings.shows)
@@ -715,7 +726,9 @@ subscribe("shows", async ev => {
     else load();
     return;
   }
-  try { changed(await api.shows.get(ev.id)); } catch {}
+  // a change this page made itself (or already has) isn't fetched again; otherwise just that show, without its timeline
+  if (!ev?.id || (ev.updatedAt && shows.find(x => x.id === ev.id)?.updatedAt === ev.updatedAt)) return;
+  try { const s = await api.shows.summary(ev.id); if (!(shows.find(x => x.id === s.id)?.updatedAt > s.updatedAt)) changed(s); } catch {}
 });
 subscribe("controllers", ev => { if (ev?.controllers) { controllers = ev.controllers.slice().sort((a, b) => (a.order ?? 0) - (b.order ?? 0)); renderList(); sheet?.render(); } });
 subscribe("status", st => {
@@ -724,7 +737,7 @@ subscribe("status", st => {
   status[st.id] = st;
   if (before !== st.info?.leds?.count) { renderList(); sheet?.render(); }
 });
-subscribe("hello", () => { if (loaded) load(); });
+subscribe("hello", () => { if (loaded && performance.now() - loadedAt > 3000) load(); });   // not again right after the first load
 
 // for e2e tests
 window.__shows = { get audio() { return song.audio; }, song, get player() { return player; }, position, get shows() { return shows; } };

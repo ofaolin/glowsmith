@@ -115,8 +115,12 @@ export const api = {
 
   /** music shows: an xLights sequence (.fseq) + its song, streamed to controllers over DDP */
   shows: {
+    /** → { shows: [summary] }: each show without its timeline, plus durationMs, cueCount, cueControllers, bpm (lib/shows.js showSummary) */
     list: async () => ({ shows: arr(await get("/api/shows"), "shows") }),
+    /** the whole show (a timeline show: with its timeline) */
     get: id => get(`/api/shows/${enc(id)}`),
+    /** one show as the list has it (no timeline) */
+    summary: id => get(`/api/shows/${enc(id)}?summary=1`),
     create: body => post("/api/shows", body),
     update: (id, body) => patch(`/api/shows/${enc(id)}`, body),
     remove: id => del(`/api/shows/${enc(id)}`),
@@ -128,7 +132,8 @@ export const api = {
     audioFromCatalog: (id, trackId) => post(`/api/shows/${enc(id)}/audio/catalog`, { trackId }, { timeout: 180000 }),
     /** ids: every show, in the new order */
     reorder: async ids => ({ shows: arr(await post("/api/shows/order", { ids }), "shows") }),
-    audioUrl: id => `/api/shows/${enc(id)}/audio`,
+    /** v: the song's audio.uploadedAt; with it the URL is the song's own (the browser keeps it, a new song gets a new URL) */
+    audioUrl: (id, v) => `/api/shows/${enc(id)}/audio${v ? `?v=${enc(v)}` : ""}`,
     /** can take a while: controllers with an outlet are switched on first */
     play: (id, { startMs = 0, loop = false } = {}) => post(`/api/shows/${enc(id)}/play`, { startMs, loop }, { timeout: 120000 }),
     test: (id, seconds = 10) => post(`/api/shows/${enc(id)}/test`, { seconds }, { timeout: 120000 }),

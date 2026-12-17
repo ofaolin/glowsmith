@@ -12,7 +12,8 @@ import fs from "node:fs";
 import path from "node:path";
 
 export const AUDIO_PLAYERS = ["ffplay", "mpg123"];
-const DEVICE_RE = /^[A-Za-z0-9_:,.=@/-]{1,80}$/;
+// not starting with "-": the name is passed to mpg123 as an argument of its own (it would read as an option)
+const DEVICE_RE = /^(?!-)[A-Za-z0-9_:,.=@/-]{1,80}$/;
 
 /** the player programs found on PATH: { ffplay: "/usr/bin/ffplay", ... } */
 export function findPlayers(envPath = process.env.PATH || "") {
@@ -91,12 +92,13 @@ export function audioCommand({ file, type, startMs = 0 }, cfg = {}, found = {}, 
   }
   const mp3 = type === "audio/mpeg";
   let pick = cfg.player && cfg.player !== "auto" ? cfg.player : null;
+  if (pick && !AUDIO_PLAYERS.includes(pick)) throw new Error(`the player must be ${AUDIO_PLAYERS.join(" or ")}`);
   if (!pick) pick = found.ffplay ? "ffplay" : found.mpg123 && mp3 ? "mpg123" : null;
   if (!pick) {
     if (found.mpg123) throw new Error("mpg123 only plays MP3 files: upload the song as an MP3, or install ffmpeg (ffplay)");
     throw new Error("no sound player on the server: install ffmpeg (for ffplay) or mpg123");
   }
-  if (!found[pick]) throw new Error(`${pick} isn't installed on the server`);
+  if (!Object.hasOwn(found, pick) || !found[pick]) throw new Error(`${pick} isn't installed on the server`);
   if (pick === "mpg123") {
     if (!mp3) throw new Error("mpg123 only plays MP3 files: upload the song as an MP3, or use ffplay");
     const sr = mp3SampleRate(file) || 44100;
@@ -122,7 +124,8 @@ export class AudioOut {
   }
   get playing() { return !!this.proc; }
 
-  /** starts the command; onExit(error|null) when it ends by itself */
+  /** starts the command; onExit(error|null) when it ends by itself. → { stop() }: stops this song only
+   *  (not one started after it, e.g. a show's while a sound test waits to end) */
   start(cmd, { onExit } = {}) {
     this.stop();
     this.error = null; this.name = cmd.name;
@@ -138,6 +141,7 @@ export class AudioOut {
     };
     p.on("error", e => done(e.code === "ENOENT" ? `${cmd.name} isn't installed` : e.message));
     p.on("exit", (code, sig) => done(code && !sig ? explainPlayerError(cmd.name, code, err) : null));
+    return { stop: () => { if (this.proc === p) this.stop(); } };
   }
 
   stop() {

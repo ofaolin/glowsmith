@@ -15,6 +15,8 @@
 // and album); nothing is suggested: an empty search finds nothing.
 // See docs/ARCHITECTURE.md "Music catalog".
 import { Readable } from "node:stream";
+import net from "node:net";
+import dns from "node:dns";
 import { HttpError } from "./http-util.js";
 
 export const MUSIC_API = "https://api.openverse.org/v1";
@@ -46,6 +48,25 @@ const OWNED_RE = new RegExp(`(${STILL_OWNED.join("|")})`, "i");
 export const mayBeOwned = title => OWNED_RE.test(String(title || ""));
 export const isTrackId = id => typeof id === "string" && id.length <= 400 && /^[a-z]+:./.test(id);
 export const licenseName = (l, v) => (LICENSE_NAMES[l] || "CC " + String(l || "").toUpperCase()) + (v && l !== "cc0" && l !== "pdm" && l !== "own" ? " " + v : "");
+
+// a Plex media part's own path (anything else in Plex's answer isn't fetched as it is: the song is converted)
+const PART_KEY_RE = /^\/library\/parts\/\d+\/\d+\/[^?#\\]*$/;
+const partKeyOk = k => typeof k === "string" && PART_KEY_RE.test(k) && !/(^|\/)\.\.?(\/|$)|%2e/i.test(k);
+// where each free source's files may come from (and its API's own site, so a test or mirror setup works)
+const FILE_SITES = { commons: ["wikimedia.org"], archive: ["archive.org"], openverse: ["jamendo.com", "freesound.org", "wikimedia.org", "ccmixter.org"] };
+const siteOf = url => { try { return new URL(url).hostname.toLowerCase().split(".").slice(-2).join("."); } catch { return null; } };
+/** loopback, private, link-local, CGNAT, multicast and reserved addresses: never a catalog's file server */
+export function isPrivateAddress(a) {
+  a = String(a || "").replace(/^\[|\]$/g, "").toLowerCase();
+  const v4 = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(a)?.[1] || (net.isIPv4(a) ? a : null);
+  if (v4) {
+    const [x, y] = v4.split(".").map(Number);
+    return x === 0 || x === 10 || x === 127 || x >= 224 || (x === 169 && y === 254) || (x === 172 && y >= 16 && y <= 31) || (x === 192 && y === 168) || (x === 100 && y >= 64 && y <= 127);
+  }
+  if (!net.isIPv6(a)) return false;
+  return a === "::" || a === "::1" || /^f[cd]/.test(a) || /^fe[89ab]/.test(a) || /^ff/.test(a) || a.startsWith("::ffff:");
+}
+const dnsAll = host => dns.promises.lookup(host, { all: true, verbatim: true }).then(l => l.map(x => x.address));
 
 const plexKey = v => /^\d{1,12}$/.test(String(v ?? "")) ? String(v) : null;
 const str = (v, n = 300) => typeof v === "string" ? v.slice(0, n) : null;
@@ -97,15 +118,20 @@ export function toTrack(r) {
 
 export class MusicCatalog {
   // fetch: injectable (tests); api / commonsApi / archive: base URLs; plex: () => settings.music.plex | null
-  constructor({ fetch: f = globalThis.fetch, api = MUSIC_API, commonsApi = COMMONS_API, archive = ARCHIVE, plex = () => null, log, timeoutMs = 15000 } = {}) {
+  // lookup: host → its addresses, to refuse a file server on this network (default: DNS, with the real fetch only)
+  constructor({ fetch: f = globalThis.fetch, api = MUSIC_API, commonsApi = COMMONS_API, archive = ARCHIVE, plex = () => null, log, timeoutMs = 15000, lookup } = {}) {
     this.fetch = f; this.api = api.replace(/\/$/, ""); this.commonsApi = commonsApi; this.archive = archive.replace(/\/$/, "");
     this.plexCfg = plex; this.log = log; this.timeoutMs = timeoutMs;
+    this.lookup = lookup !== undefined ? lookup : f === globalThis.fetch ? dnsAll : null;
+    const own = { commons: siteOf(this.commonsApi), archive: siteOf(this.archive), openverse: siteOf(this.api) };
+    this.fileSites = Object.fromEntries(Object.entries(FILE_SITES).map(([k, v]) => [k, [...new Set([...v, own[k]].filter(Boolean))]]));
     this.cache = new Map();
   }
 
-  async #get(url, { json = true, headers = {}, what = "the music catalog" } = {}) {
+  // plex: the token goes along, so no redirects (they'd take it to wherever they point)
+  async #get(url, { json = true, headers = {}, what = "the music catalog", plex = false } = {}) {
     let r;
-    try { r = await this.fetch(url, { headers: { Accept: json ? "application/json" : "*/*", "User-Agent": UA, ...headers }, signal: AbortSignal.timeout(this.timeoutMs) }); }
+    try { r = await this.fetch(url, { headers: { Accept: json ? "application/json" : "*/*", "User-Agent": UA, ...headers }, ...(plex ? { redirect: "error" } : {}), signal: AbortSignal.timeout(this.timeoutMs) }); }
     catch (e) { throw new HttpError(502, `couldn't reach ${what}: ${e.cause?.code || e.message}`); }
     if (r.status === 429) throw new HttpError(503, `${what} is busy (too many searches): try again in a minute`);
     if (r.status === 401 || r.status === 403) throw new HttpError(502, `${what} refused the request (${r.status})${what.includes("Plex") ? ": check the token in Settings → Music" : ""}`);
@@ -181,15 +207,55 @@ export class MusicCatalog {
     const track = await this.track(id);
     const isPlex = track.source === "plex";
     const src = isPlex ? track.file : track.file || track.url;
+    const signal = AbortSignal.timeout(180000);
     let r;
-    try { r = await this.fetch(src, { headers: { "User-Agent": UA, ...(isPlex ? this.#plexHeaders() : {}) }, redirect: "follow", signal: AbortSignal.timeout(180000) }); }
-    catch (e) { throw new HttpError(502, `couldn't download the song: ${e.cause?.code || e.message}`); }
+    try {
+      if (isPlex) {
+        this.#onPlex(src);
+        r = await this.fetch(src, { headers: { "User-Agent": UA, ...this.#plexHeaders() }, redirect: "error", signal });
+      } else {
+        // redirects one at a time: each place must be one of the source's file servers, over HTTPS
+        let url = src;
+        for (let hop = 0; ; hop++) {
+          await this.#fileServerOk(track.source, url);
+          r = await this.fetch(url, { headers: { "User-Agent": UA }, redirect: "manual", signal });
+          const to = r.status >= 300 && r.status < 400 ? r.headers.get("location") : null;
+          if (!to) break;
+          r.body?.cancel?.().catch?.(() => {});
+          if (hop >= 5) throw new HttpError(502, "the song's download was redirected too many times");
+          url = new URL(to, url).href;
+        }
+      }
+    } catch (e) {
+      if (e instanceof HttpError) throw e;
+      throw new HttpError(502, `couldn't download the song: ${e.cause?.code || e.message}`);
+    }
     if (!r.ok || !r.body) throw new HttpError(502, `couldn't download the song (${r.status})`);
-    if (!isPlex && r.url && !httpsUrl(r.url)) { r.body.cancel?.().catch?.(() => {}); throw new HttpError(502, "the song's download wasn't over HTTPS"); }
     const ct = String(r.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
     if (ct.startsWith("text/") || ct.includes("json") || ct.includes("html")) { r.body.cancel?.().catch?.(() => {}); throw new HttpError(502, "the song's download wasn't an audio file"); }
     const size = Number(r.headers.get("content-length")) || null;
     return { track, size, stream: Readable.fromWeb(r.body) };
+  }
+
+  // a free source's file: HTTPS, on one of its file servers, not an address on this network
+  async #fileServerOk(source, url) {
+    let u;
+    try { u = new URL(url); } catch { throw new HttpError(502, "the song's download address isn't valid"); }
+    if (u.protocol !== "https:") throw new HttpError(502, "the song's download wasn't over HTTPS");
+    const host = u.hostname.toLowerCase().replace(/\.$/, "");
+    const sites = this.fileSites[source] || [];
+    if (u.username || u.password || net.isIP(host.replace(/^\[|\]$/g, "")) || !sites.some(d => host === d || host.endsWith("." + d)))
+      throw new HttpError(502, `the song's file is on ${host.slice(0, 80)}, which isn't one of this source's file servers`);
+    if (!this.lookup) return;
+    let addrs;
+    try { addrs = await this.lookup(host); } catch (e) { throw new HttpError(502, `couldn't download the song: ${e.code || e.message}`); }
+    if (addrs.some(isPrivateAddress)) throw new HttpError(502, `the song's file server (${host.slice(0, 80)}) is an address on a private network`);
+  }
+  // a Plex URL: only on the configured server (the token goes with it)
+  #onPlex(url) {
+    let ok = false;
+    try { ok = new URL(url).origin === new URL(this.#plexBase()).origin; } catch {}
+    if (!ok) throw new HttpError(502, "that song isn't on your Plex server");
   }
 
   // ---------------------------------------------------------------- Openverse
@@ -323,7 +389,7 @@ export class MusicCatalog {
     if (!m || m.type !== "track" || !part?.key) return null;
     const container = String(part.container || media.container || String(part.file || "").split(".").pop() || "").toLowerCase();
     const codec = String(media.audioCodec || "").toLowerCase();
-    const asIs = codec === "mp3" || (!codec && container === "mp3");
+    const asIs = (codec === "mp3" || (!codec && container === "mp3")) && partKeyOk(part.key);
     const transcode = `${base}/music/:/transcode/universal/start.mp3?` + new URLSearchParams({ path: `/library/metadata/${m.ratingKey}`, mediaIndex: "0", partIndex: "0", protocol: "http",
       directPlay: "0", directStream: "0", musicBitrate: "320", maxAudioBitrate: "320", session: "glowsmith-" + m.ratingKey });
     return {
@@ -337,7 +403,7 @@ export class MusicCatalog {
   // Plex finds songs, artists and albums at once; a field keeps the songs whose title / artist / album has the words
   async #plexSearch(q, field = "any") {
     const base = this.#plexBase();
-    const d = await this.#get(`${base}/hubs/search?${new URLSearchParams({ query: q, limit: "40", includeCollections: "0" })}`, { headers: this.#plexHeaders(), what: "your Plex server" });
+    const d = await this.#get(`${base}/hubs/search?${new URLSearchParams({ query: q, limit: "40", includeCollections: "0" })}`, { headers: this.#plexHeaders(), what: "your Plex server", plex: true });
     const hubs = d?.MediaContainer?.Hub || [], of = type => hubs.filter(h => h.type === type).flatMap(h => h.Metadata || []).filter(m => m.type === type && plexKey(m.ratingKey));
     const words = q.toLowerCase().split(/\s+/).filter(Boolean), has = v => words.every(w => String(v || "").toLowerCase().includes(w));
     let tracks = of("track").map(m => this.#plexTrackOf(m, base)).filter(t => t && t.type);
@@ -352,13 +418,13 @@ export class MusicCatalog {
   async #plexChildren(kind, key) {
     if (!plexKey(key)) throw new HttpError(400, `not a Plex ${kind} id`);
     const base = this.#plexBase();
-    const d = await this.#get(`${base}/library/metadata/${key}/${kind === "artist" ? "allLeaves" : "children"}`, { headers: this.#plexHeaders(), what: "your Plex server" });
+    const d = await this.#get(`${base}/library/metadata/${key}/${kind === "artist" ? "allLeaves" : "children"}`, { headers: this.#plexHeaders(), what: "your Plex server", plex: true });
     return (d?.MediaContainer?.Metadata || []).slice(0, 500).map(m => this.#plexTrackOf(m, base)).filter(t => t && t.type);
   }
   async #plexTrack(key) {
     if (!/^\d{1,12}$/.test(key)) throw new HttpError(400, "not a Plex track id");
     const base = this.#plexBase();
-    const d = await this.#get(`${base}/library/metadata/${key}`, { headers: this.#plexHeaders(), what: "your Plex server" });
+    const d = await this.#get(`${base}/library/metadata/${key}`, { headers: this.#plexHeaders(), what: "your Plex server", plex: true });
     return this.#plexTrackOf(d?.MediaContainer?.Metadata?.[0], base);
   }
   /** Plex: { ok, name, version, libraries } (Settings → Music → Test) */
@@ -366,8 +432,8 @@ export class MusicCatalog {
     const base = String(url || "").replace(/\/+$/, "");
     const headers = this.#plexHeaders({ token });
     try {
-      const id = await this.#get(`${base}/identity`, { headers, what: "your Plex server" });
-      const secs = await this.#get(`${base}/library/sections`, { headers, what: "your Plex server" });
+      const id = await this.#get(`${base}/identity`, { headers, what: "your Plex server", plex: true });
+      const secs = await this.#get(`${base}/library/sections`, { headers, what: "your Plex server", plex: true });
       const libraries = (secs?.MediaContainer?.Directory || []).filter(x => x.type === "artist").map(x => x.title);
       return { ok: true, name: id?.MediaContainer?.friendlyName || null, version: id?.MediaContainer?.version || null, libraries };
     } catch (e) { return { ok: false, error: e.message }; }
@@ -376,10 +442,14 @@ export class MusicCatalog {
   async plexPreview(key, req, res) {
     const t = await this.#plexTrack(key);
     if (!t) throw new HttpError(404, "that song isn't there any more");
+    this.#onPlex(t.file);
     let r;
-    try { r = await this.fetch(t.file, { headers: { ...this.#plexHeaders(), ...(req.headers.range ? { Range: req.headers.range } : {}) }, signal: AbortSignal.timeout(60000) }); }
+    try { r = await this.fetch(t.file, { headers: { ...this.#plexHeaders(), ...(req.headers.range ? { Range: req.headers.range } : {}) }, redirect: "error", signal: AbortSignal.timeout(60000) }); }
     catch (e) { throw new HttpError(502, `couldn't reach your Plex server: ${e.cause?.code || e.message}`); }
     if (!r.ok) throw new HttpError(502, `your Plex server answered ${r.status}`);
+    // only sound goes on to the browser (not a page or a file from somewhere else)
+    const ct = String(r.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+    if (!/^(audio\/[a-z0-9.+-]+|application\/(octet-stream|ogg))$/.test(ct)) { r.body?.cancel?.().catch?.(() => {}); throw new HttpError(502, "your Plex server didn't send a song"); }
     const h = { "Content-Type": t.type, "Cache-Control": "no-store", "Accept-Ranges": "bytes" };
     for (const [k, n] of [["content-length", "Content-Length"], ["content-range", "Content-Range"]]) { const v = r.headers.get(k); if (v) h[n] = v; }
     res.writeHead(r.status === 206 ? 206 : 200, h);

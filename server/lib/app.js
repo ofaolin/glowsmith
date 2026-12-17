@@ -3,24 +3,25 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
+import net from "node:net";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { JsonFile, cleanTmp } from "./store.js";
 import { createLogger } from "./logger.js";
-import { HttpError, sendJson, sendJsonFor, sendError, readJson, readBody, sendFileRange } from "./http-util.js";
+import { HttpError, sendJson, sendJsonFor, sendError, readJson, sendFileRange } from "./http-util.js";
 import { Controllers, isId, normalizeHost } from "./controllers.js";
 import { proxyHttp, ControllerLink } from "./proxy.js";
 import { proxyWebSocket, rejectUpgrade } from "./ws-proxy.js";
 import { HaClient, normalizeHaUrl, OUTLET_DOMAINS, entityList } from "./ha.js";
 import { HaLive } from "./ha-live.js";
 import { Devices, deviceKind } from "./devices.js";
-import { Scheduler, validateSchedule } from "./scheduler.js";
+import { Scheduler, validateSchedule, occurrencesBetween } from "./scheduler.js";
 import { EventLog } from "./eventlog.js";
 import { SseHub } from "./sse.js";
 import { Layouts, MAX_LAYOUT_BYTES } from "./layouts.js";
 import { Views, MAX_VIEW_BYTES } from "./views.js";
 import { Effects, MAX_EFFECT_BYTES } from "./effects.js";
-import { Shows, autoOutputs } from "./shows.js";
+import { Shows, autoOutputs, showSummary } from "./shows.js";
 import { Player, MAX_DELAY_MS, SYNC_LEAD_MS } from "./player.js";
 import { AudioOut, audioCommand, findPlayers, validDevice, soundDeviceProblem, clickTrack, AUDIO_PLAYERS } from "./audio-out.js";
 import { MusicCatalog, creditOf } from "./music.js";
@@ -115,6 +116,95 @@ export function validateColorSets(v) {
   return out;
 }
 
+// ---------- other web pages (CSRF) and DNS rebinding ----------
+// There's no login (a home network), so the server itself refuses what a browser would only send for a page
+// that isn't ours: a change (POST, PUT…) from another site, and any request under a name that isn't this
+// network's (a rebinding attacker's own domain, made to point here). ALLOWED_HOSTS adds names (README).
+const LAN_SUFFIXES = [".local", ".lan", ".home", ".home.arpa", ".internal", ".ts.net", ".localhost"];
+/** "Host" → the name or address alone (lowercase, no port, no brackets, no final dot), or null */
+export function hostName(h) {
+  h = String(h || "").trim().toLowerCase();
+  if (h.startsWith("[")) { const e = h.indexOf("]"); return e > 0 && net.isIPv6(h.slice(1, e)) ? h.slice(1, e) : null; }
+  if (net.isIPv6(h)) return h;
+  const name = h.replace(/:\d{1,5}$/, "").replace(/\.$/, "");
+  return /^[a-z0-9_]([a-z0-9_.-]*[a-z0-9_])?$/.test(name) ? name : null;
+}
+/** ALLOWED_HOSTS ("lights.example.com, .example.org"): names this server may also be reached by; ".x" = x and below */
+export const parseAllowedHosts = v => String(v || "").split(",").map(x => x.trim().toLowerCase().replace(/^\*\./, ".").replace(/:\d+$/, "")).filter(Boolean);
+/** whether a request's Host is a name of this network: an address, localhost, a one-word name, a home suffix, or ALLOWED_HOSTS */
+export function hostAllowed(host, allowed = []) {
+  if (host === undefined || host === "") return true;          // not a browser (they always send it)
+  const h = hostName(host);
+  if (!h) return false;
+  if (net.isIP(h) || h === "localhost" || !h.includes(".") || LAN_SUFFIXES.some(x => h.endsWith(x))) return true;
+  return allowed.some(a => a.startsWith(".") ? h === a.slice(1) || h.endsWith(a) : h === a);
+}
+const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+/** why a request looks like another site's page acting through the visitor's browser (null: it doesn't) */
+export function crossSiteProblem(req, pathname = "/") {
+  const site = req.headers["sec-fetch-site"];
+  if (!SAFE_METHODS.has(req.method)) {
+    if (site === "cross-site") return "another website can't change things here";
+    const origin = req.headers.origin;
+    if (origin !== undefined) {
+      let oh = null;
+      try { oh = new URL(origin).host.toLowerCase(); } catch {}
+      // a proxy in front may pass the name the browser used in X-Forwarded-Host (a page can't set it without asking first)
+      const hosts = [req.headers.host, req.headers["x-forwarded-host"]].filter(Boolean).map(h => String(h).split(",")[0].trim().toLowerCase());
+      if (!oh || !hosts.includes(oh)) return "another website can't change things here";
+    }
+  } else if (site === "cross-site" && pathname.startsWith("/c/") && req.headers["sec-fetch-mode"] !== "navigate") {
+    return "another website can't reach the controllers through here";   // WLED changes things with GETs too
+  }
+  return null;
+}
+// the content types a page on another site may send without asking first (CORS "simple" requests)
+const SIMPLE_TYPES = new Set(["", "text/plain", "multipart/form-data", "application/x-www-form-urlencoded"]);
+const mimeOf = req => String(req.headers["content-type"] || "").split(";")[0].trim().toLowerCase();
+const hasBody = req => Number(req.headers["content-length"]) > 0 || req.headers["transfer-encoding"] !== undefined;
+/** a JSON body: only with Content-Type application/json (another site's page can't send that without asking) */
+function readJsonBody(req, limit) {
+  if (hasBody(req) && !/^application\/([a-z0-9.-]+\+)?json$/.test(mimeOf(req))) throw new HttpError(415, "send the body as JSON (Content-Type: application/json)");
+  return readJson(req, limit);
+}
+/** a path segment, decoded; malformed percent-encoding → 404 */
+const decodeSeg = s => { try { return decodeURIComponent(s); } catch { throw new HttpError(404, "not found"); } };
+/** exactly `n` bytes of a request body (its Content-Length), read straight into one buffer of its own:
+ *  no list of chunks joined at the end (twice the memory), and a worker thread can take it over as it is */
+export function readExactly(req, n) {
+  return new Promise((resolve, reject) => {
+    const buf = Buffer.allocUnsafeSlow(n);
+    let at = 0, done = false;
+    const finish = (err, val) => {
+      if (done) return;
+      done = true;
+      req.off("data", onData); req.off("end", onEnd); req.off("error", onErr); req.off("aborted", onAbort);
+      err ? reject(err) : resolve(val);
+    };
+    const onData = c => {
+      if (at + c.length > n) { req.closeAfterResponse = true; return finish(new HttpError(400, "more data than its Content-Length")); }
+      c.copy(buf, at); at += c.length;
+    };
+    const onEnd = () => at === n ? finish(null, new Uint8Array(buf.buffer, buf.byteOffset, n)) : finish(new HttpError(400, "request aborted"));
+    const onErr = e => finish(new HttpError(400, "request body error: " + e.message));
+    const onAbort = () => finish(new HttpError(400, "request aborted"));
+    req.on("data", onData); req.on("end", onEnd); req.on("error", onErr); req.on("aborted", onAbort);
+  });
+}
+/** the listen port's visitor: the address a tunnel or proxy on this computer / network says, else the socket's */
+export function clientOf(req) {
+  const peer = String(req.socket?.remoteAddress || "");
+  const p = peer.replace(/^::ffff:/, "");
+  const local = /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.)/.test(p) || p === "::1" || /^f[cd]/i.test(p) || /^fe80/i.test(p);
+  if (local) {
+    const cf = String(req.headers["cf-connecting-ip"] || "").trim();
+    if (cf) return cf.slice(0, 64);
+    const xff = String(req.headers["x-forwarded-for"] || "").split(",").map(x => x.trim()).filter(Boolean);
+    if (xff.length) return xff.at(-1).slice(0, 64);   // the last: what the proxy in front of us added
+  }
+  return peer;
+}
+
 export function createApp(opts = {}) {
   const o = {
     dataDir: opts.dataDir || process.env.DATA_DIR || path.join(REPO, "data"),
@@ -140,6 +230,7 @@ export function createApp(opts = {}) {
     audioCommand: opts.audioCommand ?? (process.env.GLOWSMITH_AUDIO_CMD || null),
     // the listen page alone on its own port (for a tunnel or proxy to publish; nothing else is served there)
     listenPort: opts.listenPort ?? (Number((opts.env || process.env).LISTEN_PORT) || null),
+    listenIdleMs: opts.listenIdleMs ?? null,    // tests: the listen port's idle timeout (default 30 s)
     audioPlayers: opts.audioPlayers || null,   // tests: { ffplay: path, ... } instead of looking on PATH
     soundDevice: opts.soundDevice || null,     // tests: () => null | "why there's no sound card" (default: lib/audio-out.js soundDeviceProblem)
     musicFetch: opts.musicFetch || null,       // tests: a fake fetch for the music catalog (lib/music.js)
@@ -150,6 +241,7 @@ export function createApp(opts = {}) {
     stemsAssets: opts.stemsAssets || undefined,
     stemsRunner: opts.stemsRunner || undefined,      // tests: separating on this server without the model (lib/stems-jobs.js)
     stemsTotalMem: opts.stemsTotalMem || undefined,
+    stemsFreeMem: opts.stemsFreeMem || undefined,    // tests: () => bytes free
     // set when this runs from the pre-rename image (ghcr.io/ofaolin/wled-studio): the app asks to switch
     oldImage: opts.oldImage ?? (process.env.GLOWSMITH_OLD_IMAGE || ""),
   };
@@ -173,7 +265,9 @@ export function createApp(opts = {}) {
     devices: new JsonFile(file("devices.json"), { devices: [] }, { log }).load(),
     views: new JsonFile(file("views.json"), { views: [] }, { log }).load(),
     effects: new JsonFile(file("effects.json"), { effects: [] }, { log, shallow: true }).load(),
-    shows: new JsonFile(file("shows.json"), { shows: [] }, { log }).load(),
+    // shallow + compact too: Shows replaces a show it changes (never edits one in place), and shows.json holds
+    // every timeline (MBs): a deep copy and an indented write per save held the show's frames up ~50 ms
+    shows: new JsonFile(file("shows.json"), { shows: [] }, { log, shallow: true, compact: true }).load(),
   };
   for (const [k, s] of Object.entries(stores)) {
     const key = k === "settings" ? null : k;
@@ -181,7 +275,8 @@ export function createApp(opts = {}) {
   }
 
   const sse = new SseHub({ pingMs: o.pingMs, hello: () => ({ version, time: new Date().toISOString() }) });
-  const emit = (ev, data) => sse.send(ev, data);
+  let onEmit = null;   // set below: what the server itself does on its own events
+  const emit = (ev, data) => { onEmit?.(ev, data); sse.send(ev, data); };
   const events = new EventLog({ file: file("log.json"), emit, log });
 
   // ---------- Home Assistant ----------
@@ -221,23 +316,42 @@ export function createApp(opts = {}) {
   const soundPlayers = (fresh = false) => (o.audioPlayers || (players && !fresh ? players : (players = findPlayers())));
   const audioOut = new AudioOut({ log });
   const stems = new StemAssets({ dir: file("stems-cache"), log, ...(o.stemsFetch ? { fetch: o.stemsFetch } : {}), ...(o.stemsAssets ? { assets: o.stemsAssets } : {}) });
-  const stemJobs = new StemJobs({ assets: stems, log, ...(o.stemsRunner ? { runner: o.stemsRunner } : {}), ...(o.stemsTotalMem ? { totalMem: o.stemsTotalMem } : {}) });
+  const stemJobs = new StemJobs({ assets: stems, log, busy: () => !!player?.cur, ...(o.stemsRunner ? { runner: o.stemsRunner } : {}), ...(o.stemsTotalMem ? { totalMem: o.stemsTotalMem } : {}),
+    ...(o.stemsFreeMem ? { freeMem: o.stemsFreeMem } : {}) });
+  let stemUpload = false;   // a song coming in for separation (one at a time: each is up to ~320 MB in memory)
   const plexCfg = () => { const p = stores.settings.get().music?.plex; return p?.url && p.token ? p : null; };
   const music = new MusicCatalog({ log, api: o.musicApi, commonsApi: o.musicCommonsApi, archive: o.musicArchive, plex: plexCfg, ...(o.musicFetch ? { fetch: o.musicFetch } : {}) });
   // a set GLOWSMITH_AUDIO_CMD or a chosen device knows better; tests with fake players have no sound card to look for
   const noSoundCard = () => o.audioCommand || showSettings().device ? null : o.soundDevice ? o.soundDevice() : o.audioPlayers ? null : soundDeviceProblem();
-  // the listen page: when the next scheduled show starts (the next 2 weeks) → { at, name, count } | null
+  // the listen page: when the next scheduled show starts (the next 2 weeks) → { at, name, count } | null.
+  // Every visitor's phone asks every few seconds: worked out from the show schedules alone (sunsets take
+  // some maths), kept a minute, and again when schedules, shows or the location change
+  let nextShowCache = null;   // { until, value, key }
   const nextScheduledShow = () => {
-    const byId = new Map(stores.schedules.get().schedules.map(x => [x.id, x]));
     const now = Date.now();
-    for (const u of scheduler.upcoming(14, 400)) {
-      const sc = byId.get(u.scheduleId);
-      if (sc?.action?.type !== "show" || Date.parse(u.at) <= now) continue;
-      const ids = sc.action.shows.filter(id => { try { shows.get(id); return true; } catch { return false; } });
+    const c = nextShowCache;
+    if (c && now < c.until && (!c.value || Date.parse(c.value.at) > now)) return c.value;
+    const loc = stores.settings.get().location;
+    const have = new Set(shows.list().map(x => x.id));
+    let best = null;
+    for (const sc of stores.schedules.get().schedules) {
+      if (!sc.enabled || sc.action?.type !== "show") continue;
+      const ids = sc.action.shows.filter(id => have.has(id));
       if (!ids.length) continue;
-      return { at: u.at, name: shows.get(ids[0]).name, count: ids.length };
+      const t = occurrencesBetween(sc, now, now + 14 * 86400000, loc).find(x => x.getTime() > now);
+      if (t && (!best || t < best.t)) best = { t, ids };
     }
-    return null;
+    const value = best ? { at: best.t.toISOString(), name: shows.get(best.ids[0]).name, count: best.ids.length } : null;
+    nextShowCache = { until: now + 60000, value };
+    return value;
+  };
+  onEmit = (ev, data) => {
+    if (ev === "schedules" || ev === "shows") nextShowCache = null;
+    // the click track goes once the sync check that plays it has started and then ended (or given way to a show)
+    if (ev === "player" && clickFile) {
+      const sync = data?.mode === "sync" && data.state !== "idle";
+      if (sync) clickLive = true; else if (clickLive) dropClicks();
+    }
   };
   const songCommand = (song, startMs) => {
     const cfg = showSettings();
@@ -273,6 +387,7 @@ export function createApp(opts = {}) {
   // to (a preset on a Govee light, a color on a smart plug) are skipped.
   async function execute(s) {
     const a = s.action;
+    if (a.type === "show" && !a.shows.length) return { ok: false, detail: "its shows were deleted: choose a show for it" };
     if (a.type === "show") {
       const untilAt = a.until ? nextLocalTime(a.until) : null;
       const st = await player.playList(a.shows, { loop: a.loop, untilAt, label: s.name });
@@ -364,6 +479,10 @@ export function createApp(opts = {}) {
   }
 
   // ---------- settings ----------
+  const plexUrl = v => {
+    try { const u = new URL(String(v || "").trim()); return /^https?:$/.test(u.protocol) && !u.username && !u.password ? u.origin + u.pathname.replace(/\/+$/, "") : null; }
+    catch { return null; }
+  };
   const publicSettings = () => {
     const s = stores.settings.get();
     return {
@@ -394,8 +513,10 @@ export function createApp(opts = {}) {
         const url = normalizeHaUrl(b.ha.url);
         if (!url) bad("ha.url must be an http(s) URL like http://homeassistant.local:8123");
         if (b.ha.token !== undefined && (typeof b.ha.token !== "string" || b.ha.token.length > 4096)) bad("ha.token must be a string");
-        const token = b.ha.token?.trim() || stores.settings.get().ha?.token;
-        if (!token) bad("ha.token is required");
+        // the saved token only goes on to the same Home Assistant (a new address needs its token again)
+        const saved = stores.settings.get().ha;
+        const token = b.ha.token?.trim() || (saved?.url === url ? saved.token : null);
+        if (!token) bad(saved?.token ? "ha.token is required for a new Home Assistant address" : "ha.token is required");
         ha = { url, token };
       }
     }
@@ -408,12 +529,12 @@ export function createApp(opts = {}) {
         else {
           const x = b.music.plex;
           if (!x || typeof x !== "object") bad("music.plex must be { url, token? } or null");
-          let url;
-          try { const u = new URL(String(x.url || "").trim()); if (!/^https?:$/.test(u.protocol)) throw 0; url = u.origin + u.pathname.replace(/\/+$/, ""); }
-          catch { bad("music.plex.url must be an http(s) URL like http://192.168.1.20:32400"); }
+          const url = plexUrl(x.url);
+          if (!url) bad("music.plex.url must be an http(s) URL like http://192.168.1.20:32400");
           if (x.token !== undefined && (typeof x.token !== "string" || x.token.length > 512)) bad("music.plex.token must be text");
-          const token = x.token?.trim() || stores.settings.get().music?.plex?.token;
-          if (!token) bad("music.plex.token is required");
+          const saved = stores.settings.get().music?.plex;
+          const token = x.token?.trim() || (saved?.url === url ? saved.token : null);   // the saved token: the same server only
+          if (!token) bad(saved?.token ? "music.plex.token is required for a new Plex address" : "music.plex.token is required");
           plex = { url, token };
         }
       }
@@ -440,15 +561,16 @@ export function createApp(opts = {}) {
     });
     if (plex !== undefined) music.cache.clear();
     if (ha !== undefined) { rebuildHa(); controllers.lastHaPoll = 0; }
-    if (loc !== undefined) scheduler.warnedNoLocation = false;
+    if (loc !== undefined) { scheduler.warnedNoLocation = false; nextShowCache = null; }
     return publicSettings();
   }
   async function haTest(b = {}) {
     const saved = stores.settings.get().ha;
     const url = b.url !== undefined ? normalizeHaUrl(b.url) : saved?.url;
-    const token = b.token || saved?.token;
+    // the saved token is only sent to the saved address (not to one a request names)
+    const token = (typeof b.token === "string" && b.token.trim()) || (url && url === saved?.url ? saved.token : null);
     if (!url) return { ok: false, error: "Home Assistant URL is not set" };
-    if (!token) return { ok: false, error: "Home Assistant token is not set" };
+    if (!token) return { ok: false, error: saved?.token ? "enter the token to test another Home Assistant address" : "Home Assistant token is not set" };
     const usingSaved = url === saved?.url && token === saved?.token;
     try {
       const r = await new HaClient({ url, token, timeoutMs: o.haTimeoutMs }).test();
@@ -460,6 +582,25 @@ export function createApp(opts = {}) {
     }
   }
 
+  // ---------- the sync check's click track: one file at a time, in a folder of this process's own
+  // (made fresh, readable by this user only: no one else can plant a link where it's written), removed
+  // when the check ends, when the next one starts, and when the server stops
+  let clickDir = null, clickFile = null, clickSeq = 0, clickLive = false;
+  function dropClicks() {
+    clickLive = false;
+    if (!clickFile) return;
+    try { fs.rmSync(clickFile, { force: true }); } catch {}   // a player still reading it keeps it until it's done
+    clickFile = null;
+  }
+  function writeClicks(buf) {
+    dropClicks();
+    clickDir ||= fs.mkdtempSync(path.join(os.tmpdir(), "glowsmith-clicks-"));
+    const f = path.join(clickDir, `clicks-${++clickSeq}.mp3`);
+    fs.writeFileSync(f, buf, { flag: "wx", mode: 0o600 });
+    clickFile = f;
+    return f;
+  }
+
   // ---------- routing ----------
   const serveStatic = createStatic(o.wwwDir);
 
@@ -468,7 +609,7 @@ export function createApp(opts = {}) {
     const m = req.method;
     const seg = p.split("/").slice(2);   // after "/api"
     const [a, b, c] = seg;
-    const body = () => readJson(req, JSON_LIMIT);
+    const body = () => readJsonBody(req, JSON_LIMIT);
     const ok = data => sendJson(res, 200, data);
     // GETs that change rarely: gzipped, ETag + 304 (see sendJsonFor)
     const okc = (data, o = {}) => sendJsonFor(req, res, 200, data, { etag: "auto", ...o });
@@ -625,7 +766,14 @@ export function createApp(opts = {}) {
           const input = await body();
           const cur = all().find(x => x.id === b);
           if (!cur) throw new HttpError(404, "no such schedule");
-          const v = validateSchedule(input, { controllerIds: ids(), deviceKinds: kinds(), showIds: showIds(), partialOf: cur });
+          // a show schedule whose shows were all deleted (disabled then): a change that leaves its action as it
+          // is (a rename, enabling or disabling) isn't refused for that action; enabling it is
+          const orphan = cur.action?.type === "show" && !cur.action.shows.length && input && typeof input === "object" && input.action === undefined;
+          const v = validateSchedule(input, { controllerIds: ids(), deviceKinds: kinds(), showIds: showIds(), partialOf: orphan ? { ...cur, action: { type: "show-stop" } } : cur });
+          if (orphan) {
+            if (v.enabled) bad("its shows were deleted: choose a show for it first");
+            v.action = cur.action;
+          }
           const s = await stores.schedules.update(d => {
             const i = d.schedules.findIndex(x => x.id === b);
             if (i < 0) throw new HttpError(404, "no such schedule");
@@ -684,7 +832,7 @@ export function createApp(opts = {}) {
     if (a === "layouts") {
       if (seg.length === 1) {
         if (m === "GET") return okc({ layouts: layouts.list({ detail: !!url.searchParams.get("detail") }) });
-        if (m === "POST") return sendJson(res, 201, await layouts.create(await readJson(req, MAX_LAYOUT_BYTES)));
+        if (m === "POST") return sendJson(res, 201, await layouts.create(await readJsonBody(req, MAX_LAYOUT_BYTES)));
         return notAllowed();
       }
       if (seg.length === 2) {
@@ -697,7 +845,7 @@ export function createApp(opts = {}) {
         }
         if (m === "PUT") {
           const im = String(req.headers["if-match"] || "").trim().replace(/^W\//, "").replace(/^"(.*)"$/, "$1");
-          const l = await layouts.put(b, await readJson(req, MAX_LAYOUT_BYTES), { ifMatch: im && im !== "*" ? im : null });
+          const l = await layouts.put(b, await readJsonBody(req, MAX_LAYOUT_BYTES), { ifMatch: im && im !== "*" ? im : null });
           // gzipped (a layout with its photo is MBs) and cached for the GETs that follow
           return sendJsonFor(req, res, 200, l, { cacheKey: `layout:${b}:${l.updatedAt}` });
         }
@@ -713,14 +861,14 @@ export function createApp(opts = {}) {
     if (a === "effects") {
       if (seg.length === 1) {
         if (m === "GET") return okc({ effects: effects.list() });
-        if (m === "POST") return sendJson(res, 201, await effects.create(await readJson(req, MAX_EFFECT_BYTES)));
+        if (m === "POST") return sendJson(res, 201, await effects.create(await readJsonBody(req, MAX_EFFECT_BYTES)));
         return notAllowed();
       }
       if (seg.length === 2) {
         if (m === "GET") return okc(effects.get(b));
         if (m === "PUT") {
           const im = String(req.headers["if-match"] || "").trim().replace(/^W\//, "").replace(/^"(.*)"$/, "$1");
-          return ok(await effects.put(b, await readJson(req, MAX_EFFECT_BYTES), { ifMatch: im && im !== "*" ? im : null }));
+          return ok(await effects.put(b, await readJsonBody(req, MAX_EFFECT_BYTES), { ifMatch: im && im !== "*" ? im : null }));
         }
         if (m === "DELETE") { await effects.remove(b); return ok({ ok: true }); }
         return notAllowed();
@@ -730,7 +878,8 @@ export function createApp(opts = {}) {
     if (a === "shows") {
       const ctlIds = () => new Set(controllers.list().map(x => x.id));
       if (seg.length === 1) {
-        if (m === "GET") return ok({ shows: shows.list() });
+        // without timelines (see showSummary): every page lists them, the timeline editor gets its one show
+        if (m === "GET") return okc({ shows: shows.summaries() });
         if (m === "POST") {
           // no outputs given: every controller whose LED count is known, back to back from channel 1
           const def = autoOutputs(controllers.list().map(x => ({ id: x.id, leds: controllers.status(x.id)?.info?.leds?.count })));
@@ -740,16 +889,26 @@ export function createApp(opts = {}) {
       }
       if (seg.length === 2 && b === "order") {
         if (m !== "POST") return notAllowed();
-        return ok({ shows: await shows.reorder((await body())?.ids) });
+        await shows.reorder((await body())?.ids);
+        return ok({ shows: shows.summaries() });
       }
       if (!isId(b)) throw new HttpError(404, "no such show");
       if (seg.length === 2) {
-        if (m === "GET") return ok(shows.get(b));
+        if (m === "GET") {   // gzipped, and kept per version (a timeline is MBs)
+          const sh = shows.get(b);
+          if (url.searchParams.get("summary")) return ok(showSummary(sh));   // as the list has it (a page updating one row)
+          return sendJsonFor(req, res, 200, sh, { etag: `W/"${sh.updatedAt}"`, cacheKey: `show:${b}:${sh.updatedAt}` });
+        }
         if (m === "PATCH") return ok(await shows.patch(b, await body(), { controllerIds: ctlIds() }));
         if (m === "DELETE") {
           if (player.cur?.showId === b) await player.stop("deleted");
-          await stores.schedules.update(d => {   // schedules that play it forget it
-            for (const x of d.schedules) if (x.action?.type === "show") x.action.shows = x.action.shows.filter(id => id !== b);
+          const at = new Date().toISOString();
+          await stores.schedules.update(d => {   // schedules that play it forget it; one left with no show is turned off (kept, to choose another)
+            for (const x of d.schedules) {
+              if (x.action?.type !== "show" || !x.action.shows.includes(b)) continue;
+              x.action.shows = x.action.shows.filter(id => id !== b);
+              if (!x.action.shows.length && x.enabled) { x.enabled = false; x.lastRun = { at, ok: false, detail: "Turned off: its shows were deleted. Choose a show for it to turn it on again." }; }
+            }
           });
           emit("schedules", { schedules: stores.schedules.get().schedules });
           await shows.remove(b);
@@ -760,7 +919,7 @@ export function createApp(opts = {}) {
       if (seg.length === 3 && c === "timeline") {
         if (m === "GET") return ok(shows.get(b).timeline || null);
         if (m !== "PUT") return notAllowed();
-        const sh = await shows.putTimeline(b, await readJson(req, 4 * 1024 * 1024), { ifMatch: req.headers["if-match"]?.replace(/^"|"$/g, "") || null });
+        const sh = await shows.putTimeline(b, await readJsonBody(req, 4 * 1024 * 1024), { ifMatch: req.headers["if-match"]?.replace(/^"|"$/g, "") || null });
         player.updateTimeline(sh);
         return ok(sh);
       }
@@ -789,7 +948,8 @@ export function createApp(opts = {}) {
         if (m === "GET" || m === "HEAD") {
           const sh = shows.get(b);
           if (!sh.audio) throw new HttpError(404, "this show has no song");
-          return sendFileRange(req, res, shows.audioPath(b), sh.audio.type);
+          // ?v=<audio.uploadedAt> (api.shows.audioUrl): a new song gets a new URL, so this one never changes
+          return sendFileRange(req, res, shows.audioPath(b), sh.audio.type, {}, { immutable: url.searchParams.get("v") === sh.audio.uploadedAt });
         }
         return notAllowed();
       }
@@ -811,19 +971,28 @@ export function createApp(opts = {}) {
         const why = stemJobs.unable();
         if (why) throw new HttpError(507, `Can't separate instruments here: ${why}. Use Chrome or Edge on a computer (it separates the song itself).`);
         const h = k => req.headers[k] === undefined || req.headers[k] === "" ? null : Number(req.headers[k]);
-        const buf = await readBody(req, 320 * 1024 * 1024);
-        const pcm = new Uint8Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
-        return ok(stemJobs.start(pcm, { rate: h("x-sample-rate"), channels: h("x-channels"), bpm: h("x-bpm"), offsetMs: h("x-offset-ms") ?? 0 }));
+        const opts = { rate: h("x-sample-rate"), channels: h("x-channels"), bpm: h("x-bpm"), offsetMs: h("x-offset-ms") ?? 0 };
+        if (mimeOf(req) !== "application/octet-stream") throw new HttpError(415, "send the song as application/octet-stream");
+        // everything that can refuse it, before any of it is read: and one song coming in at a time
+        try {
+          stemJobs.admit({ ...opts, bytes: req.headers["content-length"] === undefined ? NaN : Number(req.headers["content-length"]) });
+          if (stemUpload) throw new HttpError(503, "another song is being sent to the server for separating: try again in a minute");
+        } catch (e) { req.closeAfterResponse = true; throw e; }
+        stemUpload = true;
+        let pcm;
+        try { pcm = await readExactly(req, Number(req.headers["content-length"])); }
+        finally { stemUpload = false; }
+        return ok(stemJobs.start(pcm, opts));
       }
       if (b === "jobs" && seg.length === 3) {
-        const id = decodeURIComponent(c);
+        const id = decodeSeg(c);
         if (m === "GET") return ok(stemJobs.get(id));
         if (m === "DELETE") return ok(stemJobs.cancel(id));
         return notAllowed();
       }
       if (b === "assets" && seg.length === 3) {
         if (m !== "GET" && m !== "HEAD") return notAllowed();
-        const name = decodeURIComponent(c);
+        const name = decodeSeg(c);
         const f = await stems.ensure(name);
         return sendFileRange(req, res, f, stems.type(name), { "Cache-Control": "public, max-age=31536000, immutable", "Cross-Origin-Resource-Policy": "same-origin" });
       }
@@ -840,16 +1009,18 @@ export function createApp(opts = {}) {
         return ok(await music.search({ source: sp.get("source") || "commons", q: sp.get("q") || "", field: sp.get("field") || "any", page: sp.get("page") || 1, artist: sp.get("artist"), album: sp.get("album") }));
       }
       // a song from your Plex server, for listening in the song finder (the token stays here)
-      if (b === "preview" && seg.length === 3 && /^plex:\d{1,12}$/.test(decodeURIComponent(c))) {
+      if (b === "preview" && seg.length === 3 && /^plex:\d{1,12}$/.test(decodeSeg(c))) {
         if (m !== "GET" && m !== "HEAD") return notAllowed();
-        return music.plexPreview(decodeURIComponent(c).slice(5), req, res);
+        return music.plexPreview(decodeSeg(c).slice(5), req, res);
       }
       if (b === "plex" && c === "test" && seg.length === 3) {
         if (m !== "POST") return notAllowed();
         const q = (await body()) || {}, saved = stores.settings.get().music?.plex;
-        const url = String(q.url ?? saved?.url ?? "").trim(), token = (typeof q.token === "string" && q.token.trim()) || saved?.token;
-        if (!/^https?:\/\/\S+$/.test(url)) return ok({ ok: false, error: "the Plex server's URL is not set" });
-        if (!token) return ok({ ok: false, error: "the Plex token is not set" });
+        const url = q.url === undefined || q.url === null ? saved?.url || null : plexUrl(q.url);
+        // the saved token is only sent to the saved server (not to an address a request names)
+        const token = (typeof q.token === "string" && q.token.trim()) || (url && url === saved?.url ? saved.token : null);
+        if (!url) return ok({ ok: false, error: "the Plex server's URL is not set" });
+        if (!token) return ok({ ok: false, error: saved?.token ? "enter the token to test another Plex address" : "the Plex token is not set" });
         return ok(await music.plexTest({ url, token }));
       }
       throw new HttpError(404, "not found");
@@ -871,6 +1042,7 @@ export function createApp(opts = {}) {
       if (b === "sound-test" && seg.length === 2) {
         if (m !== "POST") return notAllowed();
         const q = (await body()) || {};
+        if (q.player !== undefined && q.player !== null && q.player !== "auto" && !AUDIO_PLAYERS.includes(q.player)) bad(`player must be "auto", ${AUDIO_PLAYERS.map(x => `"${x}"`).join(" or ")}`);
         const sh = q.showId ? shows.get(String(q.showId)) : shows.list().find(x => x.audio);
         if (!sh?.audio) throw new HttpError(409, "upload a song to a show first: the test plays 5 seconds of it");
         if (player.cur) throw new HttpError(409, "stop the show first");
@@ -880,9 +1052,12 @@ export function createApp(opts = {}) {
         try { cmd = audioCommand({ file: shows.audioPath(sh.id), type: sh.audio.type, startMs: 0 }, { ...showSettings(), ...(q.player ? { player: q.player } : {}) }, soundPlayers(), o.audioCommand); }
         catch (e) { throw new HttpError(409, e.message); }
         const result = await new Promise(resolve => {
-          let done = false;
-          const t = setTimeout(() => { done = true; audioOut.stop(); resolve({ ok: true }); }, 5000);
-          audioOut.start(cmd, { onExit: err => { if (done) return; done = true; clearTimeout(t); resolve(err ? { ok: false, error: err } : { ok: true }); } });
+          let done = false, song = null;
+          // after 5 s: stop this test's song only (a show started meanwhile plays its own)
+          const t = setTimeout(() => { done = true; song?.stop(); resolve({ ok: true }); }, 5000);
+          try {
+            song = audioOut.start(cmd, { onExit: err => { if (done) return; done = true; clearTimeout(t); resolve(err ? { ok: false, error: err } : { ok: true }); } });
+          } catch (e) { done = true; clearTimeout(t); resolve({ ok: false, error: e.message }); }
         });
         return ok({ ...result, player: cmd.name, song: sh.audio.name, show: sh.name });
       }
@@ -895,13 +1070,10 @@ export function createApp(opts = {}) {
         // otherwise the browser that started the check makes its own clicks
         let song = null;
         if (showSettings().sound === "server" && seconds >= 5 && seconds <= 120 && bpm >= 40 && bpm <= 240) {
-          const f = path.join(os.tmpdir(), `glowsmith-clicks-${Math.round(bpm * 100)}-${Math.round(seconds * 1000)}.mp3`);
-          const tmp = `${f}.${process.pid}.tmp`;
-          fs.writeFileSync(tmp, clickTrack({ durationMs: Math.round(seconds * 1000), beatMs: 60000 / bpm, leadMs: SYNC_LEAD_MS }));
-          fs.renameSync(tmp, f);   // a player still reading an older one keeps it
-          song = { file: f, type: "audio/mpeg" };
+          song = { file: writeClicks(clickTrack({ durationMs: Math.round(seconds * 1000), beatMs: 60000 / bpm, leadMs: SYNC_LEAD_MS })), type: "audio/mpeg" };
         }
-        return ok(await player.syncTest({ seconds, bpm, song }));
+        try { return ok(await player.syncTest({ seconds, bpm, song })); }
+        catch (e) { if (song && !clickLive) dropClicks(); throw e; }
       }
       if (b === "stop" && seg.length === 2) {
         if (m !== "POST") return notAllowed();
@@ -928,7 +1100,7 @@ export function createApp(opts = {}) {
         if (!(sh?.id === c || st.list?.next?.showId === c)) throw new HttpError(404, "that song isn't playing");
         const x = shows.get(c);
         if (!x.audio) throw new HttpError(404, "this show has no song");
-        return sendFileRange(req, res, shows.audioPath(c), x.audio.type);
+        return sendFileRange(req, res, shows.audioPath(c), x.audio.type, {}, { immutable: url.searchParams.get("v") === x.audio.uploadedAt });
       }
       throw new HttpError(404, "not found");
     }
@@ -943,7 +1115,7 @@ export function createApp(opts = {}) {
         if (m === "PUT") {
           const im = String(req.headers["if-match"] || "").trim().replace(/^W\//, "").replace(/^"(.*)"$/, "$1");
           const inm = String(req.headers["if-none-match"] || "").trim() === "*";
-          return ok(await views.put(b, await readJson(req, MAX_VIEW_BYTES), { ifMatch: im && im !== "*" ? im : null, ifNoneMatch: inm }));
+          return ok(await views.put(b, await readJsonBody(req, MAX_VIEW_BYTES), { ifMatch: im && im !== "*" ? im : null, ifNoneMatch: inm }));
         }
         if (m === "DELETE") { await views.remove(b); return ok({ ok: true }); }
         return notAllowed();
@@ -954,12 +1126,26 @@ export function createApp(opts = {}) {
 
   const PROXY_RE = /^\/c\/([A-Za-z0-9_-]{1,40})(\/.*)?$/;
 
+  const allowedHosts = parseAllowedHosts(o.env.ALLOWED_HOSTS);
+  const NOT_THIS_HOST = "This address isn't allowed. Add it to ALLOWED_HOSTS (see README).";
+
   async function handle(req, res) {
     let url;
     try { url = new URL(req.url, "http://x"); } catch { return sendJson(res, 400, { error: "bad URL" }); }
     const pathname = url.pathname;
+    // DNS rebinding: a page on a name that isn't this network's, made to point here
+    if (!hostAllowed(req.headers.host, allowedHosts)) {
+      res.writeHead(421, { "Content-Type": "text/plain; charset=utf-8", "Connection": "close", "Cache-Control": "no-store" });
+      return res.end(NOT_THIS_HOST + "\n");
+    }
     try {
-      if (pathname === "/api" || pathname.startsWith("/api/")) {
+      const cross = crossSiteProblem(req, pathname);
+      if (cross) throw new HttpError(403, cross);
+      const isApi = pathname === "/api" || pathname.startsWith("/api/");
+      // a change with a body another site's page could send without asking first (text/plain, a form)
+      if (isApi && !SAFE_METHODS.has(req.method) && hasBody(req) && SIMPLE_TYPES.has(mimeOf(req)))
+        throw new HttpError(415, "send the body with its own Content-Type (application/json, or the file's type)");
+      if (isApi) {
         await api(req, res, url);
         return;
       }
@@ -1004,6 +1190,9 @@ export function createApp(opts = {}) {
     socket.on("close", () => upgradeSockets.delete(socket));
     socket.on("error", () => {});
     try {
+      if (!hostAllowed(req.headers.host, allowedHosts)) return rejectUpgrade(socket, 421, NOT_THIS_HOST);
+      // a WebSocket isn't held to the same-origin rule: a page elsewhere could open one (a change, like a POST)
+      if (crossSiteProblem({ method: "POST", headers: req.headers })) return rejectUpgrade(socket, 403, "another website can't connect here");
       const u = new URL(req.url, "http://x");
       const pm = PROXY_RE.exec(u.pathname);
       if (!pm || pm[2] !== "/ws") return rejectUpgrade(socket, 404, "not found");
@@ -1024,7 +1213,10 @@ export function createApp(opts = {}) {
     "/anvil.svg", "/favicon.svg", "/favicon-32.png", "/apple-touch-icon.png", "/fonts/silkscreen-400.woff2", "/fonts/silkscreen-700.woff2"]);
   const LISTEN_API_RE = /^\/api\/listen(\/audio\/[A-Za-z0-9_-]{1,40})?$/;
   const LISTEN_MAX_STREAMS = 64;      // songs being downloaded at once (each visitor's phone fetches its song once)
+  const LISTEN_PER_CLIENT = 4;        // … by one visitor (a phone asks for a few ranges at once)
+  const LISTEN_IDLE_MS = o.listenIdleMs ?? 30000;   // a connection that moves nothing for this long is closed
   let listenStreams = 0;
+  const listenByClient = new Map();   // visitor → songs being downloaded
   // inline scripts of listen.html (the theme, before first paint) by hash, so the page needs no 'unsafe-inline' for scripts
   const listenScriptHashes = (() => {
     try {
@@ -1047,9 +1239,14 @@ export function createApp(opts = {}) {
       if (LISTEN_FILES.has(p)) { if (await serveStatic(req, res, p)) return; }
       else if (LISTEN_API_RE.test(p)) {
         if (!p.includes("/audio/")) return await api(req, res, url);
-        if (listenStreams >= LISTEN_MAX_STREAMS) throw new HttpError(503, "too many listeners right now: try again in a minute");
-        listenStreams++;
-        res.once("close", () => { listenStreams--; });
+        const who = clientOf(req), mine = listenByClient.get(who) || 0;
+        if (listenStreams >= LISTEN_MAX_STREAMS || mine >= LISTEN_PER_CLIENT) throw new HttpError(503, "too many listeners right now: try again in a minute");
+        listenStreams++; listenByClient.set(who, mine + 1);
+        res.once("close", () => {
+          listenStreams--;
+          const n = (listenByClient.get(who) || 1) - 1;
+          if (n > 0) listenByClient.set(who, n); else listenByClient.delete(who);
+        });
         return await api(req, res, url);
       }
       res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
@@ -1063,6 +1260,8 @@ export function createApp(opts = {}) {
     handleListen(req, res).catch(e => { log.error("listen page:", e); try { sendError(res, e, log); } catch {} });
   }) : null;
   listenServer?.on("clientError", (err, socket) => socket.destroy());
+  // a visitor that stops reading (or sending) holds its stream: closed once nothing has moved for a while
+  listenServer?.setTimeout(LISTEN_IDLE_MS, socket => socket.destroy());
 
   let closing = null;
   const app = {
@@ -1086,6 +1285,8 @@ export function createApp(opts = {}) {
         scheduler.stop();
         player.close();
         audioOut.stop();
+        dropClicks();
+        if (clickDir) try { fs.rmSync(clickDir, { recursive: true, force: true }); } catch {}
         clearTimeout(powerOffTimer);
         ddp.close();
         controllers.stop();

@@ -212,4 +212,7 @@ test("sync check (API): flashes the controllers, clicks from the server, stops",
   assert.equal(r.json().state, "idle");
   assert.equal(r.json().last.mode, "sync");
   await until(() => fs.readFileSync(log, "utf8").includes("stopped"), 3000, "the clicks stop with it");
+  // written in a folder of the server's own (no one else can plant a link there), and removed once the check ends
+  assert.equal(fs.statSync(path.dirname(file)).mode & 0o077, 0, "a private folder");
+  await until(() => !fs.existsSync(file), 3000, "the click file removed");
 });

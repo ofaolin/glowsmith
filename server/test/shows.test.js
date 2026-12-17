@@ -120,7 +120,7 @@ test("create, upload, play to two controllers over DDP, stop hands them back", a
 test("a show plays to its end, or loops", async t => {
   const { s, a } = await setup(t);
   const show = (await api(s.base, "/api/shows", "POST", { name: "Short" })).json();
-  await request(s.base, `/api/shows/${show.id}/sequence`, { method: "PUT", body: makeFseq(twoControllerFrames(8, 20, 10), { stepMs: 25 }) });
+  await request(s.base, `/api/shows/${show.id}/sequence`, { method: "PUT", body: makeFseq(twoControllerFrames(8, 20, 10), { stepMs: 25 }), headers: { "content-type": "application/octet-stream" } });
   await api(s.base, `/api/shows/${show.id}/play`, "POST", {});
   await until(() => s.app.player.status().state === "idle", 3000, "the end");
   assert.equal(s.app.player.status().last.reason, "finished");
@@ -152,7 +152,7 @@ test("test pattern: WLED's Rainbow runs across the outputs in channel order", as
 test("an unreachable controller is skipped; deleting a controller drops its outputs", async t => {
   const { s, a, ca, cb } = await setup(t);
   const show = (await api(s.base, "/api/shows", "POST", { name: "Gone" })).json();
-  await request(s.base, `/api/shows/${show.id}/sequence`, { method: "PUT", body: makeFseq(twoControllerFrames(200, 20, 10), { stepMs: 25 }) });
+  await request(s.base, `/api/shows/${show.id}/sequence`, { method: "PUT", body: makeFseq(twoControllerFrames(200, 20, 10), { stepMs: 25 }), headers: { "content-type": "application/octet-stream" } });
   await s.app.controllers.update(cb.id, { host: "nonexistent-host.invalid" });
   const st = (await api(s.base, `/api/shows/${show.id}/play`, "POST", {})).json();
   assert.equal(st.outputs.find(o => o.controllerId === ca.id).error, null);

@@ -1284,6 +1284,22 @@ the User-Agent `Glowsmith (WLED light shows; <repo URL>)` as Wikimedia asks.
 Tests use a fake world (`server/test/music-fakes.js`: Commons, the Archive,
 Openverse and a Plex server), also in the e2e server.
 
+### Requests from other sites (`lib/app.js`)
+
+Glowsmith has no login, so the main port refuses what a web page elsewhere
+could make a LAN user's browser do: a Host that isn't an IP, `localhost`, a
+one-word name, `*.local/.lan/.home/.home.arpa/.internal/.ts.net` or in
+`ALLOWED_HOSTS` gets 421 (DNS rebinding); POST/PUT/PATCH/DELETE with
+`Sec-Fetch-Site: cross-site` or an `Origin` other than the Host get 403, as do
+cross-site non-navigation GETs to `/c/*` (WLED changes state with GETs) and
+WebSocket upgrades from other origins; state-changing `/api` requests with a body
+must say `application/json` (or the upload's own type), so other sites can't
+send them without a preflight (415 otherwise). Saved Plex / Home Assistant
+tokens are only sent to the saved address: testing or saving another address
+needs the token again. Plex requests never follow redirects and stay on the
+configured origin; catalog downloads follow at most 5 redirects, each HTTPS to
+the source's own hosts, never to private addresses.
+
 ### Listen page (`listen.html`, `js/listen.js`)
 
 For visitors' phones: polls `GET /api/listen` every second (no SSE, no

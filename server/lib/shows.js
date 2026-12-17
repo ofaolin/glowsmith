@@ -313,6 +313,21 @@ async function refuseUnplayable(file, size) {
 
 const cleanFileName = s => String(s || "").replace(/[\x00-\x1f\\/:*?"<>|]+/g, "_").trim().slice(0, 120) || null;
 
+// X-Filename is percent-encoded by the browser (api.js); a malformed one is ignored, not a 500
+const headerName = req => { try { return cleanFileName(req.headers["x-filename"] && decodeURIComponent(String(req.headers["x-filename"]))); } catch { return null; } };
+
+/**
+ * What GET /api/shows lists: everything but the timeline (MBs of cues, notes and loudness), plus the counts
+ * the lists show. durationMs: the timeline's or the sequence's; cueCount / cueControllers: how many cues, and
+ * on how many controllers, props or groups; bpm: the timeline's.
+ */
+export function showSummary(s) {
+  const { timeline: tl, ...rest } = s;
+  const out = { ...rest, durationMs: (tl ? tl.durationMs : s.sequence?.durationMs) || 0, cueCount: tl?.cues?.length || 0, cueControllers: 0, bpm: tl?.bpm ?? null };
+  if (tl?.cues?.length) out.cueControllers = new Set(tl.cues.map(c => c.controllerId)).size;
+  return out;
+}
+
 function nextStamp(prev) {
   let t = Date.now();
   const p = prev ? Date.parse(prev) : NaN;
@@ -324,6 +339,7 @@ export class Shows {
   // store: JsonFile { shows: [] }; dir: where the files go
   constructor({ store, dir, emit }) {
     this.store = store;
+    this.uploads = new Map();   // show id → the upload in progress (one at a time per show: file and metadata from the same one)
     this.dir = dir;
     this.emit = emit || (() => {});
     fs.mkdirSync(dir, { recursive: true });
@@ -331,6 +347,12 @@ export class Shows {
   }
 
   list() { return this.store.get().shows; }
+  /** the list without timelines (GET /api/shows; see showSummary), cached per version of the store's data */
+  summaries() {
+    const d = this.store.get();
+    if (this.sumOf !== d) { this.sumOf = d; this.sum = d.shows.map(showSummary); }
+    return this.sum;
+  }
   get(id) {
     const s = this.store.get().shows.find(x => x.id === id);
     if (!s) throw new HttpError(404, "no such show");
@@ -356,7 +378,7 @@ export class Shows {
       d.shows.push(s);
       return s;
     });
-    this.emit("shows", { id: s.id });
+    this.emit("shows", { id: s.id, updatedAt: s.updatedAt });
     return s;
   }
 
@@ -375,8 +397,11 @@ export class Shows {
     const cur = this.get(id);
     if (cur.kind !== "timeline") throw new HttpError(409, "this show plays an xLights sequence: it has no timeline");
     const tl = validateTimeline(body);
-    if (ifMatch && ifMatch !== cur.updatedAt) throw new HttpError(409, "the timeline was changed somewhere else", { updatedAt: cur.updatedAt });
-    return this.#change(id, s => { s.timeline = tl; });
+    // checked inside the store's update (they run one at a time): two saves based on the same version can't both win
+    return this.#change(id, s => {
+      if (ifMatch && ifMatch !== s.updatedAt) throw new HttpError(409, "the timeline was changed somewhere else", { updatedAt: s.updatedAt });
+      s.timeline = tl;
+    });
   }
 
   async #change(id, fn) {
@@ -389,7 +414,8 @@ export class Shows {
       d.shows[i] = s;
       return s;
     });
-    this.emit("shows", { id });
+    // updatedAt: a page that made this change itself can skip fetching it again
+    this.emit("shows", { id, updatedAt: s.updatedAt });
     return s;
   }
 
@@ -436,36 +462,56 @@ export class Shows {
     }
   }
 
+  // One upload per show at a time (a second one waits), so the file and its metadata come from the same upload.
+  // The show deleted while its file came in: the file goes too.
+  async #upload(id, final, work) {
+    const prev = this.uploads.get(id) || Promise.resolve();
+    const run = prev.catch(() => {}).then(async () => {
+      this.get(id);
+      const meta = await work();
+      try { return await this.#change(id, meta); }
+      catch (e) { if (e?.status === 404 || !this.list().some(x => x.id === id)) await fsp.rm(final, { force: true }); throw e; }
+    });
+    const tail = run.catch(() => {});
+    this.uploads.set(id, tail);
+    tail.then(() => { if (this.uploads.get(id) === tail) this.uploads.delete(id); });
+    return run;
+  }
+
   async putSequence(id, req) {
     if (this.get(id).kind === "timeline") throw new HttpError(409, "this show is made on its timeline: it has no sequence file");
-    const seq = await this.#receive(req, this.sequencePath(id), MAX_SEQUENCE_BYTES, (tmp, size) => {
-      let r;
-      try { r = FseqReader.open(tmp); } catch (e) { if (e instanceof FseqError) bad(e.message); throw e; }
-      try {
-        if (!r.frames) bad("the sequence has no frames");
-        return { size, version: r.h.version, frames: r.frames, stepMs: r.stepMs, channels: r.h.channels, durationMs: r.durationMs,
-          compression: r.h.compression, sparse: !!r.ranges, media: mediaName(r.h), truncated: !!r.truncated, uploadedAt: new Date().toISOString() };
-      } finally { r.close(); }
+    const name = headerName(req);
+    return this.#upload(id, this.sequencePath(id), async () => {
+      const seq = await this.#receive(req, this.sequencePath(id), MAX_SEQUENCE_BYTES, (tmp, size) => {
+        let r;
+        try { r = FseqReader.open(tmp); } catch (e) { if (e instanceof FseqError) bad(e.message); throw e; }
+        try {
+          if (!r.frames) bad("the sequence has no frames");
+          try { r.read(0); } catch (e) { if (e instanceof HttpError) throw e; bad(`the sequence can't be read: ${e.message}`); }   // the first frame decompresses within its bounds: a decompression bomb is refused here, not mid-show
+          return { size, version: r.h.version, frames: r.frames, stepMs: r.stepMs, channels: r.h.channels, durationMs: r.durationMs,
+            compression: r.h.compression, sparse: !!r.ranges, media: mediaName(r.h), truncated: !!r.truncated, uploadedAt: new Date().toISOString() };
+        } finally { r.close(); }
+      });
+      return s => { s.sequence = { ...seq, name }; };
     });
-    const name = cleanFileName(req.headers["x-filename"] && decodeURIComponent(String(req.headers["x-filename"])));
-    return this.#change(id, s => { s.sequence = { ...seq, name }; });
   }
 
   async putAudio(id, req) {
     this.get(id);
-    let name = null;
-    try { name = cleanFileName(req.headers["x-filename"] && decodeURIComponent(String(req.headers["x-filename"]))); } catch {}
+    const name = headerName(req);
     let type = String(req.headers["content-type"] || "").split(";")[0].trim().toLowerCase();
     if (!AUDIO_TYPES.has(type)) {
       const ext = (name || "").split(".").pop().toLowerCase();
       type = EXT_TYPES[ext] || type;
     }
     if (!AUDIO_TYPES.has(type)) { req.closeAfterResponse = true; throw new HttpError(415, "the song must be an audio file (MP3, M4A, OGG, WAV or FLAC)"); }
-    const audio = await this.#receive(req, this.audioPath(id), MAX_AUDIO_BYTES, async (tmp, size) => {
-      if (type === "audio/mp4" || type === "audio/x-m4a" || type === "audio/aac") await refuseUnplayable(tmp, size);
-      return { name, type, size, uploadedAt: new Date().toISOString() };
+    return this.#upload(id, this.audioPath(id), async () => {
+      const audio = await this.#receive(req, this.audioPath(id), MAX_AUDIO_BYTES, async (tmp, size) => {
+        if (type === "audio/mp4" || type === "audio/x-m4a" || type === "audio/aac") await refuseUnplayable(tmp, size);
+        return { name, type, size, uploadedAt: new Date().toISOString() };
+      });
+      return s => { s.audio = audio; };
     });
-    return this.#change(id, s => { s.audio = audio; });
   }
 
   /** A song from the music catalog (lib/music.js): stream = its file; credit = who made it and its license. */
@@ -473,9 +519,11 @@ export class Shows {
     this.get(id);
     if (!AUDIO_TYPES.has(type)) bad("the catalog track isn't an audio file this app plays");
     const headers = size ? { "content-length": String(size) } : {};
-    const audio = await this.#receive({ headers }, this.audioPath(id), MAX_AUDIO_BYTES,
-      (_tmp, n) => ({ name: cleanFileName(name), type, size: n, uploadedAt: new Date().toISOString(), ...(credit ? { credit } : {}) }), stream);
-    return this.#change(id, s => { s.audio = audio; });
+    return this.#upload(id, this.audioPath(id), async () => {
+      const audio = await this.#receive({ headers }, this.audioPath(id), MAX_AUDIO_BYTES,
+        (_tmp, n) => ({ name: cleanFileName(name), type, size: n, uploadedAt: new Date().toISOString(), ...(credit ? { credit } : {}) }), stream);
+      return s => { s.audio = audio; };
+    });
   }
 
   /** The order shows are listed (and played by "Play all"): ids = every show's id, in the new order. */
@@ -493,7 +541,9 @@ export class Shows {
 
   async removeAudio(id) {
     this.get(id);
-    await fsp.rm(this.audioPath(id), { force: true });
-    return this.#change(id, s => { s.audio = null; });
+    return this.#upload(id, this.audioPath(id), async () => {
+      await fsp.rm(this.audioPath(id), { force: true });
+      return s => { s.audio = null; };
+    });
   }
 }

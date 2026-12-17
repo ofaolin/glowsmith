@@ -161,7 +161,7 @@ test("server separation: the API (16-bit PCM in, what the lights follow out)", a
   assert.equal(calls[0].bpm, 128);
   assert.equal(calls[0].pcm.byteLength, pcm.byteLength);
   assert.equal(new Int16Array(calls[0].pcm.buffer)[5], 1000);
-  r = await fetch(`${s.base}/api/stems/jobs`, { method: "POST", body: Buffer.alloc(100), headers: { "X-Sample-Rate": "22050", "X-Channels": "2" } });
+  r = await fetch(`${s.base}/api/stems/jobs`, { method: "POST", body: Buffer.alloc(100), headers: { "Content-Type": "application/octet-stream", "X-Sample-Rate": "22050", "X-Channels": "2" } });
   assert.equal(r.status, 400);
   r = await fetch(`${s.base}/api/stems/jobs/${id}`, { method: "DELETE" });
   assert.equal((await r.json()).state, "done", "finished ones stay finished");
@@ -169,6 +169,6 @@ test("server separation: the API (16-bit PCM in, what the lights follow out)", a
   const small = await startApp({ stemsFetch: fakeFetch([]), stemsAssets: ASSETS, stemsRunner: fakeRunner([]), stemsTotalMem: 1024 ** 3 });
   t.after(() => small.close());
   assert.match((await api(small.base, "/api/stems")).json().serverUnable, /memory/);
-  r = await fetch(`${small.base}/api/stems/jobs`, { method: "POST", body: Buffer.from(pcm.buffer), headers: { "X-Sample-Rate": "44100", "X-Channels": "2" } });
+  r = await fetch(`${small.base}/api/stems/jobs`, { method: "POST", body: Buffer.from(pcm.buffer), headers: { "Content-Type": "application/octet-stream", "X-Sample-Rate": "44100", "X-Channels": "2" } });
   assert.equal(r.status, 507);
 });

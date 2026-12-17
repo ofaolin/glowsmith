@@ -21,7 +21,26 @@ const song = new SongFollower({
   onBlocked: () => render(),
 });
 
+// How often to ask: every second while the clock estimate settles (a show starting, another song, a jump),
+// near a show's start or a song's end; then every few seconds (hundreds of phones ask the same server that
+// sends the lights their frames). Not while the page is hidden, unless its song is playing (to stop with the show).
+let settled = 0, pollTimer = 0, polling = false;
+function nextPoll() {
+  if (document.hidden) return wanted && st?.state === "playing" ? 10000 : null;
+  if (!st || st.state === "offline" || st.state === "starting" || settled < 6) return 1000;
+  if (st.state === "playing" && st.durationMs - (position() ?? 0) < 15000) return 1000;   // the list's next show may follow
+  if (st.state !== "playing" && st.upcoming && Date.parse(st.upcoming.at) - Date.now() < 90000) return 1000;
+  return st.state === "playing" ? 3000 : 5000;
+}
+function schedulePoll() {
+  clearTimeout(pollTimer);
+  const ms = nextPoll();
+  if (ms !== null) pollTimer = setTimeout(poll, ms);
+}
 async function poll() {
+  if (polling) return;
+  polling = true;
+  clearTimeout(pollTimer);
   const t0 = performance.now();
   try {
     const r = await fetch("api/listen", { cache: "no-store" });
@@ -29,12 +48,17 @@ async function poll() {
     const j = await r.json();
     const t1 = performance.now(), rtt = t1 - t0;
     const off = j.positionMs + rtt / 2 - t1;
-    if (j.state !== "playing" || clockOff === null || j.showId !== st?.showId || Math.abs(off - clockOff) > 400) clockOff = j.state === "playing" ? off : null;
-    else clockOff += (off - clockOff) * (rtt < 80 ? 0.3 : rtt < 250 ? 0.1 : 0.03);
+    if (j.state !== st?.state || j.showId !== st?.showId) settled = 0;
+    if (j.state !== "playing" || clockOff === null || j.showId !== st?.showId || Math.abs(off - clockOff) > 400) { clockOff = j.state === "playing" ? off : null; settled = 0; }
+    else { clockOff += (off - clockOff) * (rtt < 80 ? 0.3 : rtt < 250 ? 0.1 : 0.03); settled++; }
+    if (j.state !== "playing") settled++;
     st = j;
-  } catch { st = { state: "offline" }; }
+  } catch { st = { state: "offline" }; settled = 0; }
+  polling = false;
   render();
+  schedulePoll();
 }
+document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); else schedulePoll(); });
 
 // when a show starts, in the visitor's own words: "in 12 minutes", "tonight at 6:00 PM", "tomorrow at 5:30 PM", "Friday at 6:00 PM"
 function whenText(iso) {
@@ -107,7 +131,6 @@ document.querySelectorAll("[data-nudge]").forEach(b => b.onclick = () => {
   try { localStorage.setItem(DELAY_KEY, String(delay() + +b.dataset.nudge)); } catch {}
   song.sync(true); render();
 });
-setInterval(poll, 1000);
 setInterval(() => { song.sync(); if (st?.state === "playing") render(); }, 250);
 setInterval(() => { if (st?.upcoming && st.state === "idle") render(); }, 20000);   // "in 12 minutes" counts down
 poll();
