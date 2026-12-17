@@ -45,11 +45,17 @@ test("Home Assistant: a server error and an unreachable URL are reported, not hu
   await expect(page.locator("#ha-result .callout-bad")).toBeVisible({ timeout: 15000 });
   await stack.haFail(0);
   await page.locator("#ha-url").fill("http://127.0.0.1:1");
+  // the saved token only goes to the saved address: another address asks for it again
+  await expect(page.locator("#ha-token")).toHaveAttribute("placeholder", "Paste the token again for this address");
+  await page.locator("[data-ha-save]").click();
+  await expect(page.locator("#ha-result .callout-bad")).toContainText("Paste the token for this address.");
+  await page.locator("#ha-token").fill(HA_TOKEN);
   const t0 = Date.now();
   await page.locator("[data-ha-save]").click();
   await expect(page.locator("#ha-result .callout-bad")).toContainText("127.0.0.1:1", { timeout: 15000 });
   expect(Date.now() - t0).toBeLessThan(12000);
   await page.locator("#ha-url").fill(stack.ha.url);
+  await page.locator("#ha-token").fill(HA_TOKEN);
   await page.locator("[data-ha-save]").click();
   await expect(page.locator("#ha-result .callout-good")).toBeVisible({ timeout: 15000 });
 });

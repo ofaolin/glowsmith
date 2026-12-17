@@ -142,7 +142,7 @@ test("identify a run or section: lit white, first and last LEDs blink red, then 
   await page.locator("#tab-runs").click();
   await page.locator("#runList .lp-run").first().click();
   const runBtn = page.locator("#runProps button", { hasText: "Identify" });
-  await expect(runBtn).toHaveAttribute("data-tip", /first and last LEDs flash red/);
+  await expect(runBtn).toHaveAttribute("data-tip", /ends flashing red/);
   await runBtn.click();
   await until(async () => JSON.stringify(shape(await segsNow())) === JSON.stringify([[0, 300, 0, "255,255,255"], [0, 1, 1, "255,0,0"], [299, 300, 1, "255,0,0"]]), { message: "run lit white with blinking ends" });
   await expect(page.locator("#runProps button", { hasText: "Stop identifying" })).toHaveAttribute("aria-pressed", "true");
