@@ -42,3 +42,13 @@
 .tle-layer-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s3); padding: 6px 10px 10px; border-top: 1px solid var(--line); }
 .tle-layer-body[hidden] { display: none; }
 .tle-gs-lfx { min-height: 32px; }
+
+/* ---------- props: a controller's runs and sections, as lanes under it */
+.tle-disc { display: grid; place-items: center; flex: none; width: 18px; height: 18px; margin-left: -4px; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--dim); cursor: pointer; }
+.tle-disc:hover { background: var(--panel-3, var(--line)); color: var(--text); }
+.tle-lane.is-prop { min-height: 34px; }
+.tle-lane.is-prop .tle-head { padding-left: calc(var(--s2) + 14px); font-size: var(--fs-sm); color: var(--text-2); }
+.tle-lane.is-prop.is-sub .tle-head { padding-left: calc(var(--s2) + 26px); }
+.tle-lane.is-prop .tle-head::before { content: ""; flex: none; width: 6px; height: 1px; margin-left: -10px; background: var(--line); }
+.tle-lane.is-prop .tle-track { background-color: color-mix(in srgb, var(--text) 2%, transparent); }
+.tle-props-row { align-items: center; gap: var(--s2); }

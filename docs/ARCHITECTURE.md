@@ -981,8 +981,9 @@ Timeline = { durationMs, bpm, beatOffsetMs,
                  vocal?, bassnote?, guitar?, piano?, other?: [ms] },              // note starts in the separated instruments
   stems: null | { stepMs: 50, level: { vocals?, drums?, bass?, guitar?, piano?, other?: base64 },   // each instrument's loudness
                   pitch: base64 | null, pitchRange: [lo, hi], model, song },   // the singer's MIDI note per step (0 = none)
+  props: [{ id: "p_xxxx", name, controllerId, ranges: [[start, end], …], kind: "run" | "section", parent, layoutId }],   // ≤ 200, a snapshot
   cues: [Cue] }
-Cue = { …, controllerId: controller id | group id | "all",
+Cue = { …, controllerId: controller id | prop id | group id | "all",
   beat: null | "pulse" | "flash" | "strobe" | "step" | "chase",
   beatOn?: "beat" | "half" | "bar" | "kick" | "snare" | "hat" | "vocal" | "bassnote" | "guitar" | "piano" | "other",
   react?: { to: "level" | "bass" | "treble" | "vocals" | "drums" | "bassline" | "guitar" | "piano" | "other",
@@ -991,7 +992,25 @@ Cue = { …, controllerId: controller id | group id | "all",
   cset?: { name, colors: ["#rrggbb", …] } }      // the color set its colors came from (1-12 colors): another effect gets them too
 ```
 
-- **Lanes**: "All controllers" (`"all"`), each group, then each controller.
+- **Props** (`www/js/show-props.js`, pure): the things a controller's lights
+  are on. Every run of a layout and every named section on the show's
+  controllers is a prop with its own lane under its controller (a section under
+  the run that holds it, `parent`). `showProps({ layouts, outputs })` makes them
+  (ranges cut to the controller's LEDs; ids `"p_"` + a hash of layout id and
+  run/section id, stable across renames). The show keeps a copy (`tl.props`): it
+  plays as made when layouts change, until *Update* (Show panel) takes them
+  again and removes cues on props that are gone (undoable); a show without
+  props takes them when opened, if there are layouts. Per LED the most specific
+  cue wins: a section's > a run's > the controller's own > a group's > "all". A
+  prop's look is drawn for its LEDs only (Glowsmith's looks get its LED count and
+  house positions; WLED's run on an engine of its size, made the first time it's
+  needed); its levels, fades, beat looks and keys apply to those LEDs. Groups may
+  list props (played in the group's own order). Scenes can't go on a prop lane.
+  `propInfo(props, positions)`: each prop's centre, extent, LED count and rough
+  shape (`wide`, `tall`, `line`, `block`, at the house's proportions:
+  `housePositions(…).aspect`). Props can be folded away per controller
+  (`glowsmith:propsShut:<showId>`).
+- **Lanes**: "All controllers" (`"all"`), each group, then each controller with its props under it.
   On a controller its own cue wins over a group cue; within each, the cue
   that started last wins where cues overlap. Gaps are dark. A scene (a
   controller's preset) can't go on a group lane.

@@ -6,6 +6,7 @@
 //
 //   const pos = housePositions({ layouts: [layout], items: view?.items, outputs: [{ controllerId, leds }] });
 //   pos.get(controllerId) → Float32Array(leds * 2)
+//   pos.aspect → the house's width / height (x and y are each 0-1, so shapes need it: show-props.js propInfo)
 import { normalizeLayout, computeGeometry } from "./layout/model.js";
 import { composeView, defaultItems } from "./layout/compose.js";
 
@@ -29,6 +30,7 @@ export function housePositions({ layouts = [], items = null, outputs = [] }) {
     }
   }
   const w = Math.max(1e-6, maxX - minX), h = Math.max(1e-6, maxY - minY), out = new Map();
+  out.aspect = Number.isFinite(maxX) ? Math.min(100, Math.max(0.01, w / h)) : 1;
   const ids = [...want.keys()];
   ids.forEach((id, slot) => {
     const leds = want.get(id), s = sum.get(id), p = new Float32Array(leds * 2);

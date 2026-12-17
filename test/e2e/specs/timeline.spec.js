@@ -50,7 +50,7 @@ test("new show: the editor opens; name it, add its song and see its controllers 
   await expect(page.locator("#list")).toHaveAttribute("aria-busy", "false");
   await page.getByRole("button", { name: "New show" }).first().click();
   await expect(page).toHaveURL(/timeline\.html\?s=/);
-  await expect(page.locator(".tle-lane:not(.is-group)")).toHaveCount(3);
+  await expect(page.locator(".tle-lane:not(.is-group):not(.is-prop)")).toHaveCount(3);
   showId = new URL(page.url()).searchParams.get("s");
   // the show's settings are in the editor (nothing selected: the Show panel)
   const p = page.getByRole("complementary", { name: "Inspector" });
@@ -81,7 +81,7 @@ test("new show: the editor opens; name it, add its song and see its controllers 
 
 test("cues: add, pick an effect and colors, snap to beats, undo; the preview is the engine's", async ({ page, stack }) => {
   await page.goto(`/timeline.html?s=${showId}`);
-  await expect(page.locator(".tle-lane:not(.is-group)")).toHaveCount(3);
+  await expect(page.locator(".tle-lane:not(.is-group):not(.is-prop)")).toHaveCount(3);
   await until(() => page.evaluate(() => [...window.__timeline.lanes.values()].every(l => l.renderer)), { message: "preview engines" });
   // N adds a cue at the playhead on the first lane
   await page.locator(".tle-scroll").focus();

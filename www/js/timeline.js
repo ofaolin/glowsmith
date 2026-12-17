@@ -1,7 +1,8 @@
 // The timeline editor (timeline.html?s=<show id>): a show made in the app.
 //
 // Lanes: "All controllers", your groups of controllers, then one lane per
-// controller. A cue on a lane is a WLED look (an effect with its settings, or
+// controller, each with its props under it (the runs and sections of your
+// layouts, tl.props: show-props.js; a prop's cue wins on its lights). A cue on a lane is a WLED look (an effect with its settings, or
 // a scene saved on that controller) with brightness, fades, a beat look,
 // "follow the music" (loudness or bass), and keyframes (values that change
 // over the cue). On a controller its own cue wins over a group cue.
@@ -27,6 +28,7 @@ import "./fx-meta.js";
 const FXM = globalThis.GLOWSMITH_FX;
 import { createLayoutView } from "./layout-view.js";
 import { housePositions } from "./house-map.js";
+import { showProps } from "./show-props.js";
 import { outputsEditor, findSong } from "./show-settings.js";
 import { where as stemsWhere, separate as separateStems, analyze as analyzeStems, decodeStemFiles, STEM_LABELS } from "./stems.js";
 import { SongFollower } from "./show-sync.js";
@@ -53,6 +55,8 @@ const STEM_REACT = { vocals: "vocals", drums: "drums", bass: "bassline", guitar:
 const stemsPresent = () => Object.keys(tl.stems?.level || {});
 let sepJob = null;               // a separation running: { ctrl, phase, done, total, etaMs, gpu }
 const STAGE_KEY = "glowsmith:timelineStage";
+const PROPS_SHUT_KEY = `glowsmith:propsShut:${SHOW_ID}`;   // the controllers whose props are folded away, per show
+let propsShut = (() => { try { const v = JSON.parse(localStorage.getItem(PROPS_SHUT_KEY)); return new Set(Array.isArray(v) ? v : []); } catch { return new Set(); } })();
 
 let show = null, tl = null, controllers = [], status = {}, settings = null;
 let z = 0.05, playhead = 0, snap = true, sel = new Set(), lastLook = null, selSection = null, lastLane = null, keyParam = "bri";
@@ -81,9 +85,14 @@ const rgbHex = c => "#" + (Array.isArray(c) ? c : [0, 0, 0]).slice(0, 3).map(v =
 const hexRgb = s => [1, 3, 5].map(i => parseInt(s.slice(i, i + 2), 16));
 const order = () => show.outputs.map(o => o.controllerId);
 const groupLanes = () => [ALL_LANE, ...(tl.groups || []).map(g => g.id)];
-const laneOrder = () => [...groupLanes(), ...order()];
-const laneName = id => id === ALL_LANE ? "All controllers" : tl.groups?.find(g => g.id === id)?.name || ctl(id)?.name || "Removed";
+const propsOf = cid => (tl.props || []).filter(p => p.controllerId === cid);
+const propById = id => (tl.props || []).find(p => p.id === id) || null;
+const isProp = id => !!propById(id);
+// every lane top to bottom (a controller's props under it); shown: without the props folded away
+const laneOrder = ({ shown = false } = {}) => [...groupLanes(), ...order().flatMap(cid => [cid, ...(shown && propsShut.has(cid) ? [] : propsOf(cid).map(p => p.id))])];
+const laneName = id => id === ALL_LANE ? "All controllers" : tl.groups?.find(g => g.id === id)?.name || propById(id)?.name || ctl(id)?.name || "Removed";
 const isGroup = id => isGroupLane(tl, id);
+const lanesKey = () => JSON.stringify([tl.groups, tl.props || []]);   // what the lanes are drawn for
 const sectionEnd = i => tl.sections[i + 1]?.at ?? tl.durationMs;
 const b64 = bytes => { let s = ""; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(s); };
 const SEC_COLORS = { intro: "#6aa8ff", verse: "#7be0a0", build: "#ffd36a", chorus: "#ff8a5c", break: "#c49bff", outro: "#6aa8ff", drop: "#ff5c8a" };
@@ -103,6 +112,7 @@ async function load() {
     build();
     setPlayer(p);
     loadSong();
+    takeProps({ auto: true }).catch(e => console.warn("props:", e));   // a show made before props: take them from the layouts
   } catch (e) { fail(e.status === 404 ? "There's no such show." : e.message, e.status === 404); }
 }
 function fail(msg, gone) {
@@ -211,7 +221,7 @@ function build() {
 }
 
 // ------------------------------------------------------------------ lanes, cues, layout
-let lanesSig = "";   // the groups the lanes were drawn for
+let lanesSig = "";   // the groups and props the lanes were drawn for
 // where the show's LEDs are in the house (your layouts, as in the dashboard's view): the effects that cross it
 let housePosP = null, housePosFor = "", houseLaid = null;   // houseLaid: some of the show's lights are in a layout
 function housePos() {
@@ -219,15 +229,41 @@ function housePos() {
   if (housePosP && housePosFor === sig) return housePosP;
   housePosFor = sig;
   return (housePosP = (async () => {
-    const [{ layouts: list }, { views }] = await Promise.all([api.layouts.list(), api.views.list().catch(() => ({ views: [] }))]);
-    const ids = new Set(show.outputs.map(o => o.controllerId));
-    const full = await Promise.all(list.filter(l => (l.controllers || []).some(id => ids.has(id))).map(l => api.layouts.get(l.id).catch(() => null)));
-    houseLaid = full.some(Boolean);
-    return housePositions({ layouts: full.filter(Boolean), items: views.find(v => v.id === "main")?.items || null, outputs: show.outputs });
+    const [full, { views }] = await Promise.all([showLayouts(), api.views.list().catch(() => ({ views: [] }))]);
+    houseLaid = full.length > 0;
+    return housePositions({ layouts: full, items: views.find(v => v.id === "main")?.items || null, outputs: show.outputs });
   })().catch(() => housePositions({ outputs: show.outputs })));
 }
+// the layouts with any of the show's controllers in them (in full: runs, sections)
+async function showLayouts() {
+  const { layouts: list } = await api.layouts.list();
+  const ids = new Set(show.outputs.map(o => o.controllerId));
+  const full = await Promise.all(list.filter(l => (l.controllers || []).some(id => ids.has(id))).map(l => api.layouts.get(l.id).catch(() => null)));
+  return full.filter(Boolean);
+}
+// props: the runs and sections of your layouts, taken again (the show keeps its own copy, tl.props)
+async function takeProps({ auto = false } = {}) {
+  const layouts = await showLayouts();
+  if (auto && (!layouts.length || tl.props?.length)) return;
+  const props = showProps({ layouts, outputs: show.outputs }), ids = new Set(props.map(p => p.id));
+  if (auto && !props.length) return;
+  const keep = id => !id.startsWith("p_") || ids.has(id);
+  const before = tl.cues.length;
+  edit(t => {
+    t.props = props;
+    for (const g of t.groups) g.controllerIds = g.controllerIds.filter(keep);
+    const empty = new Set(t.groups.filter(g => !g.controllerIds.length).map(g => g.id));
+    t.groups = t.groups.filter(g => !empty.has(g.id));
+    t.cues = t.cues.filter(c => keep(c.controllerId) && !empty.has(c.controllerId));
+  }, { undoable: !auto });
+  if (auto) return;
+  housePosP = null;   // the layouts changed: where the lights are, again
+  housePos().then(p => { for (const [id, l] of lanes) l.renderer?.setPositions(p.get(id)); drawStage(true); });
+  const dropped = before - tl.cues.length;
+  toast(`Props updated: ${props.length}${dropped ? ` · ${dropped === 1 ? "1 cue" : `${dropped} cues`} removed with ${dropped === 1 ? "its prop" : "their props"}` : ""}`, { kind: dropped ? "info" : "success", ...(dropped ? { timeout: 8000 } : {}) });
+}
 function renderLanes() {
-  lanesSig = JSON.stringify(tl.groups);
+  lanesSig = lanesKey();
   for (const l of lanes.values()) l.renderer?.destroy();
   lanes.clear();
   const box = $(".tle-lanes"), stage = $(".tle-stage");
@@ -245,10 +281,14 @@ function renderLanes() {
   box.innerHTML = groupLanes().map(groupRow).join("")
     + `<div class="tle-row tle-addrow"><div class="tle-head"><button type="button" class="btn btn-xs btn-ghost" data-add-group>${icon("plus", { size: 12 })}<span>Group</span></button></div><div class="tle-track tle-track-none"></div></div>`
     + show.outputs.map(o => {
-      const c = ctl(o.controllerId);
-      return `<div class="tle-row tle-lane" data-lane="${esc(o.controllerId)}">
-      <div class="tle-head"><span class="mini-dot" style="background:${esc(c?.color || "#888")}"></span><span class="truncate">${esc(c?.name || "Removed")}</span><small class="dim">${o.leds}</small></div>
-      <div class="tle-track" role="list" aria-label="${esc(c?.name || "Lane")} cues"></div></div>`;
+      const c = ctl(o.controllerId), ps = propsOf(o.controllerId), shut = propsShut.has(o.controllerId);
+      return `<div class="tle-row tle-lane${ps.length ? " has-props" : ""}" data-lane="${esc(o.controllerId)}">
+      <div class="tle-head">${ps.length ? `<button type="button" class="tle-disc" data-props="${esc(o.controllerId)}" aria-expanded="${!shut}" aria-label="${esc(c?.name || "Controller")}: props" data-tip="${shut ? "Show" : "Hide"} its props">${icon(shut ? "chevron-right" : "chevron-down", { size: 12 })}</button>` : ""}<span class="mini-dot" style="background:${esc(c?.color || "#888")}"></span><span class="truncate">${esc(c?.name || "Removed")}</span><small class="dim">${o.leds}</small></div>
+      <div class="tle-track" role="list" aria-label="${esc(c?.name || "Lane")} cues"></div></div>`
+        + ps.map(p => { const n = p.ranges.reduce((k, [a, b]) => k + b - a, 0), sub = p.parent && ps.some(x => x.id === p.parent);
+          return `<div class="tle-row tle-lane is-prop${sub ? " is-sub" : ""}" data-lane="${esc(p.id)}" data-of="${esc(o.controllerId)}"${shut ? " hidden" : ""}>
+      <div class="tle-head" title="${esc(`${c?.name || ""} · ${p.name} · LEDs ${p.ranges.map(([a, b]) => `${a}-${b - 1}`).join(", ")}`)}"><span class="truncate">${esc(p.name)}</span><small class="dim">${n}</small></div>
+      <div class="tle-track" role="list" aria-label="${esc(p.name)} cues"></div></div>`; }).join("");
     }).join("");
   stage.innerHTML = show.outputs.map(o => `<div class="tle-strip"><span class="truncate small">${esc(ctl(o.controllerId)?.name || "Removed")}</span><canvas width="${o.leds}" height="1" data-strip="${esc(o.controllerId)}" aria-label="Preview of ${esc(ctl(o.controllerId)?.name || "")}" role="img"></canvas></div>`).join("");
   for (const o of show.outputs) {
@@ -259,6 +299,7 @@ function renderLanes() {
     LaneRenderer.create({ createEngine, leds: o.leds, timeline: tl, controllerId: o.controllerId, order: order() }).then(r => {
       if (lanes.get(o.controllerId) !== entry) { r.destroy(); return; }
       entry.renderer = r;
+      r.onEngine = () => { if (mode === "idle") drawStage(true); };   // a prop's engine is ready
       housePos().then(p => { if (lanes.get(o.controllerId) === entry) { r.setPositions(p.get(o.controllerId)); drawStage(true); } });
       drawStage(true);
     }).catch(e => console.warn("preview engine:", e));
@@ -268,9 +309,19 @@ function renderLanes() {
     track.addEventListener("dblclick", e => { if (e.target === track) addCue({ lane: track.parentElement.dataset.lane, at: timeAtX(e.clientX) }); });
   }
   box.querySelectorAll("[data-group]").forEach(b => b.onclick = () => { if (b.dataset.group !== ALL_LANE) groupDialog(b.dataset.group); });
+  box.querySelectorAll("[data-props]").forEach(b => b.onclick = () => toggleProps(b.dataset.props));
   box.querySelector("[data-add-group]").onclick = () => groupDialog(null);
   renderCues();
   if (stageMode === "house") setStage("house");
+}
+
+// fold a controller's props away (or show them again): remembered per show
+function toggleProps(cid) {
+  propsShut.has(cid) ? propsShut.delete(cid) : propsShut.add(cid);
+  try { localStorage.setItem(PROPS_SHUT_KEY, JSON.stringify([...propsShut])); } catch {}
+  const shut = propsShut.has(cid), b = main.querySelector(`[data-props="${CSS.escape(cid)}"]`);
+  for (const row of main.querySelectorAll(`.tle-lane[data-of="${CSS.escape(cid)}"]`)) row.hidden = shut;
+  if (b) { b.setAttribute("aria-expanded", String(!shut)); b.dataset.tip = `${shut ? "Show" : "Hide"} its props`; b.innerHTML = icon(shut ? "chevron-right" : "chevron-down", { size: 12 }); }
 }
 
 function renderCues() {
@@ -752,6 +803,7 @@ function edit(fn, { undoable = true, merge = false, keepInspector = false } = {}
 }
 function changed({ cues = true, inspector = true } = {}) {
   if (song?.full && tl.hits?.song !== hitsKey()) analyzeSoon();     // the beat grid moved: the hits follow it
+  if (lanesSig !== lanesKey()) renderLanes();                       // groups or props changed
   for (const l of lanes.values()) l.renderer?.setTimeline(tl);
   if (cues) { renderCues(); renderSections(); }
   layout(); if (inspector) renderInspector(); renderUndo();
@@ -761,7 +813,8 @@ function changed({ cues = true, inspector = true } = {}) {
 function normalize() {
   tl.durationMs = clamp(Math.round(tl.durationMs), 1000, TL_LIMITS.maxDurationMs);
   const laneSet = new Set(laneOrder());
-  tl.cues = tl.cues.filter(c => laneSet.has(c.controllerId) || !isGroup(c.controllerId) && !c.controllerId.startsWith("g_"));
+  // cues on a removed group or prop go; a controller's (and its props') stay while it's out of the show
+  tl.cues = tl.cues.filter(c => laneSet.has(c.controllerId) || (c.controllerId.startsWith("p_") ? isProp(c.controllerId) : !isGroup(c.controllerId) && !c.controllerId.startsWith("g_")));
   for (const c of tl.cues) {
     c.at = clamp(Math.round(c.at), 0, tl.durationMs - TL_LIMITS.minDurMs);
     c.dur = clamp(Math.round(c.dur), TL_LIMITS.minDurMs, tl.durationMs - c.at);
@@ -781,7 +834,6 @@ function undo() { if (!undoStack.length) return; redoStack.push(JSON.stringify(t
 function redo() { if (!redoStack.length) return; undoStack.push(JSON.stringify(tl)); tl = JSON.parse(redoStack.pop()); undoStack.mergeKey = null; afterHistory(); }
 function afterHistory() {
   normalize();
-  if (lanesSig !== JSON.stringify(tl.groups)) renderLanes();
   changed();
 }
 function renderUndo() { const u = $("[data-undo]"), r = $("[data-redo]"); if (u) u.disabled = !undoStack.length; if (r) r.disabled = !redoStack.length; }
@@ -797,7 +849,7 @@ function addCue({ lane, at } = {}) {
   at = snapT(at ?? playhead);
   if (at >= tl.durationMs - TL_LIMITS.minDurMs) at = Math.max(0, tl.durationMs - beatLen() * 4);
   const look = structuredClone(focus?.state ? { state: focus.state, source: focus.source } : lastLook || { state: DEFAULT_LOOK() });
-  if (isGroup(lane) && look.source?.kind === "scene") { look.state = DEFAULT_LOOK(); delete look.source; }
+  if ((isGroup(lane) || isProp(lane)) && look.source?.kind === "scene") { look.state = DEFAULT_LOOK(); delete look.source; }
   const c = { id: newId(), controllerId: lane, at, dur: Math.round(tl.bpm ? beatLen() * 4 : 2000), state: look.state, bri: 255, beat: null, fadeIn: 0, fadeOut: 0 };
   if (look.source) c.source = look.source;
   edit(t => { t.cues.push(c); });
@@ -878,7 +930,7 @@ function onTrackDown(e) {
   const edge = e.target.dataset.edge || null;
   const before = JSON.stringify(tl);
   const start = new Map([...sel].map(x => [x, { ...cueById(x) }]));
-  const prim = start.get(id), x0 = e.clientX, rows = laneOrder();
+  const prim = start.get(id), x0 = e.clientX, rows = laneOrder({ shown: true });
   let moved = false, laneShift = 0;
   const mv = ev => {
     const dt = (ev.clientX - x0) / z;
@@ -917,8 +969,8 @@ function onTrackDown(e) {
   };
   addEventListener("pointermove", mv); addEventListener("pointerup", up); addEventListener("pointercancel", up);
 }
-// a scene belongs to one controller: it can't go on a group lane
-const laneOk = (c, lane) => !(isGroup(lane) && c.source?.kind === "scene");
+// a scene belongs to one controller (all of its lights): it can't go on a group's or a prop's lane
+const laneOk = (c, lane) => !((isGroup(lane) || isProp(lane)) && c.source?.kind === "scene");
 
 function onMarquee(e) {
   const content = $(".tle-content"), box = $(".tle-marquee"), cr = content.getBoundingClientRect();
@@ -976,6 +1028,8 @@ function groupDialog(id) {
       <div class="field"><span class="field-label" id="gd-c">Controllers</span>
         <div class="ctl-pick" role="group" aria-labelledby="gd-c">${show.outputs.map(o => { const c = ctl(o.controllerId); return `<button type="button" class="chip" data-c="${esc(o.controllerId)}" aria-pressed="${picked.has(o.controllerId)}"><span class="swatch" style="background:${esc(c?.color || "#888")}"></span><span>${esc(c?.name || "Removed")}</span></button>`; }).join("")}</div>
         <div class="field-hint">Cues on the group's lane play on all of these. A Chase on the beat runs across them in this show's order.</div></div>
+      ${tl.props?.length ? `<div class="field"><span class="field-label" id="gd-p">Props</span>
+        <div class="ctl-pick" role="group" aria-labelledby="gd-p">${tl.props.map(p => `<button type="button" class="chip" data-c="${esc(p.id)}" aria-pressed="${picked.has(p.id)}" title="${esc(ctl(p.controllerId)?.name || "")}"><span class="swatch" style="background:${esc(ctl(p.controllerId)?.color || "#888")}"></span><span>${esc(p.name)}</span></button>`).join("")}</div></div>` : ""}
       <p class="field-error" data-err role="alert" hidden></p>
     </div>
     <div class="dialog-foot">${g ? `<button class="btn btn-danger" type="button" data-del>${icon("trash")}<span>Delete</span></button><span class="spacer"></span>` : ""}<button class="btn btn-subtle" type="button" data-no>Cancel</button><button class="btn btn-primary" type="button" data-ok>${g ? "Save" : "Add the group"}</button></div>`;
@@ -994,9 +1048,9 @@ function groupDialog(id) {
   d.querySelector("[data-ok]").onclick = () => {
     const name = d.querySelector("#gd-n").value.trim();
     if (!name) { err.textContent = "Give the group a name."; err.hidden = false; return; }
-    if (!picked.size) { err.textContent = "Pick its controllers."; err.hidden = false; return; }
+    if (!picked.size) { err.textContent = "Pick its controllers or props."; err.hidden = false; return; }
     if (!g && tl.groups.length >= TL_LIMITS.groups) { err.textContent = `At most ${TL_LIMITS.groups} groups.`; err.hidden = false; return; }
-    const ids = order().filter(x => picked.has(x));
+    const ids = [...order(), ...(tl.props || []).map(p => p.id)].filter(x => picked.has(x));
     d.close();
     edit(t => { if (g) Object.assign(t.groups.find(x => x.id === id), { name, controllerIds: ids }); else t.groups.push({ id: rid("g_"), name, controllerIds: ids }); });
     renderLanes(); layout();
@@ -1396,9 +1450,10 @@ function renderInspector() {
   if (gs && !GS_KEYS.includes(keyParam)) keyParam = "bri";
   const meta = fxMeta(seg.fx ?? 0);
   const sameLane = cs.every(x => x.controllerId === c.controllerId);
-  const onCtl = cs.every(x => !isGroup(x.controllerId));
+  const onCtl = cs.every(x => !isGroup(x.controllerId) && !isProp(x.controllerId));
   const inGroup = cs.some(x => isGroup(x.controllerId));
-  const laneOpts = laneOrder().map(id => `<option value="${esc(id)}"${id === c.controllerId ? " selected" : ""}${scene && isGroup(id) ? " disabled" : ""}>${esc(laneName(id))}</option>`).join("");
+  const laneOpt = id => `<option value="${esc(id)}"${id === c.controllerId ? " selected" : ""}${scene && (isGroup(id) || isProp(id)) ? " disabled" : ""}>${esc(laneName(id))}</option>`;
+  const laneOpts = groupLanes().map(laneOpt).join("") + order().map(cid => { const ps = propsOf(cid); return ps.length ? `<optgroup label="${esc(laneName(cid))}">${[cid, ...ps.map(p => p.id)].map(laneOpt).join("")}</optgroup>` : laneOpt(cid); }).join("");
   const r = c.react || null;
   box.innerHTML = `
     <div class="card-head"><span class="px-label grow">${multi ? `${cs.length} cues` : "Cue"}</span>
@@ -1415,7 +1470,7 @@ function renderInspector() {
       </div>`}
       <div class="field"><span class="field-label" id="ti-look-l">Look</span>
         <div class="segmented" role="group" aria-labelledby="ti-look-l" data-look>
-          <button type="button" data-v="effect" aria-pressed="${!scene}">${icon("sparkle")}Effect</button><button type="button" data-v="scene" aria-pressed="${scene}" ${sameLane && onCtl ? "" : `disabled data-tip="${onCtl ? "Select cues of one lane: scenes belong to a controller" : "Scenes belong to one controller: not on a group lane"}"`}>${icon("layers")}Scene</button></div></div>
+          <button type="button" data-v="effect" aria-pressed="${!scene}">${icon("sparkle")}Effect</button><button type="button" data-v="scene" aria-pressed="${scene}" ${sameLane && onCtl ? "" : `disabled data-tip="${onCtl ? "Select cues of one lane: scenes belong to a controller" : "Scenes belong to a whole controller: not on a group's or a prop's lane"}"`}>${icon("layers")}Scene</button></div></div>
       ${scene ? `<div class="field"><label class="field-label" for="ti-scene">Scene on ${esc(ctl(c.controllerId)?.name || "")}</label>
           <select id="ti-scene" class="select select-sm" data-scene><option>${esc(c.source?.name || "Loading…")}</option></select>
           <div class="field-hint">Scenes saved in the Forge. The cue keeps a copy: change the scene later, pick it again here.</div></div>`
@@ -1699,6 +1754,8 @@ function renderShowPanel(box) {
         <div class="row wrap"><button class="btn btn-sm" data-fsec ${show.audio ? "" : "disabled"}>${icon("wave")}<span>Find the sections</span></button>
           <button class="btn btn-sm btn-ghost" data-asec>Add at the playhead</button></div></div>
       <div class="field tle-inst-f" data-inst-panel>${instrumentsPanel()}</div>
+      <div class="field"><span class="field-label" id="ts-props-l" data-tip="The runs and sections of your layouts: each is a lane under its controller. The show keeps its own copy.">Props from your layouts</span>
+        <div class="row tle-props-row" aria-labelledby="ts-props-l"><span class="small grow" data-props-n>${(tl.props || []).length}</span><button type="button" class="btn btn-sm btn-ghost" data-props-update data-tip="Take the runs and sections from your layouts again">${icon("refresh")}<span>Update</span></button></div></div>
       <div class="field tle-outs" data-outs></div>
       <details class="tle-keys small"><summary>Shortcuts</summary>
         <dl><dt>Space</dt><dd>Preview / pause</dd><dt>N</dt><dd>New cue at the playhead</dd><dt>Double-click</dt><dd>New cue there</dd><dt>Drag on a lane</dt><dd>Select cues in a box</dd>
@@ -1709,6 +1766,7 @@ function renderShowPanel(box) {
   bindShowSettings(box);
   bindInstruments(box);
   box.querySelector("[data-auto2]").onclick = () => autoBuildDialog();
+  box.querySelector("[data-props-update]").onclick = e => withBusy(e.currentTarget, takeProps().catch(err => toast(err.message, { kind: "error" })));
   box.querySelector("[data-len]").onchange = e => { const v = Math.round(+e.target.value * 1000); if (v >= 1000) { edit(t => { t.durationMs = v; }); fit(); } };
   box.querySelector("[data-match]")?.addEventListener("click", () => { edit(t => { t.durationMs = Math.ceil(song.duration); }); fit(); });
   box.querySelector("[data-bpm]").onchange = e => { const v = +e.target.value; edit(t => { t.bpm = v >= 30 && v <= 300 ? v : null; }); };
@@ -1919,7 +1977,7 @@ addEventListener("beforeunload", e => { if (dirty) { saveNow(); e.preventDefault
 function nudge(dt, dLane) {
   const cs = [...sel].map(cueById).filter(Boolean);
   if (!cs.length) return false;
-  const rows = laneOrder(), sp = span(cs);
+  const rows = laneOrder({ shown: true }), sp = span(cs);
   if (dLane && !cs.every(c => { const j = rows.indexOf(c.controllerId) + dLane; return j >= 0 && j < rows.length && laneOk(c, rows[j]); })) return true;
   const d = clamp(dt, -sp.start, tl.durationMs - sp.end);
   edit(t => { for (const c of cs) { const x = t.cues.find(y => y.id === c.id); x.at += d; if (dLane) x.controllerId = rows[rows.indexOf(x.controllerId) + dLane]; } }, { merge: "nudge" });
@@ -1964,7 +2022,7 @@ subscribe("shows", async ev => {
     const outsChanged = JSON.stringify(s.outputs) !== JSON.stringify(show.outputs);
     const songChanged = s.audio?.uploadedAt !== show.audio?.uploadedAt;
     if (dirty || saving) { if (outsChanged || songChanged) { show = { ...show, outputs: s.outputs, audio: s.audio, name: s.name }; if (outsChanged) renderLanes(); if (songChanged) loadSong(); } return; }
-    const groupsChanged = JSON.stringify(s.timeline.groups || []) !== JSON.stringify(tl.groups || []);
+    const groupsChanged = JSON.stringify([s.timeline.groups || [], s.timeline.props || []]) !== JSON.stringify([tl.groups || [], tl.props || []]);
     setShow(s);
     if (outsChanged || groupsChanged) renderLanes(); else if (tlChanged) { for (const l of lanes.values()) l.renderer?.setTimeline(tl); renderCues(); }
     renderSections();

@@ -12,6 +12,7 @@ import { HttpError } from "./http-util.js";
 import { FseqReader, FseqError, mediaName } from "./fseq.js";
 import { TL_LIMITS, BEAT_LOOKS, BEAT_ON, REACT_TO, ALL_LANE, STEM_NAMES } from "../../www/js/show-timeline.js";
 import { validateMusicFx } from "../../www/js/music-fx.js";
+import { PROP_ID_RE, PROP_LIMIT, PROP_MAX_LED } from "../../www/js/show-props.js";
 
 export const MAX_SHOWS = 200, MAX_OUTPUTS = 100;
 export const MAX_SEQUENCE_BYTES = 1024 * 1024 * 1024, MAX_AUDIO_BYTES = 200 * 1024 * 1024;
@@ -64,7 +65,7 @@ const isInt = (v, a, b) => Number.isInteger(v) && v >= a && v <= b;
 // WLED segment keys a cue may set (the engine applies them with WLED's own deserializeState)
 const SEG_KEYS = new Set(["id", "start", "stop", "grp", "spc", "of", "on", "bri", "cct", "fx", "sx", "ix", "c1", "c2", "c3", "o1", "o2", "o3", "pal", "col", "rev", "mi", "rY", "mY", "tp", "si", "m12", "set", "n", "i", "startY", "stopY", "frz"]);
 
-export function newTimeline(durationMs = 60000) { return { durationMs, bpm: null, beatOffsetMs: 0, downbeat: 0, groups: [], sections: [], energy: null, hits: null, cues: [] }; }
+export function newTimeline(durationMs = 60000) { return { durationMs, bpm: null, beatOffsetMs: 0, downbeat: 0, groups: [], props: [], sections: [], energy: null, hits: null, cues: [] }; }
 const GROUP_ID_RE = /^g_[A-Za-z0-9]{1,16}$/, SECTION_ID_RE = /^s_[A-Za-z0-9]{1,16}$/, B64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
 const rgbOk = v => Array.isArray(v) && v.length === 3 && v.every(x => isInt(x, 0, 255));
 
@@ -83,7 +84,29 @@ export function validateTimeline(tl) {
   const db = tl.downbeat ?? 0;
   if (!isInt(db, 0, 3)) bad("timeline.downbeat must be 0-3 (which beat starts a bar)");
   out.downbeat = db;
-  // lane groups: cues on a group's lane play on every controller in it ("all": every controller of the show)
+  // props: the runs and sections of your layouts on the show's controllers, as they were when the show took
+  // them (show-props.js); each is a lane: its cues light its LEDs, over the controller's own
+  const props = tl.props ?? [];
+  if (!Array.isArray(props) || props.length > PROP_LIMIT) bad(`timeline.props must list up to ${PROP_LIMIT} props`);
+  const pids = new Set();
+  const outProps = props.map((p, i) => {
+    const at = `props[${i}]`;
+    if (!isObj(p) || typeof p.id !== "string" || !PROP_ID_RE.test(p.id) || pids.has(p.id)) bad(`${at}.id must look like p_abc123 (once)`);
+    pids.add(p.id);
+    if (typeof p.name !== "string" || !p.name.trim()) bad(`${at}.name is required`);
+    if (typeof p.controllerId !== "string" || !ID_RE.test(p.controllerId) || PROP_ID_RE.test(p.controllerId) || GROUP_ID_RE.test(p.controllerId)) bad(`${at}.controllerId must be a controller id`);
+    if (!Array.isArray(p.ranges) || !p.ranges.length || p.ranges.length > 1000) bad(`${at}.ranges must list 1-1000 LED ranges`);
+    p.ranges.forEach((r, j) => {
+      if (!Array.isArray(r) || r.length !== 2 || !isInt(r[0], 0, PROP_MAX_LED) || !isInt(r[1], 0, PROP_MAX_LED) || r[1] <= r[0] || (j && r[0] < p.ranges[j - 1][1]))
+        bad(`${at}.ranges[${j}] must be [first LED, end] (end not included), rising, not overlapping, within 0-${PROP_MAX_LED}`);
+    });
+    if (p.kind !== "run" && p.kind !== "section") bad(`${at}.kind must be "run" or "section"`);
+    const o = { id: p.id, name: p.name.trim().slice(0, 60), controllerId: p.controllerId, ranges: p.ranges.map(r => [r[0], r[1]]), kind: p.kind, parent: p.parent ?? null };
+    if (typeof p.layoutId === "string" && ID_RE.test(p.layoutId)) o.layoutId = p.layoutId;
+    return o;
+  });
+  outProps.forEach((p, i) => { if (p.parent !== null && (typeof p.parent !== "string" || p.parent === p.id || !pids.has(p.parent))) bad(`props[${i}].parent must be another prop's id or null`); });
+  // lane groups: cues on a group's lane play on every controller (or prop) in it ("all": every controller of the show)
   const groups = tl.groups ?? [];
   if (!Array.isArray(groups) || groups.length > TL_LIMITS.groups) bad(`timeline.groups must list up to ${TL_LIMITS.groups} groups`);
   const gids = new Set();
@@ -91,9 +114,12 @@ export function validateTimeline(tl) {
     if (!isObj(g) || typeof g.id !== "string" || !GROUP_ID_RE.test(g.id) || gids.has(g.id)) bad(`groups[${i}].id must look like g_abc123 (once)`);
     gids.add(g.id);
     if (typeof g.name !== "string" || !g.name.trim()) bad(`groups[${i}].name is required`);
-    if (!Array.isArray(g.controllerIds) || !g.controllerIds.length || g.controllerIds.length > 100 || !g.controllerIds.every(x => typeof x === "string" && ID_RE.test(x))) bad(`groups[${i}].controllerIds must list 1-100 controller ids`);
+    if (!Array.isArray(g.controllerIds) || !g.controllerIds.length || g.controllerIds.length > 100 || !g.controllerIds.every(x => typeof x === "string" && ID_RE.test(x))) bad(`groups[${i}].controllerIds must list 1-100 controller or prop ids`);
+    const gone = g.controllerIds.find(x => PROP_ID_RE.test(x) && !pids.has(x));
+    if (gone) bad(`groups[${i}].controllerIds: no prop ${gone}`);
     return { id: g.id, name: g.name.trim().slice(0, 40), controllerIds: [...new Set(g.controllerIds)] };
   });
+  out.props = outProps;
   // song sections: markers (a section runs to the next one)
   const sections = tl.sections ?? [];
   if (!Array.isArray(sections) || sections.length > TL_LIMITS.sections) bad(`timeline.sections must list up to ${TL_LIMITS.sections} sections`);
@@ -184,8 +210,9 @@ export function validateTimeline(tl) {
     if (typeof c.id !== "string" || !CUE_ID_RE.test(c.id)) bad(`${at}.id must look like q_abc123`);
     if (ids.has(c.id)) bad(`${at}: id ${c.id} is used twice`);
     ids.add(c.id);
-    if (typeof c.controllerId !== "string" || !ID_RE.test(c.controllerId)) bad(`${at}.controllerId must be a controller id, a group id or "all"`);
+    if (typeof c.controllerId !== "string" || !ID_RE.test(c.controllerId)) bad(`${at}.controllerId must be a controller id, a prop id, a group id or "all"`);
     if (GROUP_ID_RE.test(c.controllerId) && !gids.has(c.controllerId)) bad(`${at}.controllerId: no group ${c.controllerId}`);
+    if (PROP_ID_RE.test(c.controllerId) && !pids.has(c.controllerId)) bad(`${at}.controllerId: no prop ${c.controllerId}`);
     if (!isInt(c.at, 0, out.durationMs - 1)) bad(`${at}.at must be a whole number of ms inside the show`);
     if (!isInt(c.dur, TL_LIMITS.minDurMs, TL_LIMITS.maxDurationMs)) bad(`${at}.dur must be ${TL_LIMITS.minDurMs} ms or more`);
     const q = { id: c.id, controllerId: c.controllerId, at: c.at, dur: Math.min(c.dur, out.durationMs - c.at) };
