@@ -32,8 +32,9 @@ export class Player {
   // createEngine: (opts) => engine (www/engine/wled-engine.js);
   // audio: { out: AudioOut, command(song, startMs) → { bin, args, name } (throws why not) | null when the song plays elsewhere, latencyMs() };
   // onBusy(): something starts (power on the FM transmitter…); onIdle(): nothing plays any more
-  constructor({ shows, controllers, sender, log, emit, activity, createEngine, audio = null, onBusy, onIdle, now = () => performance.now(), gapMs = LIST_GAP_MS }) {
-    Object.assign(this, { shows, controllers, sender, log, now, createEngine, audio, gapMs });
+  // positions(outputs) → Map(controllerId → LED positions in the house): for Glowsmith's own effects that cross it (house-map.js)
+  constructor({ shows, controllers, sender, log, emit, activity, createEngine, audio = null, onBusy, onIdle, now = () => performance.now(), gapMs = LIST_GAP_MS, positions = null }) {
+    Object.assign(this, { shows, controllers, sender, log, now, createEngine, audio, gapMs, positions });
     this.emit = emit || (() => {});
     this.activity = activity || (() => {});
     this.onBusy = onBusy || (() => {});
@@ -105,8 +106,10 @@ export class Player {
     let lanes = null;
     if (show.kind === "timeline") {
       lanes = new Map();
+      let pos = null;
+      try { pos = this.positions?.(show.outputs) || null; } catch (e) { this.log?.warn?.(`house positions: ${e.message}`); }
       try {
-        for (const o of show.outputs) lanes.set(o.controllerId, await LaneRenderer.create({ createEngine: this.createEngine, leds: o.leds, timeline: show.timeline, controllerId: o.controllerId, order: show.outputs.map(x => x.controllerId) }));
+        for (const o of show.outputs) lanes.set(o.controllerId, await LaneRenderer.create({ createEngine: this.createEngine, leds: o.leds, timeline: show.timeline, controllerId: o.controllerId, order: show.outputs.map(x => x.controllerId), positions: pos?.get(o.controllerId) || null }));
       } catch (e) { for (const l of lanes.values()) l.destroy(); throw e; }
     }
     return this.#start({

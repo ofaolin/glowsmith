@@ -19,12 +19,13 @@ import { subscribe } from "./sse.js";
 import { icon, esc, h, toast, withBusy, debounce, clamp, openDialog, promptDialog, confirmDialog } from "./ui.js";
 import { createEngine } from "../engine/wled-engine.js";
 import { LaneRenderer, effectState, beatGrid, barGrid, snapToBeat, laneCues, keyValue, laneMembers, isGroupLane, isDownbeat, ALL_LANE, BEAT_LOOKS, TL_LIMITS } from "./show-timeline.js";
-import { findTempo, monoOf, waveformPeaks, energyCurve, findSections, findHits, findDownbeat } from "./beats.js";
+import { findTempo, monoOf, waveformPeaks, energyCurve, findSections, findHits, findDownbeat, findChords } from "./beats.js";
 import { autoBuild, suggestParts, STYLES, FEELS } from "./show-autobuild.js";
 import { effectDialog, colorSetDialog, drawPicture, paletteCss, saveLook, PICTURE, allColorSets, colorStrip } from "./timeline-fxpicker.js";
 import "./fx-meta.js";
 const FXM = globalThis.GLOWSMITH_FX;
 import { createLayoutView } from "./layout-view.js";
+import { housePositions } from "./house-map.js";
 import { outputsEditor, findSong } from "./show-settings.js";
 import { where as stemsWhere, separate as separateStems, analyze as analyzeStems, decodeStemFiles, STEM_LABELS } from "./stems.js";
 import { SongFollower } from "./show-sync.js";
@@ -210,6 +211,19 @@ function build() {
 
 // ------------------------------------------------------------------ lanes, cues, layout
 let lanesSig = "";   // the groups the lanes were drawn for
+// where the show's LEDs are in the house (your layouts, as in the dashboard's view): the effects that cross it
+let housePosP = null, housePosFor = "";
+function housePos() {
+  const sig = show.outputs.map(o => `${o.controllerId}:${o.leds}`).join(",");
+  if (housePosP && housePosFor === sig) return housePosP;
+  housePosFor = sig;
+  return (housePosP = (async () => {
+    const [{ layouts: list }, { views }] = await Promise.all([api.layouts.list(), api.views.list().catch(() => ({ views: [] }))]);
+    const ids = new Set(show.outputs.map(o => o.controllerId));
+    const full = await Promise.all(list.filter(l => (l.controllers || []).some(id => ids.has(id))).map(l => api.layouts.get(l.id).catch(() => null)));
+    return housePositions({ layouts: full.filter(Boolean), items: views.find(v => v.id === "main")?.items || null, outputs: show.outputs });
+  })().catch(() => housePositions({ outputs: show.outputs })));
+}
 function renderLanes() {
   lanesSig = JSON.stringify(tl.groups);
   for (const l of lanes.values()) l.renderer?.destroy();
@@ -242,7 +256,9 @@ function renderLanes() {
     lanes.set(o.controllerId, entry);
     LaneRenderer.create({ createEngine, leds: o.leds, timeline: tl, controllerId: o.controllerId, order: order() }).then(r => {
       if (lanes.get(o.controllerId) !== entry) { r.destroy(); return; }
-      entry.renderer = r; drawStage(true);
+      entry.renderer = r;
+      housePos().then(p => { if (lanes.get(o.controllerId) === entry) { r.setPositions(p.get(o.controllerId)); drawStage(true); } });
+      drawStage(true);
     }).catch(e => console.warn("preview engine:", e));
   }
   for (const track of main.querySelectorAll(".tle-lane .tle-track")) {
@@ -682,7 +698,7 @@ async function loadSong() {
     }
     // the loudness goes with the show, for "follow the music" on the lights (the server can't read the song itself)
     const ver = show.audio.uploadedAt || "";
-    if (tl.stems && tl.stems.song !== ver) edit(t => { t.stems = null; if (t.hits) for (const k of ["vocal", "bassnote", "guitar", "piano", "other"]) delete t.hits[k]; }, { undoable: false });
+    if (tl.stems && tl.stems.song !== ver) edit(t => { t.stems = null; t.notes = null; if (t.hits) for (const k of ["vocal", "bassnote", "guitar", "piano", "other"]) delete t.hits[k]; }, { undoable: false });
     if (tl.energy?.song !== ver || !tl.energy.high) edit(t => { t.energy = { stepMs: song.energy.stepMs, level: b64(song.energy.level), bass: b64(song.energy.bass), high: b64(song.energy.high), song: ver }; }, { undoable: false });
     analyzeHits();
   } catch (e) { if (song?.url === url) song.error = e.message || "unsupported format"; }
@@ -700,6 +716,7 @@ function analyzeHits() {
     const keep = {}; for (const k of ["vocal", "bassnote", "guitar", "piano", "other"]) if (t.hits?.[k]) keep[k] = t.hits[k];
     t.hits = { kick: drums.kick, snare: drums.snare, hat: drums.hat, accent: h.accent, ...keep, song: hitsKey(), ...(fromStems || drums === tl.hits ? { source: "stems" } : {}) };
     t.downbeat = tl.bpm ? findDownbeat(t.hits.kick, tl.bpm, tl.beatOffsetMs || 0) : 0;
+    t.chords = tl.bpm ? findChords(song.full, song.rate, { bpm: tl.bpm, offsetMs: tl.beatOffsetMs || 0 }) : null;
   }, { undoable: false, keepInspector: true });
 }
 const analyzeSoon = debounce(analyzeHits, 600);
@@ -1609,6 +1626,7 @@ function applyStems(a, model, drums = null) {
   song.stems = drums && a.present.includes("drums") ? { rate: drums.rate, tracks: { drums: drums.x } } : null;
   edit(t => {
     t.stems = { ...a.stems, model, song: show.audio?.uploadedAt || "" };
+    t.notes = a.notes && Object.keys(a.notes).length ? a.notes : null;
     const old = t.hits || {};
     const kept = { kick: old.kick || [], snare: old.snare || [], hat: old.hat || [], accent: old.accent || [] };
     t.hits = { ...kept, ...a.hits, song: old.song || "", ...(a.hits.kick ? { source: "stems" } : {}) };

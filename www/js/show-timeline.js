@@ -9,6 +9,8 @@
 // wins over a cue on a group lane; within one kind, the last-starting cue that
 // covers the moment plays.
 
+import { renderMusicFx } from "./music-fx.js";   // Glowsmith's own effects (cue.state.gs)
+
 export const TL_STEP_MS = 25;                 // 40 fps
 export const TL_LIMITS = { cues: 2000, minDurMs: 50, maxDurationMs: 30 * 60000, segs: 16, stateBytes: 8192, groups: 16, sections: 200, keys: 64, energyStepMs: 50 };
 export const BEAT_LOOKS = ["pulse", "flash", "strobe", "step", "chase"];
@@ -238,12 +240,14 @@ const hash = s => { let h = 2166136261; for (let i = 0; i < s.length; i++) h = M
  * (loops, seeks): a cue (re)starts whenever the cue under t changes or t jumps back.
  */
 export class LaneRenderer {
-  static async create({ createEngine, leds, timeline, controllerId, matrix = null, order = null }) {
+  // positions: this controller's LEDs in the house (house-map.js), for Glowsmith's own effects that cross it
+  static async create({ createEngine, leds, timeline, controllerId, matrix = null, order = null, positions = null }) {
     const eng = await createEngine({ ledCount: leds, seed: 1, matrix: matrix || undefined });
-    return new LaneRenderer(eng, leds, timeline, controllerId, order);
+    return new LaneRenderer(eng, leds, timeline, controllerId, order, positions);
   }
-  constructor(eng, leds, timeline, controllerId, order = null) {
+  constructor(eng, leds, timeline, controllerId, order = null, positions = null) {
     this.eng = eng; this.leds = leds; this.controllerId = controllerId;
+    this.positions = positions; this.fxBuf = new Uint8Array(leds * 3); this.fxCtx = null;
     this.order = order || [controllerId];
     this.out = new Uint8Array(leds * 3);
     this.cur = null; this.lastT = -Infinity; this.lastClock = 0; this.dyn = "";
@@ -262,6 +266,8 @@ export class LaneRenderer {
     // a changed cue under the playhead restarts with its new look
     if (this.cur) { const now = (tl.cues || []).find(c => c.id === this.cur.id); if (!now || JSON.stringify(now) !== this.curSig) this.cur = null; }
   }
+  /** this controller's LEDs in the house (house-map.js), when they're known */
+  setPositions(p) { this.positions = p || null; this.fxCtx = null; }
   /** the cue playing on this controller at t */
   cueAt(t) { return cueAt(this.own, t) || cueAt(this.groupCues, t); }
   #apply(c) {
@@ -310,11 +316,20 @@ export class LaneRenderer {
     if (clock < this.lastClock) clock = this.lastClock;
     this.lastClock = clock;
     if (!c) { out.fill(0); this.cur = null; return out; }
-    if (this.cur !== c && this.cur?.id !== c.id) this.#apply(c);
-    else if (this.cur !== c) { this.cur = c; }
-    const lv = cueLevels(this.tl, c, t, c.controllerId === this.controllerId ? null : this.members.get(c.controllerId));
-    this.#dynamic(c, lv);
-    const rgb = this.eng.render(clock);
+    const member = c.controllerId === this.controllerId ? null : this.members.get(c.controllerId);
+    const lv = cueLevels(this.tl, c, t, member);
+    let rgb;
+    if (c.state?.gs) {   // Glowsmith's own effects (music-fx.js): drawn from the song at show time t
+      this.cur = c;
+      if (!this.fxCtx || this.fxCtx.member !== member) this.fxCtx = { leds: this.leds, pos: this.positions, member, _c: null };
+      Object.assign(this.fxCtx, { t, tc: t - c.at, tl: this.tl, seed: hash(c.id) % 9973 });
+      rgb = renderMusicFx(c.state.gs, this.fxCtx, this.fxBuf);
+    } else {
+      if (this.cur !== c && this.cur?.id !== c.id) this.#apply(c);
+      else if (this.cur !== c) { this.cur = c; }
+      this.#dynamic(c, lv);
+      rgb = this.eng.render(clock);
+    }
     const { k, flash } = lv;
     const n = Math.min(out.length, rgb.length);
     if (k >= 0.999 && flash <= 0.001) out.set(rgb.subarray(0, n));

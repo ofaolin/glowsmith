@@ -11,6 +11,7 @@ import { Transform } from "node:stream";
 import { HttpError } from "./http-util.js";
 import { FseqReader, FseqError, mediaName } from "./fseq.js";
 import { TL_LIMITS, BEAT_LOOKS, BEAT_ON, REACT_TO, ALL_LANE, STEM_NAMES } from "../../www/js/show-timeline.js";
+import { validateMusicFx } from "../../www/js/music-fx.js";
 
 export const MAX_SHOWS = 200, MAX_OUTPUTS = 100;
 export const MAX_SEQUENCE_BYTES = 1024 * 1024 * 1024, MAX_AUDIO_BYTES = 200 * 1024 * 1024;
@@ -151,6 +152,29 @@ export function validateTimeline(tl) {
     }
     for (const k of ["model", "song"]) if (typeof st[k] === "string") out.stems[k] = st[k].slice(0, 60);
   }
+  // the notes each instrument plays ({ vocals: [[ms, midi, durMs], …] }, from the separated tracks) and the
+  // song's chords ([[ms, root 0-11 (C = 0), 0 major | 1 minor], …]): what Glowsmith's own effects play
+  if (tl.notes === undefined || tl.notes === null) out.notes = null;
+  else {
+    if (!isObj(tl.notes)) bad("timeline.notes must be { instrument: [[ms, midi, durMs], …] } or null");
+    out.notes = {};
+    for (const [k, list] of Object.entries(tl.notes)) {
+      if (!STEM_NAMES.includes(k)) bad(`timeline.notes.${k}: not an instrument`);
+      if (!Array.isArray(list) || list.length > 6000) bad(`timeline.notes.${k} must list up to 6000 notes`);
+      out.notes[k] = list.map((n, i) => {
+        if (!Array.isArray(n) || n.length !== 3 || !isInt(n[0], 0, TL_LIMITS.maxDurationMs) || !isInt(n[1], 0, 127) || !isInt(n[2], 0, 60000) || (i && n[0] < list[i - 1][0])) bad(`timeline.notes.${k}[${i}] must be [ms, midi 0-127, durMs], rising`);
+        return n.slice();
+      });
+    }
+  }
+  if (tl.chords === undefined || tl.chords === null) out.chords = null;
+  else {
+    if (!Array.isArray(tl.chords) || tl.chords.length > 4000) bad("timeline.chords must list up to 4000 chords");
+    out.chords = tl.chords.map((c, i) => {
+      if (!Array.isArray(c) || c.length !== 3 || !isInt(c[0], 0, TL_LIMITS.maxDurationMs) || !isInt(c[1], 0, 11) || !isInt(c[2], 0, 1) || (i && c[0] < tl.chords[i - 1][0])) bad(`timeline.chords[${i}] must be [ms, root 0-11, 0 | 1], rising`);
+      return c.slice();
+    });
+  }
   if (!Array.isArray(tl.cues)) bad("timeline.cues must be a list");
   if (tl.cues.length > TL_LIMITS.cues) bad(`too many cues (max ${TL_LIMITS.cues})`);
   const ids = new Set();
@@ -169,15 +193,20 @@ export function validateTimeline(tl) {
       if (typeof c.name !== "string") bad(`${at}.name must be text`);
       q.name = c.name.trim().slice(0, 60);
     }
-    if (!isObj(c.state) || !Array.isArray(c.state.seg) || !c.state.seg.length) bad(`${at}.state must be { seg: [segment, ...] }`);
-    if (c.state.seg.length > TL_LIMITS.segs) bad(`${at}: at most ${TL_LIMITS.segs} segments`);
-    const seg = c.state.seg.map((x, j) => {
-      if (!isObj(x)) bad(`${at}.state.seg[${j}] must be an object`);
-      const o = {};
-      for (const [k, v] of Object.entries(x)) if (SEG_KEYS.has(k)) o[k] = v;
-      return o;
-    });
-    q.state = { seg };
+    // a look: WLED's (segments, like a preset) or Glowsmith's own effect (music-fx.js: { gs })
+    if (isObj(c.state) && c.state.gs !== undefined) {
+      try { q.state = { gs: validateMusicFx(c.state.gs) }; } catch (e) { bad(`${at}.${e.message}`); }
+    } else {
+      if (!isObj(c.state) || !Array.isArray(c.state.seg) || !c.state.seg.length) bad(`${at}.state must be { seg: [segment, ...] } or { gs: effect }`);
+      if (c.state.seg.length > TL_LIMITS.segs) bad(`${at}: at most ${TL_LIMITS.segs} segments`);
+      const seg = c.state.seg.map((x, j) => {
+        if (!isObj(x)) bad(`${at}.state.seg[${j}] must be an object`);
+        const o = {};
+        for (const [k, v] of Object.entries(x)) if (SEG_KEYS.has(k)) o[k] = v;
+        return o;
+      });
+      q.state = { seg };
+    }
     if (c.state.bri !== undefined) { if (!isInt(c.state.bri, 1, 255)) bad(`${at}.state.bri must be 1-255`); q.state.bri = c.state.bri; }
     if (JSON.stringify(q.state).length > TL_LIMITS.stateBytes) bad(`${at}.state is too large`);
     if (c.source !== undefined && c.source !== null) {

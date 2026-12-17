@@ -24,6 +24,7 @@ import { Player } from "./player.js";
 import { AudioOut, audioCommand, findPlayers, validDevice, soundDeviceProblem, AUDIO_PLAYERS } from "./audio-out.js";
 import { MusicCatalog, creditOf } from "./music.js";
 import { StemAssets } from "./stems.js";
+import { housePositions } from "../../www/js/house-map.js";
 import { StemJobs } from "./stems-jobs.js";
 import { DdpSender } from "./ddp.js";
 import { createEngine } from "../../www/engine/wled-engine.js";
@@ -240,6 +241,8 @@ export function createApp(opts = {}) {
   const player = new Player({
     shows, controllers, sender: ddp, log, emit, activity: e => events.add(e), createEngine: opts => createEngine(opts),
     audio: { out: audioOut, command: songCommand, latencyMs: () => showSettings().latencyMs },
+    // where the show's LEDs are in the house (your layouts, as in the dashboard's view): effects that cross it
+    positions: outputs => housePositions({ layouts: stores.layouts.get().layouts, items: views.list().find(v => v.id === "main")?.items || null, outputs }),
     onBusy: () => { clearTimeout(powerOffTimer); powerOffTimer = null; return showPower(true); },
     onIdle: () => {
       const cfg = showSettings();

@@ -415,3 +415,85 @@ export function findPitch(x, sampleRate, { stepMs = 50, fmin = 80, fmax = 1000 }
   const voiced = Array.from(notes).filter(v => v > 0).sort((p, q) => p - q);
   return { notes, lo: voiced.length ? voiced[Math.floor(voiced.length * 0.05)] : 48, hi: voiced.length ? voiced[Math.floor(voiced.length * 0.95)] : 72 };
 }
+
+/**
+ * Notes from an instrument's note starts (findOnsets, ms) and its pitch track (findPitch: MIDI per step, 0 = no
+ * pitch): each start with the pitch it settles on (the median over 20-160 ms after it) and how long that pitch
+ * holds (within a semitone, until the next start). Starts with no pitch (a breath, a strum's noise) are left out.
+ * → [[ms, midi, durMs], …]
+ */
+export function notesFrom(onsets, pitch, stepMs = 50, { maxMs = 4000, minMs = 80 } = {}) {
+  const out = [];
+  for (let k = 0; k < onsets.length; k++) {
+    const at = onsets[k], next = onsets[k + 1] ?? Infinity;
+    const a = Math.floor((at + 20) / stepMs), b = Math.min(pitch.length - 1, Math.floor((at + 160) / stepMs));
+    const vs = [];
+    for (let i = a; i <= b; i++) if (pitch[i]) vs.push(pitch[i]);
+    if (!vs.length) continue;
+    vs.sort((x, y) => x - y);
+    const midi = vs[vs.length >> 1];
+    let end = b, miss = 0;
+    for (let i = b + 1; i < pitch.length && i * stepMs < next && i * stepMs - at < maxMs; i++) {
+      if (pitch[i] && Math.abs(pitch[i] - midi) <= 1) { end = i; miss = 0; } else if (++miss > 2) break;
+    }
+    const dur = Math.max(minMs, Math.min(next - at, (end + 1) * stepMs - at, maxMs));
+    out.push([Math.round(at), midi, Math.round(dur)]);
+  }
+  return out;
+}
+
+/**
+ * The song's chords, beat by beat: how strong each of the 12 notes is (Goertzel filters on MIDI 40-88, a Hann
+ * window over the beat), matched against the 24 major and minor triads; a chord must hold two beats to count
+ * (no flicker), quiet beats keep the chord before. Needs the beat grid.
+ * → [[ms, root 0-11 (C = 0), 0 major | 1 minor], …] where the chord changes
+ */
+export function findChords(x, sampleRate, { bpm, offsetMs = 0, maxSeconds = 1800 } = {}) {
+  if (!(bpm > 0)) return [];
+  const dec = Math.max(1, Math.round(sampleRate / 11025)), rate = sampleRate / dec;
+  const m = Math.min(Math.floor(x.length / dec), Math.floor(maxSeconds * rate)), y = new Float32Array(m);
+  for (let i = 0; i < m; i++) { let s = 0; for (let k = 0; k < dec; k++) s += x[i * dec + k]; y[i] = s / dec; }
+  const beat = 60000 / bpm, N = Math.min(4096, Math.floor(rate * beat / 1000)), win = new Float32Array(N);
+  for (let i = 0; i < N; i++) win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / (N - 1));
+  const coef = [];
+  for (let n = 40; n <= 88; n++) { const f = 440 * 2 ** ((n - 69) / 12); coef.push([n % 12, 2 * Math.cos(2 * Math.PI * f / rate)]); }
+  const first = ((offsetMs % beat) + beat) % beat, beats = [];
+  let loud = 0;
+  for (let t = first; (t / 1000) * rate + N < m; t += beat) {
+    const a = Math.floor((t / 1000) * rate), chroma = new Float32Array(12);
+    let en = 0;
+    for (let i = 0; i < N; i++) en += y[a + i] * y[a + i];
+    for (const [pc, c] of coef) {
+      let s1 = 0, s2 = 0;
+      for (let i = 0; i < N; i++) { const s0 = y[a + i] * win[i] + c * s1 - s2; s2 = s1; s1 = s0; }
+      chroma[pc] += Math.sqrt(Math.max(0, s1 * s1 + s2 * s2 - c * s1 * s2));
+    }
+    beats.push({ t, chroma, en });
+    loud = Math.max(loud, en);
+  }
+  // each beat's best triad: root, third (major 4 / minor 3 semitones up), fifth; the other notes count against it
+  const best = beats.map(b => {
+    const sum = b.chroma.reduce((s, v) => s + v, 0);
+    if (b.en < loud * 0.01 || !sum) return null;
+    let top = null;
+    for (let r = 0; r < 12; r++) for (const q of [0, 1]) {
+      const third = (r + (q ? 3 : 4)) % 12, fifth = (r + 7) % 12;
+      const score = (b.chroma[r] + b.chroma[third] * 0.9 + b.chroma[fifth] * 0.8) / sum - 0.08 * q;
+      if (!top || score > top.score) top = { r, q, score };
+    }
+    return top;
+  });
+  // smooth: a beat takes the chord most of its neighbours (±1 beat) have
+  const key = i => best[i] ? best[i].r * 2 + best[i].q : -1;
+  const sm = best.map((_, i) => { const c = [key(i - 1), key(i), key(i), key(i + 1)].filter(v => v >= 0); if (!c.length) return -1; const n = new Map(); for (const v of c) n.set(v, (n.get(v) || 0) + 1); return [...n].sort((p, q) => q[1] - p[1])[0][0]; });
+  const out = [];
+  let cur = -1;
+  for (let i = 0; i < sm.length; i++) {
+    const v = sm[i];
+    if (v < 0 || v === cur) continue;
+    if (i + 1 < sm.length && sm[i + 1] !== v && cur >= 0) continue;     // must hold two beats
+    cur = v;
+    out.push([Math.round(beats[i].t), v >> 1, v & 1]);
+  }
+  return out;
+}
