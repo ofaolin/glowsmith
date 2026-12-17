@@ -337,23 +337,16 @@ outlet just get WLED's own on/off.
   into order, *Play all* (optionally on repeat), and a player bar at the bottom; each show's song, files and
   controllers are in its settings (click its name). Two ways to make one, *New show* or *Import from xLights*:
   - **On a timeline here**: *New show* opens the editor; add the song there (*Song & settings*: find a free
-    one or upload yours), and press **Auto-build**: it finds the
-    song's beats, its drum hits (kick, snare, hi-hats), its sections (intro, verse, chorus…) and its loud and
-    quiet parts, and lays a first draft on every controller in a style you pick (Classic, Calm, Party,
-    Chase), in its own colors or only in **color sets you pick** (the Forge's: everyday, your holidays and
-    teams, your own sets; each part of the song takes the next set). **Produced** (the default) makes the lights play the music: each controller plays an
-    instrument note by note (the singer's notes travel along the roofline, the drums hit, the bass swells), the
-    busiest instrument leads while the others rest, every chorus has the same signature look and grows each time,
-    build-ups sweep across the house into a dark beat and an impact on the drop, and the colors follow the chords.
-    It's drawn with **Glowsmith's own effects**, made from the song rather than WLED's: Notes, Hits, Level, Sweep,
-    Wave, Glow, Chord colors and Sparkle, which you can also pick for any cue and layer. **Synced** sequences it like xLights: looks change on the bars, wipes run exactly on
-    the beats, flashes hit the kick and snare, a build-up runs into every drop with a white impact on it;
-    **Relaxed** keeps long looks. **Separate the instruments** (in the editor) splits the song into vocals, drums,
-    bass, guitar, piano and the rest with an AI model (Demucs), on your computer's graphics chip in Chrome or Edge
-    (about a minute a song) or, in Safari and other browsers, on your Glowsmith server (a few minutes; the first
-    time, the server downloads the model, ~300 MB), or use tracks
-    you separated elsewhere. Then lights can follow an instrument (one sings with the vocals, its color following
-    the melody), and **Band** builds a show where each set of lights plays its own instrument. Then make it yours:
+    one or upload yours), and press **Produce the show**. It reads the song (its beats, sections and, by
+    separating the instruments with an AI model, Demucs, each one's notes) and builds a light show on your
+    **props** (every run and section of your layouts gets its own lane), moving the spotlight from prop to prop:
+    the singer on one, the drums and bass on others, big props for the choruses, sweeps across the house into a
+    dark beat and an impact on every drop, colors following the chords. Choose how intense and how restless it
+    is, and colors from the song or your own **color sets**; *Try another* gives a new take, Undo takes it back.
+    It's drawn with **Glowsmith's own effects**, made from the music rather than WLED's (Notes, Hits, Level,
+    Sweep, Wave, Glow, Chord colors, Sparkle), which you can pick and layer on any cue too. Separating runs on
+    your computer's graphics chip in Chrome or Edge (about a minute), or on your Glowsmith server in other
+    browsers (a few minutes; the first time it downloads the model, ~300 MB). Then make it yours:
     any WLED effect (picked from moving pictures of each one; favorites and saved looks) or a scene you saved
     in the Forge, with brightness, fades and a beat look (pulse, flash, strobe, color step, or a chase that
     runs from controller to controller); cues that follow the song's loudness or bass; keyframes that change

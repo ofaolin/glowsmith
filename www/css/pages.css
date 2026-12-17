@@ -638,8 +638,6 @@ button.dev-set:focus-visible { box-shadow: var(--focus); }
 .tle-outs-save { gap: var(--s2); margin-top: var(--s2); }
 [data-show-del] { justify-self: start; }
 .show-kind.is-off { opacity: .55; cursor: default; }
-.tle-parts { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 6px var(--s3); align-items: center; }
-.tle-parts label { display: flex; align-items: center; gap: 6px; }
 .tle-inst .tle-head { align-items: flex-start; padding-top: 2px; }
 .tle-inst-names { display: grid; gap: 0; font-size: 9px; line-height: 9px; }
 .tle-inst-names i { font-style: normal; color: var(--c); }
@@ -652,7 +650,6 @@ button.dev-set:focus-visible { box-shadow: var(--focus); }
 .tle-react-stems { flex-wrap: wrap; margin-top: 6px; }
 .tle-react-stems button { font-size: var(--fs-xs); gap: 4px; flex: 1 1 30%; }
 .tle-hue { margin-top: 6px; }
-.tle-styles { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: var(--s2); }
 @media (max-width: 1100px) { .tle-main { grid-template-columns: minmax(0, 1fr) 260px; } }
 @media (max-width: 760px) {
   .tle { --head: 86px; }
@@ -729,11 +726,6 @@ button.dev-set:focus-visible { box-shadow: var(--focus); }
 .tle-ab-chosen { gap: 6px; }
 .tle-ab-chip { gap: 6px; padding-right: 2px; }
 .tle-ab-chip .tle-cstrip { width: 40px; height: 12px; }
-.tle-ab-sets { display: grid; gap: var(--s3); max-height: 220px; overflow: auto; padding: var(--s2); border: 1px solid var(--line); border-radius: var(--r); background: var(--sunken, var(--panel-2)); }
-.tle-ab-group { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 4px var(--s3); }
-.tle-ab-group > b { grid-column: 1 / -1; color: var(--dim); font-weight: 600; }
-.tle-ab-set { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: var(--fs-sm); cursor: pointer; }
-.tle-ab-set .tle-cstrip { width: 48px; height: 12px; }
 /* Dashboard: the Shows card (dashboard-shows.js) */
 .dsh-now { display: grid; gap: 6px; padding: var(--s2) var(--s3); margin-bottom: var(--s3); border: 1px solid var(--line); border-radius: var(--r); background: var(--panel-2); }
 .dsh-now-head, .dsh-now-foot { gap: var(--s2); align-items: center; min-width: 0; }

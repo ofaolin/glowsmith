@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { createEngine } from "../../www/engine/wled-engine.js";
 import { LaneRenderer, effectState, cueLevels, keyValue, energyAt, laneMembers, groupsOf, lastEvent, pitchAt, hueColor, ALL_LANE } from "../../www/js/show-timeline.js";
 import { energyCurve, findSections, findHits, findDownbeat, findTempo, findOnsets, findPitch, stemLevel, loudDb } from "../../www/js/beats.js";
-import { autoBuild, suggestParts, STYLES } from "../../www/js/show-autobuild.js";
+import { autoBuild } from "../../www/js/show-autobuild.js";
 import { validateTimeline } from "../lib/shows.js";
 
 const solid = rgb => effectState({ fx: 0, col: [rgb, [0, 0, 0], [0, 0, 0]] });
@@ -118,37 +118,72 @@ test("loudness curve and sections", () => {
   assert.deepEqual(secs.map(s => s.name), ["Intro", "Chorus", "Outro"]);
 });
 
-test("auto-build: a valid show that covers the song, by section", async () => {
-  const eng = await createEngine({ ledCount: 1 });
+test("auto-build, the director: quiet, loud, quiet on three controllers; a build, a dark beat and an impact; valid at any tempo", async () => {
   const { x, rate } = song();
   const e = energyCurve(x, rate, 50);
-  const tl = { durationMs: 48000, bpm: 120, beatOffsetMs: 0, groups: [], sections: [{ id: "s_1", at: 0, name: "Intro" }, { id: "s_2", at: 16000, name: "Chorus" }, { id: "s_3", at: 32000, name: "Outro" }],
-    energy: { stepMs: 50, level: b64(e.level), bass: b64(e.bass) }, cues: [] };
-  for (const style of Object.keys(STYLES)) {
-    const r = autoBuild({ tl, lanes: ORDER, fxNames: eng.effects, palNames: eng.palettes, style, feel: "relaxed", seed: 3 });
-    const v = validateTimeline({ ...tl, cues: r.cues });
-    assert.equal(v.cues.length, r.cues.length, style);
-    assert.deepEqual(r.sections.map(s => s.tier), ["low", "high", "low"], style);
-    // every controller has something at every moment
-    for (const t of [500, 8000, 17000, 30000, 40000, 47000]) for (const id of ORDER) assert.ok(r.cues.some(c => (c.controllerId === id || c.controllerId === ALL_LANE) && c.at <= t && t < c.at + c.dur), `${style}: ${id} at ${t}`);
-    // the song fades in and out
-    assert.ok(r.cues.some(c => c.at === 0 && c.fadeIn > 0) && r.cues.some(c => c.fadeOut > 0), `${style}: fades`);
-    assert.ok(r.cues.filter(c => c.at >= 16000 && c.at < 32000).every(c => c.react?.to === "bass"), `${style}: the chorus follows the bass`);
+  const outputs = ORDER.map(id => ({ controllerId: id, leds: 60 }));
+  const tl = { durationMs: 48000, bpm: 120, beatOffsetMs: 0, downbeat: 0, groups: [], cues: [], sections: [{ id: "s_1", at: 0, name: "Intro" }, { id: "s_2", at: 16000, name: "Chorus" }, { id: "s_3", at: 32000, name: "Outro" }],
+    energy: { stepMs: 50, level: b64(e.level), bass: b64(e.bass) }, hits: { kick: Array.from({ length: 96 }, (_, i) => i * 500), snare: [], hat: [], accent: [] } };
+  const r = autoBuild({ tl, outputs, seed: 3 });
+  assert.equal(validateTimeline({ ...tl, cues: r.cues }).cues.length, r.cues.length, "valid");
+  assert.deepEqual(r.sections.map(s => s.tier), ["low", "high", "low"]);
+  assert.ok(r.cues.every(c => c.state.gs), "Glowsmith's own effects");
+  const at = (lane, t) => r.cues.filter(c => c.controllerId === lane && c.at <= t && t < c.at + c.dur);
+  const lit = t => ORDER.filter(id => at(id, t).length).length;
+  assert.ok(lit(4000) >= 1 && lit(4000) <= 2, "the intro: one or two controllers");
+  assert.equal(lit(24000), 3, "the chorus: all of them");
+  assert.deepEqual(r.cues.filter(c => c.at <= 15800 && 15800 < c.at + c.dur), [], "dark the beat before the drop");
+  assert.ok(at(ALL_LANE, 16100).length === 1 && at(ALL_LANE, 15000).length === 1, "the build and the impact on every controller at once");
+  assert.ok(r.cues.some(c => c.at === 0 && c.fadeIn > 0) && r.cues.some(c => c.at + c.dur === 48000 && c.fadeOut > 0), "fades in and out");
+  assert.deepEqual(autoBuild({ tl, outputs, seed: 3 }).cues, r.cues, "the same seed: the same show");
+  assert.notDeepEqual(autoBuild({ tl, outputs, seed: 4 }).cues.map(c => c.state), r.cues.map(c => c.state), "another seed: another show");
+  const part = autoBuild({ tl, outputs, seed: 1, from: 16000, to: 32000 });
+  assert.ok(part.cues.length && part.cues.every(c => c.at >= 16000 && c.at + c.dur <= 32000));
+  // an uneven tempo (most songs): still whole milliseconds, still valid
+  for (const seed of [1, 2, 3, 4, 5]) {
+    const odd = { ...tl, bpm: 119.94, beatOffsetMs: 471.3, downbeat: 1 };
+    const y = autoBuild({ tl: odd, outputs, seed, options: { movement: ["steady", "lively", "restless"][seed % 3], intensity: ["calm", "balanced", "wild"][seed % 3] } });
+    assert.ok(y.cues.every(c => Number.isInteger(c.at) && Number.isInteger(c.dur)), `seed ${seed}: whole ms`);
+    assert.equal(validateTimeline({ ...odd, cues: y.cues }).cues.length, y.cues.length, `seed ${seed}: valid`);
   }
-  if (Object.keys(STYLES).includes("chase")) {
-    const r = autoBuild({ tl, lanes: ORDER, fxNames: eng.effects, palNames: eng.palettes, style: "chase", seed: 1 });
-    assert.ok(r.cues.some(c => c.controllerId === ALL_LANE && c.beat === "chase"), "chase: runs across the controllers");
-  }
-  const a = autoBuild({ tl, lanes: ORDER, fxNames: eng.effects, palNames: eng.palettes, style: "classic", seed: 5 });
-  const b = autoBuild({ tl, lanes: ORDER, fxNames: eng.effects, palNames: eng.palettes, style: "classic", seed: 5 });
-  const c = autoBuild({ tl, lanes: ORDER, fxNames: eng.effects, palNames: eng.palettes, style: "classic", seed: 6 });
-  assert.deepEqual(a.cues.map(x => x.state), b.cues.map(x => x.state), "the same seed: the same draft");
-  assert.notDeepEqual(a.cues.map(x => x.state), c.cues.map(x => x.state), "another seed: another draft");
-  // only a part of the song (e.g. one section)
-  const part = autoBuild({ tl, lanes: ORDER, fxNames: eng.effects, palNames: eng.palettes, style: "classic", seed: 1, from: 16000, to: 32000 });
-  assert.ok(part.cues.every(c => c.at >= 16000 && c.at + c.dur <= 32000));
-  eng.destroy();
+  // it renders: the chorus lights every controller
+  const ls = await Promise.all(ORDER.map(id => LaneRenderer.create({ createEngine, leds: 60, timeline: { ...tl, cues: r.cues }, controllerId: id, order: ORDER })));
+  const bright = ls.map(l => { let m = 0; for (let t = 20000; t < 28000; t += 100) { const o = l.render(t, t); let s = 0; for (const v of o) s += v; m = Math.max(m, s / o.length); } return m; });
+  assert.ok(bright.every(v => v > 20), `lit: ${bright.map(v => v.toFixed(0))}`);
+  ls.forEach(l => l.destroy());
 });
+
+test("auto-build on props with color sets: cues on the prop lanes, only the sets' colors, each cue keeps its set", () => {
+  const steps = 1280, b64n = f => b64(Array.from({ length: steps }, (_, i) => f(i * 50)));
+  const props = [
+    { id: "p_left", name: "Left", controllerId: "c_a", ranges: [[0, 30]], kind: "run", parent: null },
+    { id: "p_lmid", name: "Left middle", controllerId: "c_a", ranges: [[10, 20]], kind: "section", parent: "p_left" },
+    { id: "p_right", name: "Right", controllerId: "c_a", ranges: [[30, 60]], kind: "run", parent: null },
+  ];
+  const tl = { durationMs: 64000, bpm: 120, beatOffsetMs: 0, downbeat: 0, groups: [], cues: [], props,
+    sections: [{ id: "s_1", at: 0, name: "Verse" }, { id: "s_2", at: 24000, name: "Chorus" }, { id: "s_3", at: 48000, name: "Outro" }],
+    energy: { stepMs: 1000, level: b64(Array.from({ length: 64 }, (_, i) => i >= 24 && i < 48 ? 250 : 90)), bass: b64(Array(64).fill(100)), high: b64(Array(64).fill(100)) },
+    stems: { stepMs: 50, level: { vocals: b64n(() => 200), drums: b64n(() => 180), bass: b64n(() => 150) }, pitch: b64n(() => 60), pitchRange: [55, 72] },
+    hits: { kick: Array.from({ length: 64 }, (_, i) => i * 1000), snare: Array.from({ length: 64 }, (_, i) => i * 1000 + 500), hat: Array.from({ length: 256 }, (_, i) => i * 250), accent: [24000],
+      vocal: Array.from({ length: 40 }, (_, i) => i * 1500), bassnote: Array.from({ length: 64 }, (_, i) => i * 1000 + 250) } };
+  const sets = [{ name: "Ocean", colors: ["#0030ff", "#00a0ff", "#00ffd0"] }, { name: "Team", colors: ["#FF6000", "#ffffff"] }];
+  const allowed = new Set(sets.flatMap(x => x.colors.map(h => { const v = parseInt(h.slice(1), 16); return [v >> 16 & 255, v >> 8 & 255, v & 255].join(); })));
+  const outputs = ORDER.map(id => ({ controllerId: id, leds: 60 }));
+  const r = autoBuild({ tl, outputs, seed: 4, sets, options: { colors: "sets" } });
+  assert.equal(validateTimeline({ ...tl, cues: r.cues }).cues.length, r.cues.length, "valid");
+  const lanesUsed = new Set(r.cues.map(c => c.controllerId));
+  assert.ok(["p_left", "p_right"].every(id => lanesUsed.has(id)) && lanesUsed.has("c_b") && lanesUsed.has(ALL_LANE), [...lanesUsed].join());
+  for (const c of r.cues) {
+    const ls = c.state.gs.fx === "stack" ? c.state.gs.layers : [c.state.gs];
+    for (const l of ls) for (const col of l.col || []) assert.ok(allowed.has(col.join()), `${col} isn't from the sets`);
+    assert.ok(sets.some(x => x.name === c.cset?.name), "the set is kept");
+  }
+  assert.deepEqual([...new Set(r.cues.map(c => c.cset.name))].sort(), ["Ocean", "Team"], "the parts take turns");
+  // a section's cue and its run's never at once (unless on purpose: none here)
+  const on = (id, t) => r.cues.some(c => c.controllerId === id && c.at <= t && t < c.at + c.dur);
+  for (let t = 0; t < 64000; t += 250) assert.ok(!(on("p_left", t) && on("p_lmid", t)), `the run and its section at ${t}`);
+});
+
 
 // a drum loop: 120 BPM from 0.3 s, bars start on beat 1 (an upbeat first); kick on 1 and 3, snare on 2 and 4,
 // hi-hats on the eighths; louder from 8 s, with a crash there
@@ -201,61 +236,6 @@ test("beat looks on the drums, half beats and bars; following the treble", () =>
   assert.equal(cueLevels(tl, cue("q_t", "c_a", 0, 8000, [1, 1, 1], { react: { to: "treble", bri: 100 } }), 150).k, 0, "quiet treble: dark");
 });
 
-test("auto-build, synced: on the bars, wipes on the beats, an impact on the drop, a build before it, accents", async () => {
-  const eng = await createEngine({ ledCount: 1 });
-  const B = 500, BAR = 2000;
-  const tl = { durationMs: 64000, bpm: 120, beatOffsetMs: 0, downbeat: 0, groups: [], cues: [],
-    sections: [{ id: "s_1", at: 0, name: "Verse" }, { id: "s_2", at: 24000, name: "Chorus" }, { id: "s_3", at: 48000, name: "Outro" }],
-    energy: { stepMs: 1000, level: b64(Array.from({ length: 64 }, (_, i) => i >= 24 && i < 48 ? 250 : 90)), bass: b64(Array(64).fill(100)), high: b64(Array(64).fill(100)) },
-    hits: { kick: Array.from({ length: 64 }, (_, i) => i * 1000), snare: Array.from({ length: 64 }, (_, i) => i * 1000 + 500), hat: Array.from({ length: 256 }, (_, i) => i * 250), accent: [24000, 36000] } };
-  const r = autoBuild({ tl, lanes: ORDER, fxNames: eng.effects, palNames: eng.palettes, style: "classic", feel: "synced", seed: 2 });
-  assert.equal(r.feel, "synced");
-  const v = validateTimeline({ ...tl, cues: r.cues });
-  assert.equal(v.cues.length, r.cues.length, "a valid show");
-  assert.ok(r.cues.length > 40 && r.cues.length < 400, `${r.cues.length} cues`);
-  assert.ok(r.cues.every(c => c.at % (B / 2) === 0 || Math.abs((c.at % (B / 2)) - B / 2) < 2), "every cue starts on a beat or half beat");
-  // every controller has something at every moment
-  for (let t = 100; t < 64000; t += 700) for (const id of ORDER) assert.ok(r.cues.some(c => (c.controllerId === id || c.controllerId === ALL_LANE) && c.at <= t && t < c.at + c.dur), `${id} at ${t}`);
-  // the drop: a white impact on every controller on the chorus's first beat, fading out
-  const impact = r.cues.filter(c => c.at === 24000 && c.state.seg[0].fx === 0 && c.fadeOut > 0 && c.state.seg[0].col[0].join() === "255,255,255");
-  assert.equal(impact.length, ORDER.length);
-  // the build: chases in the 4 bars before it, the last on half beats
-  const build = r.cues.filter(c => c.at >= 24000 - 4 * BAR && c.at < 24000);
-  assert.ok(build.some(c => c.controllerId === ALL_LANE && c.beat === "chase" && c.beatOn === "half"));
-  assert.ok(build.some(c => c.keys?.ix?.at(-1)?.[1] === 100), "a fill that rises into the drop");
-  // wipes: WLED's Percent keyed to fill on every beat (or half beat)
-  const wipe = r.cues.find(c => c.state.seg[0].fx === eng.effects.indexOf("Percent") && c.keys?.ix?.length >= 8 && c.at >= 24000);
-  assert.ok(wipe, "beat-exact wipes in the chorus");
-  const fills = wipe.keys.ix.filter(p => p[1] === 0).map(p => p[0]);
-  const step = fills[1] - fills[0];
-  assert.ok(step === B || step === B / 2, `a wipe per beat or half beat (${step} ms)`);
-  // the drums: flashes on the kick or a chase on the kick / snare somewhere in the loud part
-  assert.ok(r.cues.some(c => c.at >= 24000 && c.at < 48000 && ["kick", "snare"].includes(c.beatOn)));
-  // the accent inside the chorus (36 s): a white flash cuts in
-  assert.ok(r.cues.filter(c => c.at === 36000 && c.state.seg[0].fx === 0 && c.fadeOut > 0).length === ORDER.length, "the accent");
-  // an uneven tempo (most songs): still whole milliseconds, still valid
-  for (const seed of [1, 2, 3, 4, 5]) {
-    const odd = { ...tl, bpm: 119.94, beatOffsetMs: 471.3, downbeat: 1, hits: { ...tl.hits, accent: [24013, 30987, 36551] } };
-    const x = autoBuild({ tl: odd, lanes: ORDER, fxNames: eng.effects, palNames: eng.palettes, style: ["classic", "calm", "party", "chase"][seed % 4], feel: "synced", seed });
-    assert.ok(x.cues.every(c => Number.isInteger(c.at) && Number.isInteger(c.dur)), `seed ${seed}: whole ms`);
-    assert.equal(validateTimeline({ ...odd, cues: x.cues }).cues.length, x.cues.length, `seed ${seed}: valid`);
-  }
-  // no beat grid: relaxed instead
-  assert.equal(autoBuild({ tl: { ...tl, bpm: null }, lanes: ORDER, fxNames: eng.effects, palNames: eng.palettes, feel: "synced", seed: 1 }).feel, "relaxed");
-  // the same seed, the same show
-  const again = autoBuild({ tl, lanes: ORDER, fxNames: eng.effects, palNames: eng.palettes, style: "classic", feel: "synced", seed: 2 });
-  assert.deepEqual(again.cues.map(c => [c.controllerId, c.at, c.dur, c.state]), r.cues.map(c => [c.controllerId, c.at, c.dur, c.state]));
-  // it renders: a wipe fills across a strip within its beat
-  const lane = await LaneRenderer.create({ createEngine, leds: 20, timeline: { ...tl, cues: [ { ...wipe, controllerId: "c_a" } ] }, controllerId: "c_a", order: ORDER });
-  const lit = t => { const o = lane.render(t, t); let k = 0; for (let i = 0; i < o.length; i += 3) if (o[i] + o[i + 1] + o[i + 2] > 60) k++; return k; };
-  const a0 = wipe.at;
-  const start = lit(a0 + 5);
-  let most = 0; for (let t = a0 + 25; t < a0 + step; t += 25) most = Math.max(most, lit(t));
-  assert.ok(start <= 4 && most >= 16, `empty at the beat (${start}), full within it (${most})`);
-  lane.destroy();
-  eng.destroy();
-});
-
 test("instruments: their loudness, note starts and the singer's pitch", () => {
   const SR = 22050, voice = new Float32Array(SR * 6);
   for (let i = 0; i < SR * 4; i++) { const t = i / SR, f = t < 2 ? 220 : 329.63; voice[i] = 0.3 * Math.sin(2 * Math.PI * f * t) + 0.15 * Math.sin(4 * Math.PI * f * t); }
@@ -302,71 +282,3 @@ test("instruments on the lights: follow one, color from the singing, beat looks 
   no({ cues: [cue("q_x", "c_a", 0, 500, [1, 2, 3], { beat: "flash", beatOn: "kazoo" })] }, /beatOn/);
 });
 
-test("auto-build, band: each set of lights plays its instrument", async () => {
-  const eng = await createEngine({ ledCount: 1 });
-  const steps = 1280, b64n = f => b64(Array.from({ length: steps }, (_, i) => f(i * 50)));
-  const tl = { durationMs: 64000, bpm: 120.4, beatOffsetMs: 213.7, downbeat: 2, groups: [], cues: [],
-    sections: [{ id: "s_1", at: 0, name: "Verse" }, { id: "s_2", at: 24000, name: "Chorus" }, { id: "s_3", at: 48000, name: "Outro" }],
-    energy: { stepMs: 1000, level: b64(Array.from({ length: 64 }, (_, i) => i >= 24 && i < 48 ? 250 : 90)), bass: b64(Array(64).fill(100)), high: b64(Array(64).fill(100)) },
-    stems: { stepMs: 50, level: { vocals: b64n(t => (t % 4000) < 3000 ? 200 : 0), drums: b64n(() => 180), bass: b64n(() => 150), piano: b64n(() => 60), other: b64n(() => 120) }, pitch: b64n(() => 60), pitchRange: [55, 72] },
-    hits: { kick: Array.from({ length: 64 }, (_, i) => i * 1000), snare: Array.from({ length: 64 }, (_, i) => i * 1000 + 500), hat: [], accent: [36120], vocal: Array.from({ length: 40 }, (_, i) => i * 1500), bassnote: Array.from({ length: 64 }, (_, i) => i * 1000 + 250), other: [1000, 5000] } };
-  const lanes = [{ id: "c_a", leds: 300 }, { id: "c_b", leds: 60 }, { id: "c_c", leds: 200 }, { id: "c_d", leds: 100 }];
-  const parts = suggestParts(tl, lanes);
-  assert.deepEqual(parts, { c_a: "vocals", c_c: "other", c_d: "bass", c_b: "drums" }, "the biggest sings; then the melody, the bass, the drums");
-  assert.deepEqual(suggestParts({ ...tl, stems: null }, lanes.slice(0, 2)), { c_a: "song", c_b: "song" });
-  const r = autoBuild({ tl, lanes: lanes.map(l => l.id), parts, fxNames: eng.effects, palNames: eng.palettes, style: "classic", feel: "band", seed: 3 });
-  assert.equal(r.feel, "band");
-  assert.equal(validateTimeline({ ...tl, cues: r.cues }).cues.length, r.cues.length, "valid");
-  assert.ok(r.cues.every(c => Number.isInteger(c.at) && Number.isInteger(c.dur)));
-  const of = id => r.cues.filter(c => c.controllerId === id);
-  assert.ok(of("c_a").some(c => c.react?.to === "vocals" && c.react.hue), "the singer: follows the vocals, colored by its notes");
-  assert.ok(of("c_d").some(c => c.beatOn === "bassnote" && c.react?.to === "bassline"), "the bass: pulses on its notes");
-  assert.ok(of("c_b").some(c => c.beatOn === "kick") && of("c_b").some(c => c.state.seg[0].fx === eng.effects.indexOf("Percent")), "the drums: kicks and wipes");
-  assert.ok(of("c_c").every(c => c.state.seg[0].fx === 0 || c.react?.to === "other" || c.beatOn === "half"), "the melody follows its instrument");
-  // all of them together on the drop and its build
-  const chorus = r.sections.find(x => x.name === "Chorus");
-  assert.equal(r.cues.filter(c => c.at === chorus.at && c.state.seg[0].col[0].join() === "255,255,255").length, 4, "the impact on every controller");
-  assert.ok(r.cues.some(c => c.controllerId === ALL_LANE && c.beat === "chase" && c.at < chorus.at), "the build into it");
-  // the same with every controller on "the whole song" still builds
-  const plain = autoBuild({ tl, lanes: ["c_a", "c_b"], parts: { c_a: "song", c_b: "kazoo" }, fxNames: eng.effects, palNames: eng.palettes, feel: "band", seed: 1 });
-  assert.ok(plain.cues.length > 4 && plain.cues.every(c => !c.react || c.react.to === "level"));
-  // no instruments separated: synced instead
-  assert.equal(autoBuild({ tl: { ...tl, stems: null }, lanes: ["c_a"], fxNames: eng.effects, palNames: eng.palettes, feel: "band", seed: 1 }).feel, "synced");
-  eng.destroy();
-});
-
-test("auto-build with color sets: only their colors, sections taking turns, palettes made of them, the set kept on each cue", async () => {
-  const eng = await createEngine({ ledCount: 1 });
-  await import("../../www/js/fx-meta.js");
-  const M = globalThis.GLOWSMITH_FX;
-  const steps = 1280, b64n = f => b64(Array.from({ length: steps }, (_, i) => f(i * 50)));
-  const tl = { durationMs: 64000, bpm: 120, beatOffsetMs: 0, downbeat: 0, groups: [], cues: [],
-    sections: [{ id: "s_1", at: 0, name: "Verse" }, { id: "s_2", at: 24000, name: "Chorus" }, { id: "s_3", at: 48000, name: "Outro" }],
-    energy: { stepMs: 1000, level: b64(Array.from({ length: 64 }, (_, i) => i >= 24 && i < 48 ? 250 : 90)), bass: b64(Array(64).fill(100)), high: b64(Array(64).fill(100)) },
-    stems: { stepMs: 50, level: { vocals: b64n(() => 200), drums: b64n(() => 180), bass: b64n(() => 150) }, pitch: b64n(() => 60), pitchRange: [55, 72] },
-    hits: { kick: Array.from({ length: 64 }, (_, i) => i * 1000), snare: Array.from({ length: 64 }, (_, i) => i * 1000 + 500), hat: Array.from({ length: 256 }, (_, i) => i * 250), accent: [24000],
-      vocal: Array.from({ length: 40 }, (_, i) => i * 1500), bassnote: Array.from({ length: 64 }, (_, i) => i * 1000 + 250) } };
-  const sets = [{ name: "Ocean", colors: ["#0030ff", "#00a0ff", "#00ffd0"] }, { name: "Team", colors: ["#FF6000", "#ffffff"] }];
-  const allowed = new Set(["0,0,0", ...sets.flatMap(x => x.colors.map(h => { const v = parseInt(h.slice(1), 16); return [v >> 16 & 255, v >> 8 & 255, v & 255].join(); }))]);
-  const mine = M.MY_PALS.map(n => eng.palettes.indexOf(n)).filter(i => i > 0);
-  for (const feel of ["relaxed", "synced", "band"]) for (const style of Object.keys(STYLES)) {
-    const r = autoBuild({ tl, lanes: ORDER, parts: { c_a: "vocals", c_b: "drums", c_c: "bass" }, fxNames: eng.effects, fxData: eng.fxdata, palNames: eng.palettes, style, feel, seed: 4, sets });
-    assert.equal(r.feel, feel);
-    assert.equal(validateTimeline({ ...tl, cues: r.cues }).cues.length, r.cues.length, `${feel}/${style}: valid`);
-    for (const c of r.cues) {
-      const seg = c.state.seg[0], mode = M.colorMode(eng.fxdata[seg.fx]);
-      assert.notEqual(mode, "fixed", `${feel}/${style}: ${eng.effects[seg.fx]} has its own colors`);
-      for (const col of seg.col || []) assert.ok(allowed.has(col.join()), `${feel}/${style}: ${col} isn't from the sets`);
-      for (const [, col] of c.keys?.col || []) assert.ok(allowed.has(col.join()), `${feel}/${style}: a keyframe color ${col}`);
-      if (mode === "palette") assert.ok(mine.includes(seg.pal), `${feel}/${style}: ${eng.effects[seg.fx]} on palette ${eng.palettes[seg.pal]}`);
-      assert.ok(!c.react?.hue, "no colors from the singing");
-      if (seg.col?.[0]?.some(Boolean)) assert.ok(sets.some(x => x.name === c.cset?.name), "the set is kept");
-    }
-    // the sections take turns: both sets are used
-    const used = new Set(r.cues.map(c => c.cset?.name).filter(Boolean));
-    assert.deepEqual([...used].sort(), ["Ocean", "Team"], `${feel}/${style}: both sets`);
-  }
-  // without sets: as before (the style's own colors, no cset)
-  const plain = autoBuild({ tl, lanes: ORDER, fxNames: eng.effects, palNames: eng.palettes, style: "classic", feel: "synced", seed: 4 });
-  assert.ok(plain.cues.every(c => !c.cset));
-});

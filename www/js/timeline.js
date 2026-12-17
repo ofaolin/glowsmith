@@ -8,8 +8,8 @@
 // over the cue). On a controller its own cue wins over a group cue.
 // Above the lanes: the time ruler, the song's sections and its waveform.
 //
-// Auto-build makes a first draft from the song's sections, loudness and beats
-// (show-autobuild.js). The preview (strips, or your house: your layouts) is
+// "Produce the show" (show-autobuild.js) casts Glowsmith's music effects on the
+// props from the song's notes, drums, chords and sections. The preview (strips, or your house: your layouts) is
 // rendered by WLED's own effect code (the wasm engine) through
 // show-timeline.js, the module the server's player streams to the lights.
 // Saves on its own (If-Match on the show's updatedAt); "On the lights" plays
@@ -17,12 +17,12 @@
 import { mountShell } from "./shell.js";
 import { api, wled } from "./api.js";
 import { subscribe } from "./sse.js";
-import { icon, esc, h, toast, withBusy, debounce, clamp, openDialog, promptDialog, confirmDialog } from "./ui.js";
+import { icon, esc, h, toast, withBusy, debounce, clamp, openDialog, promptDialog, confirmDialog, infoTip } from "./ui.js";
 import { createEngine } from "../engine/wled-engine.js";
 import { LaneRenderer, effectState, beatGrid, barGrid, snapToBeat, laneCues, keyValue, laneMembers, isGroupLane, isDownbeat, ALL_LANE, BEAT_LOOKS, TL_LIMITS } from "./show-timeline.js";
 import { findTempo, monoOf, waveformPeaks, energyCurve, findSections, findHits, findDownbeat, findChords } from "./beats.js";
-import { autoBuild, suggestParts, STYLES, FEELS } from "./show-autobuild.js";
-import { effectDialog, colorSetDialog, drawPicture, paletteCss, saveLook, PICTURE, allColorSets, colorStrip, musicLook, drawMusicPicture, musicColors } from "./timeline-fxpicker.js";
+import { autoBuild, PRODUCE_OPTIONS, PRODUCE_DEFAULTS } from "./show-autobuild.js";
+import { effectDialog, colorSetDialog, drawPicture, paletteCss, saveLook, PICTURE, colorStrip, musicLook, drawMusicPicture, musicColors } from "./timeline-fxpicker.js";
 import { MUSIC_FX, AXES } from "./music-fx.js";
 import "./fx-meta.js";
 const FXM = globalThis.GLOWSMITH_FX;
@@ -72,7 +72,7 @@ let house = null;                 // the dashboard's Layout view, lit by the pre
 let fxDlg = null;                // the effect dialog while it is open (it follows the cue as it changes)
 let baseTl = "";                // the server's timeline (JSON) that `base` stands for: a change to anything else isn't a conflict
 let outsDraft = null;            // controllers & LEDs being edited in the Show panel (not saved yet)
-let lastBuild = null;            // { style, seed, scope } of the last auto-build (for "Try another")
+let lastBuild = null;            // { options, seed, scope, sets } of the last auto-build (for "Try another")
 
 const $ = s => main.querySelector(s);
 const fmtT = (ms, tenths = true) => { const s = Math.max(0, ms) / 1000, m = Math.floor(s / 60); return `${m}:${(s % 60).toFixed(tenths ? 1 : 0).padStart(tenths ? 4 : 2, "0")}`; };
@@ -268,7 +268,7 @@ function renderLanes() {
   lanes.clear();
   const box = $(".tle-lanes"), stage = $(".tle-stage");
   if (!show.outputs.length) {
-    box.innerHTML = `<div class="tle-empty small">No controllers in this show yet. Add them in <b>Song &amp; settings</b>: each one is a lane here.</div>`;
+    box.innerHTML = `<div class="tle-empty small">No controllers yet: add them in <b>Song &amp; settings</b>.</div>`;
     stage.innerHTML = "";
     return;
   }
@@ -441,7 +441,7 @@ function renderSections() {
     el.innerHTML = `<span class="truncate">${esc(s.name || "Section")}</span>${i > 0 ? `<span class="tle-sec-h" data-sec-edge aria-hidden="true"></span>` : ""}`;
     return el;
   }));
-  if (!tl.sections.length) track.innerHTML = `<span class="tle-sec-none small dim">${song?.energy ? "No sections yet: find them (the wave button), or double-click here to add one." : "Sections: verse, chorus… (found from the song)"}</span>`;
+  if (!tl.sections.length) track.innerHTML = `<span class="tle-sec-none small dim">${song?.energy ? "No sections yet: find them, or double-click to add one" : "Sections"}</span>`;
   positionCues();
 }
 function onSectionsDown(e) {
@@ -1025,9 +1025,8 @@ function groupDialog(id) {
   d.innerHTML = `<div class="dialog-head"><h2 id="gd-t">${g ? "Edit the group" : "New group"}</h2></div>
     <div class="dialog-body stack gap-4">
       <div class="field"><label class="field-label" for="gd-n">Name</label><input id="gd-n" class="input" maxlength="40" value="${esc(g?.name || "")}" placeholder="Front of the house" autocomplete="off"></div>
-      <div class="field"><span class="field-label" id="gd-c">Controllers</span>
-        <div class="ctl-pick" role="group" aria-labelledby="gd-c">${show.outputs.map(o => { const c = ctl(o.controllerId); return `<button type="button" class="chip" data-c="${esc(o.controllerId)}" aria-pressed="${picked.has(o.controllerId)}"><span class="swatch" style="background:${esc(c?.color || "#888")}"></span><span>${esc(c?.name || "Removed")}</span></button>`; }).join("")}</div>
-        <div class="field-hint">Cues on the group's lane play on all of these. A Chase on the beat runs across them in this show's order.</div></div>
+      <div class="field"><span class="field-label"><span id="gd-c">Controllers</span> ${infoTip("Cues on the group's lane play on all of these; a Chase runs across them in the show's order", { label: "Groups" })}</span>
+        <div class="ctl-pick" role="group" aria-labelledby="gd-c">${show.outputs.map(o => { const c = ctl(o.controllerId); return `<button type="button" class="chip" data-c="${esc(o.controllerId)}" aria-pressed="${picked.has(o.controllerId)}"><span class="swatch" style="background:${esc(c?.color || "#888")}"></span><span>${esc(c?.name || "Removed")}</span></button>`; }).join("")}</div></div>
       ${tl.props?.length ? `<div class="field"><span class="field-label" id="gd-p">Props</span>
         <div class="ctl-pick" role="group" aria-labelledby="gd-p">${tl.props.map(p => `<button type="button" class="chip" data-c="${esc(p.id)}" aria-pressed="${picked.has(p.id)}" title="${esc(ctl(p.controllerId)?.name || "")}"><span class="swatch" style="background:${esc(ctl(p.controllerId)?.color || "#888")}"></span><span>${esc(p.name)}</span></button>`).join("")}</div></div>` : ""}
       <p class="field-error" data-err role="alert" hidden></p>
@@ -1069,151 +1068,136 @@ async function ensureAnalysis() {
   }
   return true;
 }
-function runBuild({ style, feel = "synced", parts = {}, seed, scope, sets = [] }) {
+// what a lane lights: [[controllerId, ranges | null (all its LEDs)], …] ("all", a group's members, a prop, a controller)
+function laneLeds(lane) {
+  if (lane === ALL_LANE) return order().map(id => [id, null]);
+  if (isGroup(lane)) return laneMembers(tl, lane, order()).flatMap(laneLeds);
+  const p = propById(lane);
+  return p ? [[p.controllerId, p.ranges]] : [[lane, null]];
+}
+const sameLeds = (a, b) => { const x = laneLeds(a), y = laneLeds(b); return x.some(([c, r]) => y.some(([d, s]) => c === d && (!r || !s || r.some(([p, q]) => s.some(([u, v]) => p < v && u < q))))); };
+// a cue cut to [a, b) (its keys move with its start), or null when nothing's left
+function cutCue(c, a, b) {
+  a = Math.max(a, c.at); b = Math.min(b, c.at + c.dur);
+  if (b - a < TL_LIMITS.minDurMs) return null;
+  const shift = a - c.at, x = { ...structuredClone(c), at: a, dur: b - a };
+  x.fadeIn = shift ? 0 : Math.min(x.fadeIn || 0, x.dur); x.fadeOut = b < c.at + c.dur ? 0 : Math.min(x.fadeOut || 0, x.dur);
+  if (c.keys) for (const [k, list] of Object.entries(c.keys)) x.keys[k] = [[0, keyValue(list, shift)], ...list.filter(p => p[0] > shift && p[0] < shift + x.dur).map(p => [p[0] - shift, p[1]]), [x.dur, keyValue(list, shift + x.dur)]];
+  return x;
+}
+async function runBuild({ options, seed, scope, sets = [] }) {
   const secI = scope.section ? tl.sections.findIndex(s => s.id === scope.section) : -1;
   const from = secI >= 0 ? tl.sections[secI].at : 0, to = secI >= 0 ? sectionEnd(secI) : tl.durationMs;
-  // Produced also picks roles by size when the song isn't separated: it gets each controller's LED count
-  const lanes = feel === "produced" ? show.outputs.map(o => ({ id: o.controllerId, leds: o.leds })) : order();
-  const r = autoBuild({ tl, lanes, parts, fxNames: FX, fxData: FXDATA, palNames: PAL, style, feel, seed, from, to, sets });
+  const positions = await housePos();
+  const r = autoBuild({ tl, outputs: show.outputs.map(o => ({ controllerId: o.controllerId, leds: o.leds })), positions, options, sets, seed, from, to });
   let made = r.cues;
   edit(t => {
-    if (scope.mode === "replace") t.cues = t.cues.filter(c => c.at + c.dur <= from || c.at >= to);
-    else if (scope.mode === "fill") {   // keep yours: leave out what would overlap a cue that's there
-      const busy = (lane, a, b) => t.cues.some(c => (lane === ALL_LANE || c.controllerId === lane || c.controllerId === ALL_LANE) && c.at < b && c.at + c.dur > a);
-      made = made.filter(c => !busy(c.controllerId, c.at, c.at + c.dur));
+    if (scope.mode === "replace") {   // every lane's cues there go (props, groups, "all" too); one that sticks out keeps the part outside
+      const out = [];
+      for (const c of t.cues) {
+        if (c.at + c.dur <= from || c.at >= to) { out.push(c); continue; }
+        for (const part of [cutCue(c, c.at, from), cutCue(c, to, c.at + c.dur)]) if (part) out.push(part.at === c.at ? { ...part, id: c.id } : { ...part, id: newId() });
+      }
+      t.cues = out;
+    } else {   // keep yours: leave out what would light the same LEDs at the same time as a cue that's there
+      made = made.filter(c => !t.cues.some(x => x.at < c.at + c.dur && x.at + x.dur > c.at && sameLeds(x.controllerId, c.controllerId)));
     }
     for (const c of made) { c.id = newId(); t.cues.push(c); }
   });
-  lastBuild = { style, feel, parts, seed, scope, sets, made: r.feel };
+  lastBuild = { options, seed, scope, sets };
   select([]);
   return made.length;
 }
+const builtToast = n => toast(`Built ${n} cues`, { kind: "success", timeout: 9000, action: { label: "Try another", onClick: () => tryAnother() } });
 function autoBuildDialog(scopeSection = null) {
   if (!show.outputs.length) { toast("Add controllers to the show first: Song & settings.", { kind: "error" }); return; }
-  const sec = scopeSection ? tl.sections.find(s => s.id === scopeSection) : null;
-  let style = lastBuild?.style || "classic", feel = lastBuild?.feel || "produced";
-  // Produced and Band play each instrument: separate the song first when that hasn't been done (Produced: or was
-  // done before the notes were kept); Produced still builds from the mix if it can't be
+  const sec = tl.sections.find(s => s.id === (scopeSection || selSection)) || null;
+  // the song is separated first when it isn't (or was before notes were kept); it goes on from the mix if it can't be
   const canSep = () => !!show.audio && !songUnreadable();
-  const needsSep = f => canSep() && (f === "band" ? !stemsPresent().length : f === "produced" ? !stemsPresent().length || !tl.notes : false);
-  const sepWhere = () => stemsWhere().mode === "here" ? "about a minute, on this computer's graphics chip" : "on your Glowsmith server: a few minutes";
-  if (feel === "band" && (songUnreadable() || !show.audio)) feel = "synced";
-  // before the song is separated: suggested for the usual line-up (fixed up once we know what's in it)
-  const ASSUME = ["vocals", "drums", "bass", "other"];
-  const laneInfo = () => show.outputs.map(o => ({ id: o.controllerId, leds: o.leds }));
-  const parts = { ...suggestParts(tl, laneInfo(), { assume: ASSUME }), ...(lastBuild?.parts || {}) };
-  const partChoices = () => stemsPresent().length ? stemsPresent() : ["vocals", "drums", "bass", "guitar", "piano", "other"];
-  // the colors: the style's own, or color sets you pick (the Forge's), remembered for this show
-  const SETS_KEY = `glowsmith:buildSets:${show.id}`;
-  let chosen = (() => { try { const v = JSON.parse(localStorage.getItem(SETS_KEY)); return Array.isArray(v) ? v : []; } catch { return []; } })();
-  let colorMode = chosen.length ? "sets" : "style", setGroups = null;
-  const d = h("dialog", { class: "dialog wide", "aria-labelledby": "ab-t" });
-  d.innerHTML = `<div class="dialog-head"><h2 id="ab-t">Auto-build${sec ? `: ${esc(sec.name || "section")}` : ""}</h2><button class="icon-btn ghost" type="button" data-no aria-label="Close">${icon("x")}</button></div>
+  const needsSep = () => canSep() && (!stemsPresent().length || !tl.notes);
+  // the options and color sets, remembered for this show
+  const OPTS_KEY = `glowsmith:produce:${show.id}`, SETS_KEY = `glowsmith:buildSets:${show.id}`;
+  const load = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); return v ?? d; } catch { return d; } };
+  const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
+  let chosen = load(SETS_KEY, []);
+  if (!Array.isArray(chosen)) chosen = [];
+  const opts = { ...PRODUCE_DEFAULTS, ...(lastBuild?.options || load(OPTS_KEY, {})) };
+  for (const o of PRODUCE_OPTIONS) if (!o.choices.some(([v]) => v === opts[o.key])) opts[o.key] = o.def;
+  let scopeV = sec && scopeSection ? "section" : "song", modeV = "replace";
+  const seg = (o, id) => `<div class="field"><span class="field-label"><span id="${id}">${esc(o.name)}</span> ${infoTip(o.tip, { label: o.name })}</span>
+    <div class="segmented tle-ab-seg" role="group" aria-labelledby="${id}" data-opt="${o.key}">${o.choices.map(([v, n, tip]) => `<button type="button" data-v="${v}" aria-pressed="${opts[o.key] === v}"${tip ? ` data-tip="${esc(tip)}"` : ""}>${v === "sets" ? icon("palette") : ""}${esc(n)}</button>`).join("")}</div></div>`;
+  const stems = stemsPresent(), nProps = (tl.props || []).length;
+  const d = h("dialog", { class: "dialog tle-ab", "aria-labelledby": "ab-t" });
+  d.innerHTML = `<div class="dialog-head"><h2 id="ab-t">Produce the show</h2><button class="icon-btn ghost" type="button" data-no aria-label="Close">${icon("x")}</button></div>
     <div class="dialog-body stack gap-4">
-      <p class="small dim">A first draft from the song: calm looks for its quiet parts, bigger ones for the loud parts, on its beats. Then make it yours: every cue can be changed, and Undo takes it all back.</p>
-      <div class="field"><span class="field-label" id="ab-s">Style</span>
-        <div class="tle-styles" role="radiogroup" aria-labelledby="ab-s">${Object.entries(STYLES).map(([k, s]) => `<label class="show-kind"><input type="radio" name="ab-style" value="${k}" ${k === style ? "checked" : ""}><span>${icon("sparkle", { size: 18 })}<b>${esc(s.name)}</b><small class="dim">${esc(s.hint)}</small></span></label>`).join("")}</div></div>
-      <div class="field"><span class="field-label" id="ab-f">Feel</span>
-        <div class="tle-styles" role="radiogroup" aria-labelledby="ab-f" data-feel>${Object.entries(FEELS).map(([k, f]) => {
-          const off = k === "band" && (songUnreadable() || !show.audio);
-          const why = songUnreadable() ? unreadableText() : "Add the show's song first: Song & settings.";
-          const hint = k === "band" && needsSep("band")
-            ? `Each set of lights plays an instrument: one sings with the vocals, one pulses with the bass, one hits with the drums… Building separates the song's instruments first (${sepWhere()}).`
-            : k === "produced" && needsSep("produced") ? `${f.hint} Building separates the song's instruments first, so the lights play each one's notes (${sepWhere()}).` : f.hint;
-          return `<label class="show-kind${off ? " is-off" : ""}"><input type="radio" name="ab-feel" value="${k}" ${k === feel && !off ? "checked" : ""} ${off ? "disabled" : ""}><span>${icon(k === "produced" ? "sparkle" : k === "band" ? "layers" : k === "synced" ? "bolt" : "wave", { size: 18 })}<b>${esc(f.name)}</b><small class="dim">${esc(off ? why : hint)}</small></span></label>`;
-        }).join("")}</div></div>
-      <div class="field"><span class="field-label" id="ab-c">Colors</span>
-        <div class="segmented" role="group" aria-labelledby="ab-c" data-cmode>
-          <button type="button" data-v="style" aria-pressed="${colorMode === "style"}">The style's own</button><button type="button" data-v="sets" aria-pressed="${colorMode === "sets"}">${icon("palette")}Color sets I pick</button></div>
-        <div class="stack gap-2" data-setsbox hidden>
-          <div class="row wrap tle-ab-chosen" data-chosen></div>
-          <div class="tle-ab-sets" role="group" aria-label="Color sets" data-setlist><p class="small dim">Loading color sets…</p></div>
-          <div class="field-hint">The show uses only these colors: each part of the song takes the next set. Effects with their own built-in colors are left out.</div>
-        </div></div>
-      <div class="field" data-parts hidden><span class="field-label" id="ab-p">Which lights play what</span>
-        <div class="tle-parts" role="group" aria-labelledby="ab-p">${show.outputs.map(o => `<label class="small" for="ab-p-${esc(o.controllerId)}"><i class="mini-dot" style="background:${esc(ctl(o.controllerId)?.color || "#888")}"></i>${esc(ctl(o.controllerId)?.name || "Removed")}</label>
-          <select class="select select-sm" id="ab-p-${esc(o.controllerId)}" data-part="${esc(o.controllerId)}">${[...partChoices(), "song"].map(n => `<option value="${n}"${(parts[o.controllerId] || "song") === n ? " selected" : ""}>${n === "song" ? "The whole song" : esc(STEM_LABELS[n])}</option>`).join("")}</select>`).join("")}</div></div>
-      <div class="field"><span class="field-label" id="ab-m">Your cues</span>
-        <div class="segmented" role="group" aria-labelledby="ab-m" data-mode>
-          <button type="button" data-v="replace" aria-pressed="true">Replace them</button><button type="button" data-v="fill" aria-pressed="false">Keep them, fill around</button></div></div>
-      <p class="small" data-uses></p>
+      <p class="small dim tle-ab-sum" data-uses></p>
+      ${PRODUCE_OPTIONS.map(o => seg(o, `ab-${o.key}`)).join("")}
+      <div class="row wrap tle-ab-chosen" data-setsbox hidden>
+        <div class="row wrap tle-ab-chosen" role="list" aria-label="Your color sets" data-chosen></div>
+        <button type="button" class="btn btn-sm" data-addsets>${icon("plus")}<span>Add sets</span></button></div>
+      ${sec ? `<div class="field"><span class="field-label" id="ab-w">Where</span>
+        <div class="segmented tle-ab-seg" role="group" aria-labelledby="ab-w" data-scope><button type="button" data-v="song" aria-pressed="${scopeV === "song"}">Whole song</button><button type="button" data-v="section" aria-pressed="${scopeV === "section"}"><span class="truncate">${esc(sec.name || "Section")}</span></button></div></div>` : ""}
+      <div class="field"><span class="field-label"><span id="ab-m">Your cues</span> ${infoTip("Replace: the cues there go, on every lane. Keep mine: new cues only where nothing lights the same LEDs", { label: "Your cues" })}</span>
+        <div class="segmented tle-ab-seg" role="group" aria-labelledby="ab-m" data-mode>
+          <button type="button" data-v="replace" aria-pressed="true">Replace</button><button type="button" data-v="fill" aria-pressed="false">Keep mine</button></div></div>
     </div>
     <div class="dialog-foot"><div class="tle-sep tle-sep-foot" data-ab-sep hidden role="status"><div class="progress"><i></i></div><span class="small"></span></div><button class="btn btn-subtle" type="button" data-no>Cancel</button><button class="btn btn-primary" type="button" data-ok>${icon("sparkle")}<span>Build</span></button></div>`;
   document.body.append(d);
-  let modeV = "replace";
   d.querySelectorAll("[data-no]").forEach(b => b.onclick = () => d.close());
   d.addEventListener("close", () => { sepJob?.ctrl.abort(); d.remove(); });   // closing it stops a separation it started
-  d.querySelector("[data-mode]").onclick = e => { const b = e.target.closest("[data-v]"); if (!b) return; modeV = b.dataset.v; d.querySelectorAll("[data-mode] [data-v]").forEach(x => x.setAttribute("aria-pressed", String(x === b))); };
-  const showParts = () => { d.querySelector("[data-parts]").hidden = feel !== "band" && feel !== "produced"; };
-  d.querySelectorAll(".tle-styles").forEach(x => x.onchange = e => { if (e.target.name === "ab-feel") { feel = e.target.value; showParts(); } else style = e.target.value; });
-  d.querySelectorAll("[data-part]").forEach(sel => sel.onchange = () => { parts[sel.dataset.part] = sel.value; });
-  showParts();
-  // color sets
+  const press = (grp, v) => grp.querySelectorAll("[data-v]").forEach(x => x.setAttribute("aria-pressed", String(x.dataset.v === v)));
+  // color sets: chips of the ones picked, "Add sets" opens the Forge's sets to pick more
   const sameSet = (a, b) => a.name === b.name && a.colors.join() === b.colors.join();
-  const isChosen = x => chosen.some(y => sameSet(x, y));
-  const saveChosen = () => { try { localStorage.setItem(SETS_KEY, JSON.stringify(chosen)); } catch {} };
   const renderSets = () => {
-    d.querySelector("[data-setsbox]").hidden = colorMode !== "sets";
-    d.querySelectorAll("[data-cmode] [data-v]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.v === colorMode)));
-    d.querySelector("[data-chosen]").innerHTML = chosen.length
-      ? chosen.map((x, i) => `<span class="chip tle-ab-chip">${colorStrip(x.colors)}<span>${esc(x.name)}</span><button type="button" class="icon-btn icon-btn-sm btn-ghost" data-unpick="${i}" aria-label="Remove ${esc(x.name)}">${icon("x", { size: 12 })}</button></span>`).join("")
-      : `<span class="small dim">Pick one or more sets below.</span>`;
-    if (!setGroups) return;
-    d.querySelector("[data-setlist]").innerHTML = setGroups.map(([g, sets], gi) => `<div class="tle-ab-group"><b class="small">${esc(g)}</b>${Object.entries(sets).map(([n, cs], si) => {
-      const x = { name: n, colors: cs.map(c => c.toLowerCase()) };
-      return `<label class="tle-ab-set"><input type="checkbox" data-pick="${gi}:${si}" ${isChosen(x) ? "checked" : ""}>${colorStrip(cs)}<span class="truncate">${esc(n)}</span></label>`;
-    }).join("")}</div>`).join("");
+    d.querySelector("[data-setsbox]").hidden = opts.colors !== "sets";
+    d.querySelector("[data-chosen]").innerHTML = chosen.map((x, i) => `<span class="chip tle-ab-chip" role="listitem">${colorStrip(x.colors)}<span>${esc(x.name)}</span><button type="button" class="icon-btn icon-btn-sm btn-ghost" data-unpick="${i}" aria-label="Remove ${esc(x.name)}">${icon("x", { size: 12 })}</button></span>`).join("");
+    d.querySelector("[data-addsets] span").textContent = chosen.length ? "Add sets" : "Pick color sets";
   };
-  d.querySelector("[data-cmode]").onclick = e => {
+  const pickSets = () => colorSetDialog({ PAL, paletteEngine, controllerIds: order(), multi: true, chosen, title: "Color sets for the show",
+    onChange: list => { chosen = list.map(x => ({ name: x.name, colors: x.colors.map(c => c.toLowerCase()).slice(0, 12) })); save(SETS_KEY, chosen); renderSets(); } });
+  d.querySelectorAll("[data-opt]").forEach(grp => grp.onclick = e => {
     const b = e.target.closest("[data-v]"); if (!b) return;
-    colorMode = b.dataset.v; renderSets();
-    if (colorMode === "sets" && !setGroups) allColorSets(order()).then(g => { setGroups = g; if (d.open) renderSets(); });
+    opts[grp.dataset.opt] = b.dataset.v; press(grp, b.dataset.v); save(OPTS_KEY, opts); renderSets();
+    if (grp.dataset.opt === "colors" && b.dataset.v === "sets" && !chosen.length) pickSets();   // nothing picked yet: pick them now
+  });
+  d.querySelector("[data-addsets]").onclick = () => pickSets();
+  d.querySelector("[data-chosen]").onclick = e => {
+    const b = e.target.closest("[data-unpick]"); if (!b) return;
+    chosen.splice(+b.dataset.unpick, 1); save(SETS_KEY, chosen); renderSets();
+    d.querySelector("[data-addsets]")?.focus();
   };
-  d.querySelector("[data-setlist]").onchange = e => {
-    const cb = e.target.closest("[data-pick]"); if (!cb) return;
-    const [gi, si] = cb.dataset.pick.split(":").map(Number), [n, cs] = Object.entries(setGroups[gi][1])[si];
-    const x = { name: n, colors: cs.map(c => c.toLowerCase()).slice(0, 12) };
-    chosen = cb.checked ? (isChosen(x) ? chosen : [...chosen, x]) : chosen.filter(y => !sameSet(x, y));
-    saveChosen(); renderSets();
-  };
-  d.querySelector("[data-chosen]").onclick = e => { const b = e.target.closest("[data-unpick]"); if (!b) return; chosen.splice(+b.dataset.unpick, 1); saveChosen(); renderSets(); };
+  d.querySelector("[data-scope]")?.addEventListener("click", e => { const b = e.target.closest("[data-v]"); if (b) { scopeV = b.dataset.v; press(e.currentTarget, scopeV); } });
+  d.querySelector("[data-mode]").onclick = e => { const b = e.target.closest("[data-v]"); if (b) { modeV = b.dataset.v; press(e.currentTarget, modeV); } };
   renderSets();
-  if (colorMode === "sets") allColorSets(order()).then(g => { setGroups = g; if (d.open) renderSets(); });
+  // what the song analysis found (or will find on Build)
   d.querySelector("[data-uses]").innerHTML = [
-    tl.bpm ? `${Math.round(tl.bpm)} BPM` : "finds the beats",
-    tl.sections.length ? `${tl.sections.length} sections` : "finds the sections",
-    song?.energy ? "the song's loudness" : songUnreadable() ? `<span class="warn">this browser can't read the song</span>` : show.audio ? "the song (still loading)" : `<span class="warn">no song yet</span>`,
-    `${show.outputs.length === 1 ? "1 controller" : show.outputs.length + " controllers"}`,
-  ].join(" · ");
+    !show.audio ? `<span class="warn">No song yet</span>` : songUnreadable() ? `<span class="warn">This browser can't read the song</span>` : !song?.energy ? "The song is loading" : null,
+    tl.bpm ? `${Math.round(tl.bpm)} BPM` : show.audio ? "finds the beats" : null,
+    tl.sections.length ? `${tl.sections.length} sections` : show.audio ? "finds the sections" : null,
+    stems.length ? stems.map(n => STEM_LABELS[n]).join(", ") : needsSep() ? `<span data-tip="Takes ${stemsWhere().mode === "here" ? "about a minute" : "a few minutes"}">separates the instruments</span>` : null,
+    nProps ? `${nProps} props` : `${show.outputs.length} ${show.outputs.length === 1 ? "controller" : "controllers"}`,
+  ].filter(Boolean).join(" · ").replace(/^[a-z]/, c => c.toUpperCase());
   d.querySelector("[data-ok]").onclick = ev => withBusy(ev.currentTarget, (async () => {
+    if (opts.colors === "sets" && !chosen.length) { pickSets(); return; }
     if (!await ensureAnalysis()) return;
     analyzeHits();
-    // Band on a song that isn't separated yet: separate it here first
-    if (needsSep(feel)) {
+    if (needsSep()) {
       const box = d.querySelector("[data-ab-sep]");
       box.hidden = false;
-      const ok = await runSeparation(text => { box.querySelector("span").textContent = text; box.querySelector(".progress > i").style.width = `${sepJob?.total ? Math.round(100 * sepJob.done / sepJob.total) : 0}%`; });
+      await runSeparation(text => { box.querySelector("span").textContent = text; box.querySelector(".progress > i").style.width = `${sepJob?.total ? Math.round(100 * sepJob.done / sepJob.total) : 0}%`; });
       if (!d.open) return;
       box.hidden = true;
-      if (!ok && feel === "band") return;     // Produced goes on from the mix
-      // the suggestions, now that we know what's in the song (and anything chosen that isn't there)
-      const sug = suggestParts(tl, laneInfo());
-      for (const o of show.outputs) { const id = o.controllerId; if (!stemsPresent().includes(parts[id]) && parts[id] !== "song") parts[id] = sug[id]; }
     }
-    if (colorMode === "sets" && !chosen.length) { toast("Pick at least one color set, or use the style's own colors.", { kind: "error" }); return; }
-    const scope = { mode: modeV, section: sec?.id || null };
-    const sets = colorMode === "sets" ? chosen : [];
-    const n = runBuild({ style, feel, parts, seed: Math.floor(Math.random() * 1e6), scope, sets });
+    const n = await runBuild({ options: { ...opts }, seed: Math.floor(Math.random() * 1e6), scope: { mode: modeV, section: scopeV === "section" ? sec?.id || null : null }, sets: opts.colors === "sets" ? chosen : [] });
     d.close();
-    toast(`Built ${n} cues in “${STYLES[style].name}”${sets.length ? ` in ${sets.map(x => x.name).join(", ")}` : ""}${lastBuild.made === "produced" ? ", produced: the lights play the music" : lastBuild.made === "synced" ? ", synced to the music" : lastBuild.made === "band" ? ", each set of lights on its instrument" : ""}${tl.bpm ? "" : ". No clear beat in this song, so it's relaxed, without beat looks: Tap tempo (click an empty spot, then the Show panel) adds them"}`, { kind: "success", timeout: 9000, action: { label: "Try another", onClick: () => tryAnother() } });
+    builtToast(n);
   })());
   openDialog(d);
 }
-function tryAnother() {
+async function tryAnother() {
   if (!lastBuild) return;
   undo();
-  const n = runBuild({ ...lastBuild, seed: lastBuild.seed + 1 });
-  toast(`Built ${n} cues in “${STYLES[lastBuild.style].name}”${lastBuild.made === "produced" ? ", produced: the lights play the music" : lastBuild.made === "synced" ? ", synced to the music" : lastBuild.made === "band" ? ", each set of lights on its instrument" : ""}`, { kind: "success", timeout: 9000, action: { label: "Try another", onClick: () => tryAnother() } });
+  builtToast(await runBuild({ ...lastBuild, seed: lastBuild.seed + 1 }));
 }
 
 // ------------------------------------------------------------------ inspector
@@ -1279,13 +1263,13 @@ function gsPanel(c) {
   const n = layers.length;
   const head = `<div class="field"><span class="field-label" id="ti-fx-l">Effect</span>
       <button type="button" class="tle-fxbtn" data-fxbtn aria-labelledby="ti-fx-l ti-fx-n" data-tip="Choose an effect"><canvas width="${PICTURE.width}" height="${PICTURE.height}" data-fxpic aria-hidden="true"></canvas>
-        <span class="truncate" id="ti-fx-n">${esc(stack ? `${n} layers` : MUSIC_FX[g.fx]?.name || "")}</span><span class="tle-gs-tag">${icon("music", { size: 12 })}Music</span><span class="small dim">Change…</span></button>
-      <div class="field-hint">${stack ? "Effects drawn over each other: where they overlap, the brighter one shows." : esc(MUSIC_FX[g.fx]?.hint || "")}</div></div>`;
+        <span class="truncate" id="ti-fx-n">${esc(stack ? `${n} layers` : MUSIC_FX[g.fx]?.name || "")}</span><span class="tle-gs-tag" data-tip="${esc(stack ? "Effects drawn over each other: the brighter one shows" : MUSIC_FX[g.fx]?.hint || "")}">${icon("music", { size: 12 })}Music</span><span class="small dim">Change…</span></button>
+      </div>`;
   const add = `<div class="row wrap tle-gs-add"><button type="button" class="btn btn-sm" data-gs-add ${n >= GS_MAX_LAYERS ? "disabled" : ""}>${icon("layers")}<span>Add a layer</span></button>
-      <span class="small dim">${n >= GS_MAX_LAYERS ? `Up to ${GS_MAX_LAYERS} layers` : stack ? `${n} of ${GS_MAX_LAYERS}` : "Draw another effect over this one"}</span></div>`;
+      <span class="small dim">${stack || n >= GS_MAX_LAYERS ? `${n} of ${GS_MAX_LAYERS}` : ""}</span></div>`;
   if (!stack) return head + gsControls(g, null, c) + add;
   return head + `<div class="field"><span class="field-label">Colors${c.cset ? ` <span class="dim">· ${esc(c.cset.name)}</span>` : ""}</span>
-      <div class="row wrap"><button type="button" class="btn btn-sm" data-gsets data-l="">${icon("palette")}<span>Color sets</span></button><span class="small dim">for every layer (or each layer's own, below)</span></div></div>
+      <div class="row wrap"><button type="button" class="btn btn-sm" data-gsets data-l="">${icon("palette")}<span>Color sets</span></button>${infoTip("For every layer; each layer also has its own", { label: "Color sets" })}</div></div>
     <div class="field"><span class="field-label" id="ti-layers-l">Layers</span>
       <div class="tle-layers" role="list" aria-labelledby="ti-layers-l">${layers.map((l, i) => {
         const open = gsOpen.has(i), nm = `Layer ${i + 1}`;
@@ -1297,8 +1281,7 @@ function gsPanel(c) {
             <button type="button" class="icon-btn icon-btn-sm btn-ghost" data-ldel="${i}" aria-label="Remove ${nm}" data-tip="Remove the layer">${icon("x", { size: 12 })}</button></div>
           <div class="tle-layer-body" id="ti-layer-${i}" ${open ? "" : "hidden"}>
             <div class="field"><span class="field-label" id="ti-lfx-${i}">Effect</span>
-              <button type="button" class="tle-fxbtn tle-gs-lfx" data-lfx="${i}" aria-labelledby="ti-lfx-${i} ti-lfx-n${i}"><span class="truncate" id="ti-lfx-n${i}">${esc(MUSIC_FX[l.fx]?.name || "")}</span><span class="small dim">Change…</span></button>
-              <div class="field-hint">${esc(MUSIC_FX[l.fx]?.hint || "")}</div></div>
+              <button type="button" class="tle-fxbtn tle-gs-lfx" data-lfx="${i}" aria-labelledby="ti-lfx-${i} ti-lfx-n${i}"><span class="truncate" id="ti-lfx-n${i}" data-tip="${esc(MUSIC_FX[l.fx]?.hint || "")}">${esc(MUSIC_FX[l.fx]?.name || "")}</span><span class="small dim">Change…</span></button></div>
             ${gsControls(l, i, c)}</div></div>`;
       }).join("")}</div></div>` + add;
 }
@@ -1326,8 +1309,8 @@ function gsControls(g, L, c) {
   const ax = gsAxis(g), house = ["x", "y", "radial"].includes(ax);
   out.push(`<div class="field"><label class="field-label" for="${p}-ax">Across</label>
     <select id="${p}-ax" class="select select-sm" data-gaxis ${dl}>${AXES.map(a => `<option value="${a}"${a === ax ? " selected" : ""}>${esc(GS_AXES[a] || a)}</option>`).join("")}</select>
-    ${house && houseLaid === false ? `<div class="field-hint">None of this show's lights are in a layout yet, so this runs along each controller's lights in order. <a href="layout.html">Place them in Layout</a> to run across the house.</div>`
-      : ax === "group" && !isGroup(c.controllerId) ? `<div class="field-hint">Along the group runs from controller to controller on a group lane; here it runs along the lights in order.</div>` : ""}</div>`);
+    ${house && houseLaid === false ? `<div class="field-hint">No layout yet: it runs along the lights. <a href="layout.html">Place them</a></div>`
+      : ax === "group" && !isGroup(c.controllerId) ? `<div class="field-hint">Only on a group lane; here: along the lights</div>` : ""}</div>`);
   const params = Object.entries(def.params);
   if (params.length) out.push(`<div class="tle-gs-params">${params.map(([k, d]) => {
     const v = g[k] ?? d.def, id = `${p}-${k}`;
@@ -1335,11 +1318,11 @@ function gsControls(g, L, c) {
     return `<label class="small" for="${id}">${esc(d.name)}</label><input id="${id}" type="range" class="slider" min="${d.min}" max="${d.max}" step="${d.max - d.min > 500 ? 10 : 1}" value="${v}" data-gp="${k}" ${dl}><span class="small mono dim">${v}</span>`;
   }).join("")}</div>`);
   const cols = g.col?.length ? g.col : [[255, 255, 255]];
-  out.push(`<div class="field"><span class="field-label">Colors${L === null && c.cset ? ` <span class="dim">· ${esc(c.cset.name)}</span>` : ""}</span>
+  out.push(`<div class="field"><span class="field-label">Colors${L === null && c.cset ? ` <span class="dim">· ${esc(c.cset.name)}</span>` : ""}${g.fx === "chord" ? ` ${infoTip("A color per chord: the twelve keys take the colors in turn", { label: "Chord colors" })}` : g.fx === "notes" ? ` ${infoTip(`Each note takes the next color${g.pitchColor ? ", by its pitch" : ""}`, { label: "Note colors" })}` : ""}</span>
     <div class="row wrap tle-gs-colors">${cols.map((col, i) => `<span class="tle-gs-color"><input type="color" value="${rgbHex(col)}" data-gcol="${i}" ${dl} aria-label="Color ${i + 1}${of}">${cols.length > 1 ? `<button type="button" class="tle-gs-colx" data-gcolx="${i}" ${dl} aria-label="Remove color ${i + 1}${of}">${icon("x", { size: 10 })}</button>` : ""}</span>`).join("")}
       ${cols.length < 8 ? `<button type="button" class="icon-btn icon-btn-sm tle-gs-coladd" data-gcoladd ${dl} aria-label="Add a color${of}" data-tip="Add a color">${icon("plus", { size: 14 })}</button>` : ""}
       <button type="button" class="btn btn-sm" data-gsets ${dl}>${icon("palette")}<span>Color sets</span></button></div>
-    ${g.fx === "chord" ? `<div class="field-hint">A color per chord: the twelve keys take the colors in turn.</div>` : g.fx === "notes" ? `<div class="field-hint">Each note takes the next color${g.pitchColor ? " (by its pitch: C, C♯, D…)" : ""}.</div>` : ""}</div>`);
+    </div>`);
   return out.join("");
 }
 const GS_ADD_COLORS = [[255, 255, 255], [255, 40, 140], [40, 120, 255], [40, 220, 90], [255, 200, 40], [170, 70, 255], [255, 80, 30], [0, 220, 220]];
@@ -1461,7 +1444,7 @@ function renderInspector() {
       <button class="icon-btn icon-btn-sm btn-ghost" data-dup aria-label="Duplicate" data-tip="Duplicate (⌘D)">${icon("copy")}</button>
       <button class="icon-btn icon-btn-sm btn-ghost" data-del aria-label="Delete cue${multi ? "s" : ""}" data-tip="Delete (⌫)">${icon("trash")}</button></div>
     <div class="card-body stack gap-4 tle-form">
-      ${multi ? `<p class="small dim">Changes apply to every selected cue. ←/→ move them a beat (⇧: a bar), ↑/↓ a lane.</p>` : `
+      ${multi ? `<p class="small dim">Changes apply to all of them ${infoTip("←/→ move them a beat (⇧: a bar), ↑/↓ a lane", { label: "Keys" })}</p>` : `
       <div class="field"><label class="field-label" for="ti-name">Name</label><input id="ti-name" class="input input-sm" maxlength="60" data-k="name" value="${esc(c.name || "")}" placeholder="${esc(lookName({ ...c, name: "" }))}"></div>
       <div class="form-grid tle-grid3">
         <div class="field"><label class="field-label" for="ti-at">Start (s)</label><input id="ti-at" class="input input-sm" type="number" step="0.01" min="0" data-k="at" value="${(c.at / 1000).toFixed(2)}"></div>
@@ -1471,9 +1454,8 @@ function renderInspector() {
       <div class="field"><span class="field-label" id="ti-look-l">Look</span>
         <div class="segmented" role="group" aria-labelledby="ti-look-l" data-look>
           <button type="button" data-v="effect" aria-pressed="${!scene}">${icon("sparkle")}Effect</button><button type="button" data-v="scene" aria-pressed="${scene}" ${sameLane && onCtl ? "" : `disabled data-tip="${onCtl ? "Select cues of one lane: scenes belong to a controller" : "Scenes belong to a whole controller: not on a group's or a prop's lane"}"`}>${icon("layers")}Scene</button></div></div>
-      ${scene ? `<div class="field"><label class="field-label" for="ti-scene">Scene on ${esc(ctl(c.controllerId)?.name || "")}</label>
-          <select id="ti-scene" class="select select-sm" data-scene><option>${esc(c.source?.name || "Loading…")}</option></select>
-          <div class="field-hint">Scenes saved in the Forge. The cue keeps a copy: change the scene later, pick it again here.</div></div>`
+      ${scene ? `<div class="field"><span class="field-label"><label for="ti-scene">Scene on ${esc(ctl(c.controllerId)?.name || "")}</label> ${infoTip("Scenes saved in the Forge. The cue keeps a copy: pick it again after changing it", { label: "Scenes" })}</span>
+          <select id="ti-scene" class="select select-sm" data-scene><option>${esc(c.source?.name || "Loading…")}</option></select></div>`
       : gs ? gsPanel(c)
       : `<div class="field"><span class="field-label" id="ti-fx-l">Effect</span>
           <button type="button" class="tle-fxbtn" data-fxbtn aria-labelledby="ti-fx-l ti-fx-n" data-tip="Choose an effect (the Forge's picker)"><canvas width="${PICTURE.width}" height="${PICTURE.height}" data-fxpic aria-hidden="true"></canvas>
@@ -1487,15 +1469,15 @@ function renderInspector() {
         <div class="segmented tle-beats" role="group" aria-labelledby="ti-beat-l" data-beat>
           ${["", ...BEAT_LOOKS].map(b => `<button type="button" data-v="${b}" aria-pressed="${(c.beat || "") === b}" ${b ? `data-tip="${esc(BEAT_HINTS[b])}"` : ""}>${esc(BEAT_NAMES[b])}</button>`).join("")}</div>
         ${c.beat ? `<div class="row tle-beat-on"><label class="small dim" for="ti-on">On</label><select id="ti-on" class="select select-sm" data-beat-on>${Object.entries(BEAT_ON_NAMES).map(([k, nm]) => `<option value="${k}"${(c.beatOn || "beat") === k ? " selected" : ""}${!["beat", "half", "bar"].includes(k) && !tl.hits?.[k]?.length ? " disabled" : ""}${["vocal", "bassnote", "guitar", "piano", "other"].includes(k) && !tl.hits?.[k]?.length ? " hidden" : ""}>${nm}</option>`).join("")}</select></div>` : ""}
-        ${c.beat && !tl.bpm && !["kick", "snare", "hat"].includes(c.beatOn) ? `<div class="field-hint warn">The song has no beats yet: find them (click an empty spot on a lane for the show's settings).</div>` : ""}
-        ${c.beat === "chase" && !inGroup ? `<div class="field-hint">A chase runs across controllers on a group lane (All controllers, or a group). Here it pulses.</div>` : ""}</div>
-      <div class="field"><span class="field-label" id="ti-react-l">Follow the music</span>
+        ${c.beat && !tl.bpm && !["kick", "snare", "hat"].includes(c.beatOn) ? `<div class="field-hint warn">No beats yet: find them in Song &amp; settings</div>` : ""}
+        ${c.beat === "chase" && !inGroup ? `<div class="field-hint">A chase runs on a group lane; here it pulses</div>` : ""}</div>
+      <div class="field"><span class="field-label"><span id="ti-react-l">Follow the music</span> ${infoTip(gs ? "Brightness rises and falls with the song" : "Brightness, speed or intensity rise and fall with the song", { label: "Follow the music" })}</span>
         <div class="segmented" role="group" aria-labelledby="ti-react-l" data-react-to>
           <button type="button" data-v="" aria-pressed="${!r}">Off</button><button type="button" data-v="level" aria-pressed="${r?.to === "level"}">Loudness</button><button type="button" data-v="bass" aria-pressed="${r?.to === "bass"}">Bass</button><button type="button" data-v="treble" aria-pressed="${r?.to === "treble"}">Treble</button></div>
         ${stemsPresent().length ? `<div class="segmented tle-react-stems" role="group" aria-label="Follow an instrument" data-react-to>${stemsPresent().map(n => `<button type="button" data-v="${STEM_REACT[n]}" aria-pressed="${r?.to === STEM_REACT[n]}"><i class="mini-dot" style="background:${STEM_COLORS[n]}"></i>${esc(STEM_LABELS[n])}</button>`).join("")}</div>` : ""}
         ${tl.stems?.pitch && !gs ? `<label class="check small tle-hue"><input type="checkbox" data-react-hue ${r?.hue ? "checked" : ""}> Color follows the singing (low notes red, high notes violet)</label>` : ""}
         ${r && (r.bri || r.sx || r.ix || !r.hue) ? `<div class="tle-react">${[["bri", "Brightness"], ["sx", "Speed"], ["ix", "Intensity"]].filter(([k]) => !gs || k === "bri").map(([k, n]) => `<label class="small" for="tr-${k}">${n}</label><input id="tr-${k}" type="range" class="slider" min="0" max="100" data-react="${k}" value="${r[k] || 0}" aria-label="${n} follows the music by"><span class="small mono dim">${r[k] || 0}%</span>`).join("")}</div>
-          ${tl.energy ? "" : `<div class="field-hint warn">${show.audio ? "Reading the song's loudness…" : "The show has no song yet."}</div>`}` : `<div class="field-hint">${gs ? "Brightness rises and falls with the song." : "Brightness, speed or intensity rise and fall with the song."}</div>`}</div>
+          ${tl.energy ? "" : `<div class="field-hint warn">${show.audio ? "Reading the song…" : "No song yet"}</div>`}` : ""}</div>
       ${multi ? "" : keyPanel(c)}
       <div class="form-grid">
         <div class="field"><label class="field-label" for="ti-fi">Fade in (s)</label><input id="ti-fi" class="input input-sm" type="number" min="0" step="0.1" data-k="fadeIn" value="${((c.fadeIn || 0) / 1000).toFixed(1)}"></div>
@@ -1652,20 +1634,20 @@ function keyPanel(c) {
   const ks = c.keys?.[keyParam] || [];
   const names = c.state.gs ? Object.fromEntries(Object.entries(KEY_NAMES).filter(([k]) => GS_KEYS.includes(k))) : KEY_NAMES;   // a music effect: its brightness
   const inside = playhead >= c.at && playhead <= c.at + c.dur;
-  return `<div class="field tle-keyp"><span class="field-label" id="tk-l">Changes over the cue</span>
+  return `<div class="field tle-keyp"><span class="field-label"><span id="tk-l">Changes over the cue</span> ${infoTip("Put the playhead where it should change, then add a key: the value moves smoothly from key to key", { label: "Keys" })}</span>
     <div class="segmented" role="group" aria-labelledby="tk-l" data-kp>${Object.entries(names).map(([k, n]) => `<button type="button" data-v="${k}" aria-pressed="${k === keyParam}">${n}${c.keys?.[k] ? " ◆" : ""}</button>`).join("")}</div>
     ${ks.length ? `<ul class="tle-keylist">${ks.map(([t, v], i) => `<li><span class="small mono dim">${(t / 1000).toFixed(2)} s</span>
         ${keyParam === "col" ? `<input type="color" value="${rgbHex(v)}" data-kv="${i}" aria-label="Color at ${(t / 1000).toFixed(2)} s">` : `<input class="input input-sm" type="number" min="0" max="255" value="${v}" data-kv="${i}" aria-label="${KEY_NAMES[keyParam]} at ${(t / 1000).toFixed(2)} s">`}
         <button type="button" class="icon-btn icon-btn-sm btn-ghost" data-kdel="${i}" aria-label="Remove the key at ${(t / 1000).toFixed(2)} s">${icon("x", { size: 12 })}</button></li>`).join("")}</ul>` : ""}
     <div class="row wrap"><button type="button" class="btn btn-sm" data-kadd ${inside ? "" : "disabled"}>${icon("plus")}<span>Key at the playhead</span></button>
       ${ks.length ? `<button type="button" class="btn btn-sm btn-ghost" data-kclear>Clear</button>` : ""}</div>
-    <div class="field-hint" data-khint>${inside ? `${ks.length ? "Drag the points on the cue: sideways for when, up and down for how much." : `Put the playhead where it should change, then add a key; ${KEY_NAMES[keyParam].toLowerCase()} moves smoothly from key to key.`}` : "Move the playhead into the cue to add a key there."}</div></div>`;
+    <div class="field-hint" data-khint>${inside ? (ks.length ? "Drag the points: sideways for when, up and down for how much" : "") : "Move the playhead into the cue"}</div></div>`;
 }
 function renderKeyHint() {
   const c = cueById([...sel][0]); if (!c) return;
   const inside = playhead >= c.at && playhead <= c.at + c.dur;
   const b = $(".tle-insp [data-kadd]"); if (b) b.disabled = !inside;
-  const hEl = $(".tle-insp [data-khint]"); if (hEl && !inside) hEl.textContent = "Move the playhead into the cue to add a key there.";
+  const hEl = $(".tle-insp [data-khint]"); if (hEl && !inside) hEl.textContent = "Move the playhead into the cue";
 }
 function bindKeyPanel(box, c) {
   const kp = box.querySelector("[data-kp]");
@@ -1690,7 +1672,7 @@ function renderSectionPanel(box) {
   const i = tl.sections.findIndex(s => s.id === selSection), s = tl.sections[i];
   const n = tl.cues.filter(c => c.at >= s.at - 50 && c.at < sectionEnd(i)).length;
   box.innerHTML = `
-    <div class="card-head"><span class="px-label grow">Section</span>
+    <div class="card-head"><span class="px-label grow">Section ${infoTip("Copy a chorus, then paste it at the next chorus's start. Double-click a section to select its cues; drag its left edge to move it", { label: "Sections" })}</span>
       <button class="icon-btn icon-btn-sm btn-ghost" data-sdel aria-label="Remove this section marker" data-tip="Remove the marker (the cues stay)">${icon("trash")}</button></div>
     <div class="card-body stack gap-4 tle-form">
       <div class="field"><label class="field-label" for="tsn">Name</label><input id="tsn" class="input input-sm" maxlength="30" value="${esc(s.name)}" data-sname list="tle-sec-names"></div>
@@ -1704,9 +1686,8 @@ function renderSectionPanel(box) {
         <button class="btn btn-sm" data-ssel ${n ? "" : "disabled"}>${icon("list")}<span>Select its cues</span></button>
         <button class="btn btn-sm" data-scopy ${n ? "" : "disabled"}>${icon("copy")}<span>Copy its cues</span></button>
         <button class="btn btn-sm" data-spaste ${clip?.cues.length ? "" : "disabled"}>${icon("download")}<span>Paste at its start</span></button>
-        <button class="btn btn-sm" data-sbuild>${icon("sparkle")}<span>Auto-build this section</span></button>
+        <button class="btn btn-sm" data-sbuild>${icon("sparkle")}<span>Produce this section</span></button>
       </div>
-      <p class="small dim">Tip: copy a chorus, then paste it at the start of the next chorus. Double-click a section to select its cues; drag its left edge to move it.</p>
     </div>`;
   const q = sel => box.querySelector(sel);
   q("[data-sname]").onchange = e => { edit(t => { t.sections.find(x => x.id === s.id).name = e.target.value.trim() || "Section"; }, { keepInspector: true }); };
@@ -1735,26 +1716,25 @@ function renderShowPanel(box) {
       <div class="field"><label class="field-label" for="ts-name">Name</label><input id="ts-name" class="input input-sm" maxlength="80" data-show-name value="${esc(show.name)}" autocomplete="off"></div>
       <div class="field"><span class="field-label">Song</span>${songBlock()}</div>
       <div class="tle-start">
-        <button class="btn btn-primary btn-block" data-auto2>${icon("sparkle")}<span>Auto-build a first draft</span></button>
-        <p class="small dim">${show.audio ? "From the song's sections, loudness and beats, in a style you pick. Or add cues yourself: N, or double-click a lane." : "First the song: find one or upload yours, just below."}</p>
+        <button class="btn btn-primary btn-block" data-auto2 ${show.audio ? "" : `aria-describedby="ts-nosong"`}>${icon("sparkle")}<span>Produce the show</span></button>
+        ${show.audio ? "" : `<p class="small dim" id="ts-nosong">First the song, below.</p>`}
       </div>
       <div class="field"><label class="field-label" for="ts-len">Length (s)</label>
         <div class="row"><input id="ts-len" class="input input-sm" type="number" min="1" max="${TL_LIMITS.maxDurationMs / 1000}" step="0.1" data-len value="${lenS}">
         ${song?.duration && Math.abs(song.duration - tl.durationMs) > 100 ? `<button class="btn btn-sm btn-ghost" data-match>Match the song (${fmtT(song.duration, false)})</button>` : ""}</div></div>
-      <div class="field"><span class="field-label">Beats</span>
+      <div class="field"><span class="field-label">Beats ${infoTip("Cues snap to the beats; the beat looks follow them", { label: "Beats" })}</span>
         <div class="form-grid">
           <div class="field"><label class="field-label small" for="ts-bpm">BPM</label><input id="ts-bpm" class="input input-sm" type="number" min="30" max="300" step="0.01" data-bpm value="${tl.bpm ?? ""}" placeholder="None"></div>
           <div class="field"><label class="field-label small" for="ts-off">First beat (ms)</label><input id="ts-off" class="input input-sm" type="number" min="0" max="60000" step="1" data-off value="${Math.round(tl.beatOffsetMs || 0)}"></div>
         </div>
         <div class="row wrap"><button class="btn btn-sm" data-find ${show.audio ? "" : "disabled"}>${icon("wave")}<span>Find the beats</span></button>
-          <button class="btn btn-sm btn-ghost" data-tap>Tap tempo</button></div>
-        <div class="field-hint">Cues snap to the beats; the beat looks follow them.</div></div>
+          <button class="btn btn-sm btn-ghost" data-tap>Tap tempo</button></div></div>
       <div class="field"><span class="field-label">Sections</span>
         <div class="small">${tl.sections.length ? esc(tl.sections.map(s => s.name).join(" · ")) : `<span class="dim">None yet.</span>`}</div>
         <div class="row wrap"><button class="btn btn-sm" data-fsec ${show.audio ? "" : "disabled"}>${icon("wave")}<span>Find the sections</span></button>
           <button class="btn btn-sm btn-ghost" data-asec>Add at the playhead</button></div></div>
       <div class="field tle-inst-f" data-inst-panel>${instrumentsPanel()}</div>
-      <div class="field"><span class="field-label" id="ts-props-l" data-tip="The runs and sections of your layouts: each is a lane under its controller. The show keeps its own copy.">Props from your layouts</span>
+      <div class="field"><span class="field-label"><span id="ts-props-l">Props from your layouts</span> ${infoTip("The runs and sections of your layouts: each is a lane under its controller. The show keeps its own copy", { label: "Props" })}</span>
         <div class="row tle-props-row" aria-labelledby="ts-props-l"><span class="small grow" data-props-n>${(tl.props || []).length}</span><button type="button" class="btn btn-sm btn-ghost" data-props-update data-tip="Take the runs and sections from your layouts again">${icon("refresh")}<span>Update</span></button></div></div>
       <div class="field tle-outs" data-outs></div>
       <details class="tle-keys small"><summary>Shortcuts</summary>
@@ -1866,19 +1846,16 @@ function instrumentsPanel() {
       <div class="tle-sep" role="status"><div class="progress"><i style="width:${pct}%"></i></div><span class="small">${esc(text)}</span></div>
       <button type="button" class="btn btn-sm btn-ghost" data-sep-cancel>Cancel</button>`;
   }
-  return `<span class="field-label">Instruments</span>
-    ${names.length ? `<div class="row wrap tle-inst-chips">${names.map(n => `<span class="chip"><i class="mini-dot" style="background:${STEM_COLORS[n]}"></i>${esc(STEM_LABELS[n])}</span>`).join("")}</div>
-      <p class="small dim">Lights can follow each one: in a cue, Follow the music; or Auto-build → Band.</p>`
-      : `<p class="small dim">Split the song into vocals, drums, bass, guitar, piano and the rest, so each set of lights can follow its own instrument.</p>`}
+  const where = w.mode === "here" ? "Runs on this computer's graphics chip: about a minute a song."
+    : `Your Glowsmith server does it: a few minutes a song (it needs about 3.5 GB of memory). ${w.why === "safari" ? "Safari can't give a page the ~2 GB it takes here." : w.why === "insecure" ? "Browsers use the graphics chip only on secure pages (https, or http://localhost)." : "This browser has no WebGPU."}`;
+  const tip = `${where} The first time, the server downloads the model (about 300 MB). Or separate the song in another app (Ultimate Vocal Remover, Moises, Logic…) and pick its tracks: vocals, drums, bass, guitar, piano, other.`;
+  return `<span class="field-label">Instruments ${infoTip(tip, { label: "Separating" })}</span>
+    ${names.length ? `<div class="row wrap tle-inst-chips">${names.map(n => `<span class="chip"><i class="mini-dot" style="background:${STEM_COLORS[n]}"></i>${esc(STEM_LABELS[n])}</span>`).join("")}</div>`
+      : `<p class="small dim">Split the song so the lights can play each instrument.</p>`}
     ${songUnreadable() ? `<p class="small warn">${esc(unreadableText())}</p>` : ""}
     <div class="row wrap"><button type="button" class="btn btn-sm ${names.length ? "" : "btn-primary"}" data-sep ${show.audio && !songUnreadable() ? "" : "disabled"}>${icon("layers")}<span>${names.length ? "Separate again" : "Separate the instruments"}</span></button>
       <label class="btn btn-sm btn-ghost show-upload">${icon("upload")}<span>Use tracks I separated</span><input type="file" accept="audio/*" multiple data-sep-files hidden></label></div>
-    <div class="field-hint">${w.mode === "here" ? "Runs on this computer's graphics chip: about a minute for a song."
-      : `Your Glowsmith server does it (a few minutes a song, depending on its processor; it needs about 3.5 GB of memory): ${
-        w.why === "safari" ? "Safari can't give a page the ~2 GB it takes here."
-        : w.why === "insecure" ? "browsers use the graphics chip only on secure pages (https, or http://localhost on the computer Glowsmith runs on)."
-        : "this browser has no WebGPU."}`}
-      The first time, your Glowsmith server downloads the model (about 300 MB). Or separate the song in another app (Ultimate Vocal Remover, Moises, Logic, Ableton…) and pick its tracks, named vocals, drums, bass, guitar, piano, other.</div>`;
+    <div class="field-hint" data-sep-where>${w.mode === "here" ? "On this computer: about a minute" : "On your Glowsmith server: a few minutes"}</div>`;
 }
 function sepText() {
   const j = sepJob; if (!j) return "";
@@ -1932,7 +1909,7 @@ function applyStems(a, model, drums = null) {
   song.stems = drums && a.present.includes("drums") ? { rate: drums.rate, tracks: { drums: drums.x } } : null;
   edit(t => {
     t.stems = { ...a.stems, model, song: show.audio?.uploadedAt || "" };
-    t.notes = a.notes && Object.keys(a.notes).length ? a.notes : null;
+    t.notes = a.notes && Object.keys(a.notes).length ? a.notes : {};   // {}: looked for, none (Produce won't separate again for them)
     const old = t.hits || {};
     const kept = { kick: old.kick || [], snare: old.snare || [], hat: old.hat || [], accent: old.accent || [] };
     t.hits = { ...kept, ...a.hits, song: old.song || "", ...(a.hits.kick ? { source: "stems" } : {}) };

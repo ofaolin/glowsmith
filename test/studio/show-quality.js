@@ -13,11 +13,16 @@
 //   sameSection / otherSection / structure: how alike sections with the same name look (Chorus 1, Chorus 2…)
 //                 vs sections with other names (0-1, from color, brightness, how much is lit and how busy);
 //                 structure = same − other
+//   props         per prop (tl.props; a controller without props is one): dark (mean < 4/255), lit (≥ 10 % of
+//                 its LEDs ≥ 40/255), changesPerMin (the cue playing on it, its controller's when it has none)
+//   spotlight     the most-lit prop over time (its mean brightness over 1 s; within 10 % of the brightest, the
+//                 bigger prop wins, so a run lit whole beats its own sections; stretches under 1 s don't count):
+//                 changesPerMin, distinct (props that had it ≥ 2 s), longestS (the longest one prop held it)
 import { createEngine } from "../../www/engine/wled-engine.js";
 import { LaneRenderer, energyAt } from "../../www/js/show-timeline.js";
 import { housePositions } from "../../www/js/house-map.js";
 
-export async function measureShow(tl, cues, { lanes, fps = 40, positions = null } = {}) {
+export async function measureShow(tl, cues, { lanes, fps = 40, positions = null, units = null } = {}) {
   const T = tl.durationMs, step = 1000 / fps, F = Math.floor(T / step);
   const timeline = { ...tl, cues };
   const order = lanes.map(l => l.id);
@@ -26,6 +31,7 @@ export async function measureShow(tl, cues, { lanes, fps = 40, positions = null 
   for (const l of lanes) {
     const r = await LaneRenderer.create({ createEngine, leds: l.leds, timeline, controllerId: l.id, order, positions: pos.get(l.id) });
     const lum = new Uint8Array(F * l.leds), mean = new Float32Array(F), rgb = new Float32Array(F * 3), cue = new Array(F);
+    const myProps = (tl.props || []).filter(p => p.controllerId === l.id), pcue = new Map(myProps.map(p => [p.id, new Array(F)]));
     for (let f = 0; f < F; f++) {
       const t = f * step, o = r.render(t, t);
       let s = 0, sr = 0, sg = 0, sb = 0;
@@ -35,9 +41,10 @@ export async function measureShow(tl, cues, { lanes, fps = 40, positions = null 
       }
       mean[f] = s / l.leds; rgb[f * 3] = sr / l.leds; rgb[f * 3 + 1] = sg / l.leds; rgb[f * 3 + 2] = sb / l.leds;
       cue[f] = r.cueAt(t)?.id || null;
+      for (const [pid, list] of pcue) list[f] = r.propCueAt(pid, t)?.id || cue[f];
     }
     r.destroy();
-    data.push({ ...l, lum, mean, rgb, cue });
+    data.push({ ...l, lum, mean, rgb, cue, pcue });
   }
 
   // (a) does the light play the notes: something gets brighter within 60 ms of each event
@@ -99,6 +106,55 @@ export async function measureShow(tl, cues, { lanes, fps = 40, positions = null 
   }
   const sameSection = ns ? same / ns : null, otherSection = no ? other / no : null;
   const avg = k => perLane.reduce((t, x) => t + x[k], 0) / perLane.length;
+
+  // (f) per prop, and the spotlight: which prop is the most lit, how often that moves
+  const us = units || [
+    ...(tl.props || []).filter(p => data.some(d => d.id === p.controllerId)).map(p => ({ id: p.id, controllerId: p.controllerId, ranges: p.ranges })),
+    ...data.filter(d => !(tl.props || []).some(p => p.controllerId === d.id)).map(d => ({ id: d.id, controllerId: d.id, ranges: [[0, d.leds]] })),
+  ];
+  const props = us.map(u => {
+    const d = data.find(x => x.id === u.controllerId), idx = [];
+    for (const [a, b] of u.ranges) for (let i = a; i < Math.min(b, d.leds); i++) idx.push(i);
+    const m = new Float32Array(F);
+    let dark = 0, lit = 0, ch = 0;
+    const cueOf = d.pcue.get(u.id) || d.cue, need = Math.max(1, Math.ceil(idx.length * 0.1));
+    for (let f = 0; f < F; f++) {
+      let s = 0, k = 0;
+      for (const i of idx) { const v = d.lum[f * d.leds + i]; s += v; if (v >= 40) k++; }
+      m[f] = idx.length ? s / idx.length : 0;
+      if (m[f] < 4) dark++;
+      if (k >= need) lit++;
+      if (f && cueOf[f] !== cueOf[f - 1]) ch++;
+    }
+    return { id: u.id, leds: idx.length, m, dark: dark / F, lit: lit / F, changesPerMin: ch / mins };
+  });
+  const W1 = Math.round(1000 / step), focus = new Array(F).fill(null);
+  if (props.length) {
+    const sums = props.map(() => 0);
+    for (let f = 0; f < F; f++) {
+      props.forEach((p, i) => { sums[i] += p.m[f] - (f >= W1 ? p.m[f - W1] : 0); });
+      const top = Math.max(...sums) / Math.min(W1, f + 1);
+      if (top < 6) continue;
+      let best = -1;
+      props.forEach((p, i) => { if (sums[i] / Math.min(W1, f + 1) >= top * 0.9 && (best < 0 || p.leds > props[best].leds)) best = i; });
+      focus[f] = props[best].id;
+    }
+  }
+  // stretches of one focus (dark ones dropped); under 1 s they join the one before
+  const runs = [];
+  for (let f = 0; f < F; f++) { if (!focus[f]) continue; const r = runs.at(-1); if (r && r.id === focus[f] && r.b === f) r.b = f + 1; else runs.push({ id: focus[f], a: f, b: f + 1 }); }
+  const merged = [];
+  for (const r of runs) { const p = merged.at(-1); if (p && (r.b - r.a < W1 || p.id === r.id)) p.b = r.b; else merged.push({ ...r }); }
+  const held = new Map();
+  for (const r of merged) held.set(r.id, (held.get(r.id) || 0) + (r.b - r.a) * step / 1000);
+  const spotlight = {
+    changesPerMin: Math.max(0, merged.length - 1) / mins,
+    distinct: [...held.values()].filter(s => s >= 2).length,
+    units: props.length,
+    longestS: merged.reduce((m, r) => Math.max(m, (r.b - r.a) * step / 1000), 0),
+    held: Object.fromEntries(held),
+    timeline: merged.map(r => ({ id: r.id, at: Math.round(r.a * step), end: Math.round(r.b * step) })),
+  };
   return {
     cues: cues.length,
     onEvents: events.length ? got / events.length : null,
@@ -107,6 +163,9 @@ export async function measureShow(tl, cues, { lanes, fps = 40, positions = null 
     loudCorr,
     changesPerMin: avg("changesPerMin"), dark: avg("dark"), rest: avg("rest"), perLane,
     sameSection, otherSection, structure: sameSection !== null && otherSection !== null ? sameSection - otherSection : null,
+    props: props.map(({ m, ...p }) => p), propDark: props.reduce((t, p) => t + p.dark, 0) / Math.max(1, props.length), spotlight,
+    /** the share of props dark (mean < 4) in [a, b) ms, averaged over that time */
+    darkIn: (a, b) => { const fa = Math.floor(a / step), fb = Math.min(F, Math.floor(b / step)); let t = 0; for (const p of props) for (let f = fa; f < fb; f++) t += p.m[f] < 4; return t / Math.max(1, (fb - fa) * props.length); },
   };
 }
 
@@ -119,5 +178,5 @@ function pearson(x, y) {
 }
 
 /** a one-line summary of a measureShow result */
-export const summary = (name, m) => `${name.padEnd(9)} cues ${String(m.cues).padStart(4)} · on notes/hits ${pct(m.onEvents)} (baseline ${pct(m.baseline)}) · loudness r ${m.loudCorr.toFixed(2)} · changes/min ${m.changesPerMin.toFixed(1)} · dark ${pct(m.dark)} · alike ${m.sameSection?.toFixed(2)} vs ${m.otherSection?.toFixed(2)} (structure ${m.structure?.toFixed(3)})`;
+export const summary = (name, m) => `${name.padEnd(9)} cues ${String(m.cues).padStart(4)} · on notes/hits ${pct(m.onEvents)} (baseline ${pct(m.baseline)}) · loudness r ${m.loudCorr.toFixed(2)} · changes/min ${m.changesPerMin.toFixed(1)} · dark ${pct(m.dark)} (props ${pct(m.propDark)}) · alike ${m.sameSection?.toFixed(2)} vs ${m.otherSection?.toFixed(2)} (structure ${m.structure?.toFixed(3)}) · spotlight ${m.spotlight.changesPerMin.toFixed(1)}/min, ${m.spotlight.distinct}/${m.spotlight.units} props, longest ${m.spotlight.longestS.toFixed(0)} s`;
 const pct = v => v === null || v === undefined ? "–" : `${Math.round(v * 100)}%`;

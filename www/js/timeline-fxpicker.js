@@ -12,10 +12,10 @@
 //     short made-up song (DEMO_SONG) in `colors`. musicOnly: just those (a layer's effect).
 //   musicLook(fx, colors, prev)   a Glowsmith effect's look (state.gs) with sensible settings
 //   drawMusicPicture(canvas, gs)  its picture (PICTURE size)
-//   colorSetDialog({ PAL, paletteEngine, controllerIds, title, group, value, onSet, onPalette })
+//   colorSetDialog({ PAL, paletteEngine, controllerIds, title, group, value, onSet, onPalette, multi, chosen, onChange })
 //     the Forge's color sets: Everyday, the holidays and teams chosen in Settings → Color sets,
-//     ★ My sets (the Forge's, on the show's controllers) and WLED's palettes.
-//   allColorSets(controllerIds) → [[group, { name: colors }]]   (the auto-builder's choices)
+//     ★ My sets (the Forge's, on the show's controllers) and WLED's palettes. multi: pick several
+//     (chosen: [{ name, colors }]; each click adds or removes one, onChange(list)), e.g. for auto-build.
 //   lookSwatch(state, paletteEngine), paletteCss(pal, paletteEngine)   CSS backgrounds (a music effect: its colors)
 //   musicColors(gs)   a music effect's colors (a stack: its layers')
 //   drawPicture(canvas, createEngine, fx, seg)   an effect's picture
@@ -246,11 +246,11 @@ export function effectDialog({ createEngine, FX, FXDATA = [], paletteEngine, seg
     if (cat === "looks" && !q) {
       const looks = savedLooks();
       list.setAttribute("aria-label", "Saved looks");
-      list.innerHTML = (onSaveLook ? `<button type="button" class="tle-pick-row tle-pick-save" data-save>${icon("plus")}<span>Save this cue's look</span></button>` : "")
+      list.innerHTML = (onSaveLook ? `<button type="button" class="tle-pick-row tle-pick-save" data-save data-tip="Kept in this browser, for every show">${icon("plus")}<span>Save this cue's look</span></button>` : "")
         + (looks.length ? looks.map(l => `<div class="tle-pick-row" role="option" aria-selected="false" tabindex="0" data-look="${esc(l.id)}" aria-label="${esc(l.name)}">
             <span class="tle-pick-sw" style="background:${lookSwatch(l.state, paletteEngine)}"></span><span class="nm truncate">${esc(l.name)}</span>
             <button type="button" class="icon-btn icon-btn-sm btn-ghost" data-unlook="${esc(l.id)}" aria-label="Forget ${esc(l.name)}" data-tip="Forget">${icon("x", { size: 12 })}</button></div>`).join("")
-          : `<p class="small dim tle-pick-none">No saved looks yet. Make a look you like, then <b>Save this cue's look</b>: it's kept in this browser for every show.</p>`);
+          : `<p class="small dim tle-pick-none">No saved looks yet.</p>`);
       return;
     }
     list.setAttribute("aria-label", "Effect");
@@ -262,13 +262,12 @@ export function effectDialog({ createEngine, FX, FXDATA = [], paletteEngine, seg
         <canvas width="${LEDS}" height="${ROWS}" data-gspic="${k}" aria-hidden="true"></canvas>
         <span class="nm"><span class="truncate">${esc(MUSIC_FX[k].name)}</span><span class="tle-pick-hint truncate">${esc(MUSIC_FX[k].hint)}</span></span>
         <span class="tle-pick-tag tle-pick-music" data-tip="Glowsmith's own: drawn from the song's notes, drums and loudness">${icon("music", { size: 12 })}</span></div>`).join("");
-    const intro = cat === "music" && !q ? `<p class="small dim tle-pick-intro">Glowsmith's own effects, drawn from the song: its notes, drums, loudness and chords. Layer them in the cue's settings.</p>` : "";
-    list.innerHTML = intro + musicRows + (shown.length ? shown.map(([i, n]) => `<div class="tle-pick-row" role="option" tabindex="0" data-fx="${i}" aria-selected="${!scene && !gs && i === (cur.fx ?? 0)}" aria-label="${esc(n)}">
+    list.innerHTML = musicRows + (shown.length ? shown.map(([i, n]) => `<div class="tle-pick-row" role="option" tabindex="0" data-fx="${i}" aria-selected="${!scene && !gs && i === (cur.fx ?? 0)}" aria-label="${esc(n)}">
         <button type="button" class="tle-pick-star" data-star="${i}" aria-pressed="${favs.has(i)}" aria-label="Favorite ${esc(n)}">${icon(favs.has(i) ? "star-filled" : "star", { size: 12 })}</button>
         <canvas width="${LEDS}" height="${ROWS}" data-pic="${i}" aria-hidden="true"></canvas>
         <span class="nm truncate">${esc(n)}</span>
         ${fixed(i) ? `<span class="tle-pick-tag" data-tip="${esc(M.MODE_TIP.fixed)}">🔒</span><span class="tle-pick-fixed" style="background:${M.fixedCss(n)}" aria-hidden="true"></span>` : ""}</div>`).join("")
-      : music.length || cat === "music" ? "" : `<p class="small dim tle-pick-none">${cat === "fav" && !q ? "No favorites yet: star the effects you use most (the Forge's favorites show here too)." : "No effect by that name."}</p>`);
+      : music.length || cat === "music" ? "" : `<p class="small dim tle-pick-none">${cat === "fav" && !q ? "No favorites yet: ★ an effect." : "No effect by that name."}</p>`);
     if (musicOnly && !music.length) list.innerHTML = `<p class="small dim tle-pick-none">No effect by that name.</p>`;
     list.querySelectorAll("canvas[data-pic], canvas[data-gspic]").forEach(cv => io.observe(cv));
     reveal(list, list.querySelector('[aria-selected="true"]'));
@@ -318,20 +317,22 @@ let colorSetsSetting;   // settings.colorSets (which holidays and teams), loaded
 const colorSetChoice = () => colorSetsSetting === undefined
   ? api.settings.get().then(s => (colorSetsSetting = s?.colorSets ?? null)).catch(() => null)
   : Promise.resolve(colorSetsSetting);
-export function colorSetDialog({ PAL, paletteEngine, controllerIds = [], title = "Color sets", group = null, value = null, onSet, onPalette, onClose }) {
+export function colorSetDialog({ PAL, paletteEngine, controllerIds = [], title = "Color sets", group = null, value = null, onSet, onPalette, onClose, multi = false, chosen = [], onChange }) {
   let groups = [["Everyday", { ...EVERYDAY }]], mine = {};
   let sel = group || lsGet(SETGROUP_KEY, "Everyday");
+  let picked = chosen.map(x => ({ name: x.name, colors: x.colors.map(c => c.toLowerCase()) }));
+  const key = (n, cs) => `${n}|${cs.map(c => c.toLowerCase()).join()}`;
+  const isPicked = (n, cs) => picked.some(x => key(x.name, x.colors) === key(n, cs));
   const d = h("dialog", { class: "dialog wide tle-pickdlg", "aria-labelledby": "csd-t" });
   d.innerHTML = `
-    <div class="dialog-head"><h2 id="csd-t">${esc(title)}</h2><button class="icon-btn ghost" type="button" data-close aria-label="Close">${icon("x")}</button></div>
+    <div class="dialog-head"><h2 id="csd-t">${esc(title)}</h2><a class="small tle-pick-more" href="settings.html#colorsets" data-tip="Which holidays and teams show here">More sets</a><button class="icon-btn ghost" type="button" data-close aria-label="Close">${icon("x")}</button></div>
     <div class="dialog-body tle-pick">
-      <p class="small dim">A set fills the effect's colors (an effect that draws from a palette gets one made of them). Which holidays and teams: <a href="settings.html#colorsets">Settings → Color sets</a>.</p>
       <div class="tle-pick-cols">
         <div class="tle-pick-groups" role="group" aria-label="Groups" data-groups></div>
-        <div class="tle-pick-list" role="listbox" aria-label="Color sets" data-sets></div>
+        <div class="tle-pick-list" role="listbox" aria-label="Color sets" ${multi ? `aria-multiselectable="true"` : ""} data-sets></div>
       </div>
     </div>
-    <div class="dialog-foot"><span class="grow"></span><button class="btn btn-primary" type="button" data-close>Done</button></div>`;
+    <div class="dialog-foot"><span class="grow small dim" data-npicked aria-live="polite"></span><button class="btn btn-primary" type="button" data-close>Done</button></div>`;
   document.body.append(d);
   const all = () => [...groups, [MINE, mine], ...(onPalette ? [[PALS_GROUP, null]] : [])];
   const render = () => {
@@ -345,9 +346,11 @@ export function colorSetDialog({ PAL, paletteEngine, controllerIds = [], title =
     } else {
       const sets = Object.entries(gs.find(([g]) => g === sel)?.[1] || {});
       box.setAttribute("aria-label", "Color sets");
-      box.innerHTML = sets.length ? sets.map(([n, cs]) => `<div class="tle-pick-row" role="option" tabindex="0" data-set="${esc(n)}" aria-selected="${value?.cset === n}" aria-label="${esc(n)}">${colorStrip(cs)}<span class="nm truncate">${esc(n)}</span></div>`).join("")
-        : `<p class="small dim tle-pick-none">${sel === MINE ? "Your own sets from the Forge (★ a set there) show here." : "No sets."}</p>`;
+      box.innerHTML = sets.length ? sets.map(([n, cs]) => { const on = multi ? isPicked(n, cs) : value?.cset === n;
+        return `<div class="tle-pick-row${multi ? " tle-pick-multi" : ""}" role="option" tabindex="0" data-set="${esc(n)}" aria-selected="${on}" aria-label="${esc(n)}">${multi ? `<span class="tle-pick-check" aria-hidden="true">${on ? icon("check", { size: 12 }) : ""}</span>` : ""}${colorStrip(cs)}<span class="nm truncate">${esc(n)}</span></div>`; }).join("")
+        : `<p class="small dim tle-pick-none">${sel === MINE ? "★ a set in the Forge to see it here." : "No sets."}</p>`;
     }
+    if (multi) d.querySelector("[data-npicked]").textContent = picked.length ? `${picked.length} picked: ${picked.map(x => x.name).join(", ")}` : "Pick one or more";
     reveal(box, box.querySelector('[aria-selected="true"]'));
   };
   d.querySelectorAll("[data-close]").forEach(b => b.onclick = () => d.close());
@@ -358,7 +361,11 @@ export function colorSetDialog({ PAL, paletteEngine, controllerIds = [], title =
     if (p) { value = { pal: +p.dataset.pal }; onPalette?.(+p.dataset.pal); render(); return; }
     const s = e.target.closest("[data-set]");
     const colors = s && (all().find(([g]) => g === sel)?.[1] || {})[s.dataset.set];
-    if (colors) { value = { cset: s.dataset.set }; onSet?.({ name: s.dataset.set, colors: colors.slice(0, 12) }); render(); }
+    if (colors && multi) {
+      picked = isPicked(s.dataset.set, colors) ? picked.filter(x => key(x.name, x.colors) !== key(s.dataset.set, colors)) : [...picked, { name: s.dataset.set, colors: colors.slice(0, 12).map(c => c.toLowerCase()) }];
+      onChange?.(picked.slice()); render();
+      d.querySelector(`[data-set="${CSS.escape(s.dataset.set)}"]`)?.focus();
+    } else if (colors) { value = { cset: s.dataset.set }; onSet?.({ name: s.dataset.set, colors: colors.slice(0, 12) }); render(); }
   };
   d.querySelector("[data-sets]").onclick = choose;
   d.querySelector("[data-sets]").addEventListener("keydown", e => { if ((e.key === "Enter" || e.key === " ") && e.target.matches(".tle-pick-row")) { e.preventDefault(); choose(e); } });
@@ -368,12 +375,6 @@ export function colorSetDialog({ PAL, paletteEngine, controllerIds = [], title =
   colorSetChoice().then(cs => { groups = [["Everyday", { ...EVERYDAY }], ...studioGroups(cs, new Date())]; if (d.isConnected) render(); });
   forgeStore(controllerIds).then(f => { mine = f.mySets; if (d.isConnected) render(); });
   return { close() { d.close(); } };
-}
-
-/** every color set there is (for the auto-builder): [[group, { name: colors }]] */
-export async function allColorSets(controllerIds = []) {
-  const [cs, f] = await Promise.all([colorSetChoice(), forgeStore(controllerIds)]);
-  return [["Everyday", { ...EVERYDAY }], ...studioGroups(cs, new Date()), ...(Object.keys(f.mySets).length ? [[MINE, f.mySets]] : [])];
 }
 
 /** a music effect's colors (a stack: its layers', each color once) */

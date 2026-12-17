@@ -1,5 +1,5 @@
-// The timeline editor's bigger tools: auto-build (from the song's sections,
-// loudness and beats), song sections (find, rename, copy a section's cues to
+// The timeline editor's bigger tools: "Produce the show" (auto-build: Glowsmith's music
+// effects cast on the props, with its options and color sets), song sections (find, rename, copy a section's cues to
 // another), group lanes with a chase across the controllers, keyframes and
 // "follow the music", box selection, nudging and repeating, the visual effect
 // picker (search, favorites, saved looks), and the house preview.
@@ -30,19 +30,28 @@ async function playheadAt(page, ms) {
   await until(() => page.evaluate(t => Math.abs(window.__timeline.playhead - t) < 80, ms), { message: "playhead" });
 }
 
-let showId = null, ctls = [];
+let showId = null, ctls = [], layoutId = null;
 test.beforeAll(async ({ stack }) => {
   await stack.heal();
   await stack.api("POST", "/api/player/stop", {});
   for (const s of (await stack.api("GET", "/api/shows")).shows) await stack.api("DELETE", `/api/shows/${s.id}`);
+  for (const l of (await stack.api("GET", "/api/layouts")).layouts) await stack.api("DELETE", `/api/layouts/${l.id}`);
   ctls = (await stack.api("GET", "/api/controllers")).controllers;
+  // the first controller's lights as props: two eaves (mirrored) and a peak in the right one
+  layoutId = (await stack.api("POST", "/api/layouts", { name: "Power house", canvas: { w: 1600, h: 900 },
+    runs: [{ id: "r_l", name: "Left eave", controllerId: ctls[0].id, start: 0, count: 100, points: [[100, 300], [700, 300]] },
+      { id: "r_r", name: "Right eave", controllerId: ctls[0].id, start: 100, count: 100, points: [[900, 300], [1500, 300]] }],
+    sections: [{ id: "s_p", name: "Peak", controllerId: ctls[0].id, ranges: [[140, 160]] }] })).id;
   await until(async () => { const st = await stack.api("GET", "/api/status"); return ctls.every(c => st[c.id]?.info?.leds?.count); }, { message: "LED counts" });
   const show = await stack.api("POST", "/api/shows", { name: "Power tools", kind: "timeline" });
   showId = show.id;
   const r = await fetch(`${stack.url}/api/shows/${showId}/audio`, { method: "PUT", body: dynamicSong(), headers: { "content-type": "audio/wav", "x-filename": "dynamic.wav" } });
   expect(r.status).toBe(200);
 });
-test.afterAll(async ({ stack }) => { await stack.api("POST", "/api/player/stop", {}).catch(() => {}); });
+test.afterAll(async ({ stack }) => {
+  await stack.api("POST", "/api/player/stop", {}).catch(() => {});
+  if (layoutId) await stack.api("DELETE", `/api/layouts/${layoutId}`).catch(() => {});
+});
 // each test's edits are saved before the next one opens the show (saving waits 0.7 s after the last change)
 test.afterEach(async ({ page }) => {
   if (await page.evaluate(() => !!window.__timeline?.tl).catch(() => false)) await until(() => page.evaluate(() => !window.__timeline.dirty), { message: "saved" });
@@ -53,77 +62,114 @@ async function open(page) {
   await until(() => page.evaluate(() => !!window.__timeline?.song?.energy && !!window.__timeline.tl.energy && [...window.__timeline.lanes.values()].every(l => l.renderer)), { message: "song read, engines ready", timeout: 30000 });
 }
 
-test("auto-build: finds the beats, hits and sections; a synced draft; a relaxed one; try another; undo", async ({ page, stack }) => {
+test("produce the show: the options, finds the beats and sections, separates first; on the props and the whole house; try another; undo", async ({ page, stack }) => {
+  await page.addInitScript(() => localStorage.setItem("glowsmith:stems-on", "server"));   // it separates first: on the test server
   await open(page);
   // the song's loudness and its hits go with the show (the server's player reads them)
   await until(async () => { const t = (await stack.api("GET", `/api/shows/${showId}`)).timeline; return !!t.energy?.high; }, { message: "energy saved" });
-  await insp(page).getByRole("button", { name: "Auto-build a first draft" }).click();
-  const d = page.getByRole("dialog", { name: "Auto-build" });
-  await expect(d).toContainText("finds the beats · finds the sections · the song's loudness");
-  await d.getByText("Classic", { exact: true }).click();
-  await expect(d.getByRole("button", { name: "The style's own" })).toHaveAttribute("aria-pressed", "true");   // its own colors by default
-  await expect(d.locator("input[name=ab-feel][value=produced]")).toBeChecked();   // the default
-  await d.locator("input[name=ab-feel][value=synced]").check({ force: true });
+  await until(async () => ((await tlOf(page)).props || []).length === 3, { message: "the layout's props taken" });
+  await insp(page).getByRole("button", { name: "Produce the show" }).click();
+  const d = page.getByRole("dialog", { name: "Produce the show" });
+  await expect(d.locator("[data-uses]")).toContainText("Finds the beats · finds the sections · separates the instruments · 3 props");
+  await expect(d).not.toContainText(/draft/i);
+  // the options: Balanced, Lively, colors from the song
+  for (const [group, on] of [["Intensity", "Balanced"], ["Movement", "Lively"], ["Colors", "From the song"]]) {
+    const g = d.getByRole("group", { name: group });
+    await expect(g.getByRole("button", { name: on })).toHaveAttribute("aria-pressed", "true");
+  }
+  await expect(d.getByRole("group", { name: "Intensity" }).getByRole("button")).toHaveText(["Calm", "Balanced", "Wild"]);
+  await expect(d.getByRole("group", { name: "Movement" }).getByRole("button")).toHaveText(["Steady", "Lively", "Restless"]);
+  await d.getByRole("group", { name: "Intensity" }).getByRole("button", { name: "Wild" }).click();
   await d.getByRole("button", { name: "Build" }).click();
-  await expect(page.locator(".toast", { hasText: /Built \d+ cues in “Classic”, synced to the music/ })).toBeVisible();
+  await expect(page.locator(".toast", { hasText: /Built \d+ cues/ })).toBeVisible({ timeout: 30000 });
   let tl = await tlOf(page);
   expect(Math.round(tl.bpm)).toBe(120);
   expect(tl.sections.map(s => s.name)).toEqual(["Intro", "Chorus", "Outro"]);
   expect(tl.sections.map(s => Math.round(s.at / 1000))).toEqual([0, 16, 32]);
   await expect(page.locator(".tle-sec")).toHaveCount(3);
   expect(tl.hits.kick.length).toBeGreaterThan(40);                    // a kick on every beat of the song
-  const [, ch, out] = tl.sections;
-  const B = 60000 / tl.bpm;
-  // synced: the drop's impact on every controller, cues bar by bar through the loud part, drum-following looks, wipes
-  const impacts = tl.cues.filter(c => Math.abs(c.at - ch.at) <= 2 * B && c.state.seg[0].fx === 0 && c.fadeOut > 0 && c.dur <= B + 1);   // on the bar line nearest the marker
-  expect(impacts).toHaveLength(ctls.length);
-  const loud = tl.cues.filter(c => c.at >= ch.at && c.at < out.at);
-  expect(loud.length).toBeGreaterThan(8);
-  expect(loud.some(c => c.beatOn === "kick" || c.state.seg[0].fx === 98)).toBe(true);
-  expect(tl.cues.some(c => c.at < ch.at && c.at >= ch.at - 4 * 4 * B && c.beat === "chase")).toBe(true);   // the build into it
+  expect(Object.keys(tl.stems?.level || {}).length).toBeGreaterThan(0);   // separated first
+  const [, ch] = tl.sections;
+  const propIds = new Set(tl.props.map(p => p.id));
+  expect(tl.cues.length).toBeGreaterThan(8);
+  expect(tl.cues.every(c => c.state.gs)).toBe(true);                       // Glowsmith's own effects
+  expect(tl.cues.some(c => propIds.has(c.controllerId))).toBe(true);        // on the props
+  expect(tl.cues.some(c => c.controllerId === ctls[1].id)).toBe(true);      // and on a controller without props (one prop)
+  const impact = tl.cues.find(c => c.controllerId === "all" && Math.abs(c.at - ch.at) <= 1000);   // the drop's impact on the whole house (on the bar line)
+  expect(impact).toBeTruthy();
+  expect(tl.cues.filter(c => c.at <= impact.at - 100 && impact.at - 100 < c.at + c.dur)).toHaveLength(0);     // dark the moment before
   await until(async () => (await stack.api("GET", `/api/shows/${showId}`)).timeline.cues.length === tl.cues.length, { message: "saved (valid)" });
-  const first = JSON.stringify(tl.cues.map(c => c.state));
-  // another draft of the same style
+  // the preview lights up in the loud part
+  const lit = await page.evaluate(() => { let n = 0; for (const l of window.__timeline.lanes.values()) for (let t = 17000; t < 31000; t += 250) { const rgb = l.renderer.render(t, t); for (let i = 0; i < rgb.length; i++) if (rgb[i] > 40) { n++; break; } } return n; });
+  expect(lit).toBeGreaterThan(20);
+  const first = JSON.stringify(tl.cues.map(c => [c.controllerId, c.state]));
+  // another production
   await page.locator(".toast").getByRole("button", { name: "Try another" }).click();
-  await until(async () => JSON.stringify((await tlOf(page)).cues.map(c => c.state)) !== first, { message: "another draft" });
-  // undo takes the draft back (the sections and beats stay)
+  await until(async () => JSON.stringify((await tlOf(page)).cues.map(c => [c.controllerId, c.state])) !== first, { message: "another one" });
+  // undo takes it back (the sections, beats and instruments stay)
   await page.locator(".tle-scroll").focus();
   await page.keyboard.press("ControlOrMeta+z");
   await until(async () => (await tlOf(page)).cues.length === 0, { message: "undone" });
   tl = await tlOf(page);
   expect(tl.sections).toHaveLength(3);
-  // color sets the show sticks to (the Forge's): only their colors, each cue keeps its set
-  await insp(page).getByRole("button", { name: "Auto-build a first draft" }).click();
-  const dc = page.getByRole("dialog", { name: "Auto-build" });
-  await dc.getByRole("button", { name: "Color sets I pick" }).click();
-  const setList = dc.getByRole("group", { name: "Color sets" });
-  await setList.locator("label", { hasText: /^Ocean$/ }).locator("input").check();
-  await expect(dc.locator("[data-chosen]")).toContainText("Ocean");
-  await dc.getByRole("button", { name: "Build" }).click();
-  await expect(page.locator(".toast", { hasText: /Built \d+ cues in “Classic” in Ocean/ })).toBeVisible();
-  tl = await tlOf(page);
-  const ocean = ["0,0,0", "0,48,255", "0,160,255", "0,255,208", "0,0,160"];
+  expect(Object.keys(tl.stems?.level || {}).length).toBeGreaterThan(0);
+  await page.evaluate(() => localStorage.removeItem("glowsmith:stems-on"));
+});
+
+test("produce with my color sets: picked as chips, only their colors; remembered; one section, keeping my cues", async ({ page, stack }) => {
+  await open(page);
+  await page.getByRole("button", { name: "Auto-build", exact: true }).click();
+  const d = page.getByRole("dialog", { name: "Produce the show" });
+  // "My color sets" with none yet: the picker opens; several can be picked
+  await d.getByRole("group", { name: "Colors" }).getByRole("button", { name: "My color sets" }).click();
+  const cd = page.getByRole("dialog", { name: "Color sets for the show" });
+  await expect(cd.getByRole("listbox", { name: "Color sets" })).toHaveAttribute("aria-multiselectable", "true");
+  await cd.getByRole("button", { name: /^Everyday/ }).click();
+  await cd.getByRole("option", { name: "Ocean", exact: true }).click();
+  await cd.getByRole("option", { name: "Forest", exact: true }).click();
+  await expect(cd.getByRole("option", { name: "Ocean", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(cd).toContainText("2 picked: Ocean, Forest");
+  await cd.getByRole("button", { name: "Done" }).click();
+  const chips = d.getByRole("list", { name: "Your color sets" }).getByRole("listitem");
+  await expect(chips).toHaveText(["Ocean", "Forest"]);
+  await d.getByRole("button", { name: "Remove Forest" }).click();
+  await expect(chips).toHaveText(["Ocean"]);
+  await d.getByRole("button", { name: "Build" }).click();
+  await expect(page.locator(".toast", { hasText: /Built \d+ cues/ })).toBeVisible({ timeout: 30000 });
+  let tl = await tlOf(page);
+  const ocean = ["0,48,255", "0,160,255", "0,255,208", "0,0,160"];
+  const cols = c => (c.state.gs.fx === "stack" ? c.state.gs.layers : [c.state.gs]).flatMap(l => l.col || []).map(x => x.join());
   expect(tl.cues.length).toBeGreaterThan(8);
-  expect(tl.cues.every(c => c.state.seg[0].col.every(x => ocean.includes(x.join()))), "only the set's colors").toBe(true);
-  expect(tl.cues.filter(c => c.state.seg[0].col[0].some(Boolean)).every(c => c.cset?.name === "Ocean")).toBe(true);
+  expect(tl.cues.every(c => cols(c).every(x => ocean.includes(x))), "only the set's colors").toBe(true);
+  expect(tl.cues.every(c => c.cset?.name === "Ocean")).toBe(true);
   await until(async () => (await stack.api("GET", `/api/shows/${showId}`)).timeline.cues.length === tl.cues.length, { message: "saved (valid)" });
-  await page.locator(".tle-scroll").focus();
-  await page.keyboard.press("ControlOrMeta+z");
-  await until(async () => (await tlOf(page)).cues.length === 0, { message: "undone" });
-  // relaxed: long looks; the loud part follows the bass (kept for the next tests)
-  await insp(page).getByRole("button", { name: "Auto-build a first draft" }).click();
-  const d2 = page.getByRole("dialog", { name: "Auto-build" });
-  await expect(d2.getByRole("button", { name: "Color sets I pick" })).toHaveAttribute("aria-pressed", "true");   // remembered for this show
-  await d2.getByRole("button", { name: "The style's own" }).click();
-  await d2.getByText("Relaxed", { exact: true }).click();
+  // one section, keeping my cues: only where nothing lights the same LEDs; then replacing them there
+  const [, ch, out] = tl.sections;
+  const outside = JSON.stringify(tl.cues.filter(c => c.at + c.dur <= ch.at || c.at >= out.at).map(c => c.id).sort());
+  await page.locator(".tle-sec").nth(1).click();
+  await insp(page).getByRole("button", { name: "Produce this section" }).click();
+  const d2 = page.getByRole("dialog", { name: "Produce the show" });
+  await expect(d2.getByRole("group", { name: "Colors" }).getByRole("button", { name: "My color sets" })).toHaveAttribute("aria-pressed", "true");   // remembered
+  await expect(d2.getByRole("list", { name: "Your color sets" }).getByRole("listitem")).toHaveText(["Ocean"]);
+  await expect(d2.getByRole("group", { name: "Where" }).getByRole("button", { name: "Chorus" })).toHaveAttribute("aria-pressed", "true");
+  await d2.getByRole("group", { name: "Your cues" }).getByRole("button", { name: "Keep mine" }).click();
   await d2.getByRole("button", { name: "Build" }).click();
-  await expect(page.locator('.toast[data-msg$="cues in “Classic”"]')).toBeVisible();   // not "synced to the music"
+  await expect(page.locator(".toast", { hasText: "Built 0 cues" })).toBeVisible();   // the chorus is full already
+  expect((await tlOf(page)).cues.length).toBe(tl.cues.length);
+  await page.locator(".tle-sec").nth(1).click();
+  await insp(page).getByRole("button", { name: "Produce this section" }).click();
+  const d3 = page.getByRole("dialog", { name: "Produce the show" });
+  await d3.getByRole("group", { name: "Colors" }).getByRole("button", { name: "From the song" }).click();
+  await d3.getByRole("button", { name: "Build" }).click();
+  await until(async () => { const x = (await tlOf(page)).cues.filter(c => c.at >= ch.at && c.at < out.at); return x.length > 3 && x.every(c => !c.cset); }, { message: "the chorus produced again, from the song", timeout: 30000 });
   tl = await tlOf(page);
-  const loud2 = tl.cues.filter(c => c.at >= ch.at && c.at < out.at);
-  expect(loud2.length).toBeGreaterThan(0);
-  expect(loud2.every(c => c.react?.to === "bass")).toBe(true);
-  expect(tl.cues.length).toBeGreaterThanOrEqual(8);
-  await until(async () => (await stack.api("GET", `/api/shows/${showId}`)).timeline.cues.length === tl.cues.length, { message: "saved" });
+  const ids = new Set(tl.cues.map(c => c.id));
+  expect(JSON.parse(outside).every(id => ids.has(id))).toBe(true);   // the rest stays
+  const inCh = tl.cues.filter(c => c.at >= ch.at && c.at < out.at);
+  expect(inCh.length).toBeGreaterThan(3);
+  expect(inCh.every(c => !c.cset)).toBe(true);                     // from the song now
+  expect(tl.cues.filter(c => c.cset?.name === "Ocean").every(c => c.at + c.dur <= ch.at || c.at >= out.at)).toBe(true);
+  await until(async () => (await stack.api("GET", `/api/shows/${showId}`)).timeline.cues.length === tl.cues.length, { message: "saved (valid)" });
 });
 
 test("a beat look on the drums: pick the kick drum for a cue", async ({ page }) => {
@@ -161,7 +207,7 @@ test("sections: select one, rename, copy its cues to another; double-click selec
   const pasted = tl.cues.filter(c => c.at >= secs[2].at - 50);
   expect(pasted.length).toBe(inChorus);
   expect(tl.cues.length).toBeGreaterThanOrEqual(before - 20);
-  expect(pasted.every(c => c.react?.to === "bass")).toBe(true);
+  expect(pasted.every(c => c.state.gs)).toBe(true);
 });
 
 test("a group lane: cues play on its controllers, and a chase runs across them on the beat", async ({ page }) => {
@@ -365,21 +411,11 @@ const tracks = () => [
   { name: "bass.wav", mimeType: "audio/wav", buffer: wav(48, t => { const u = (t + 0.25) % 0.5; return 0.6 * Math.sin(2 * Math.PI * 82 * t) * Math.exp(-u / 0.15); }) },
 ];
 
-test("instruments: tracks separated elsewhere; the lights follow them; a band", async ({ page, stack }) => {
+test("instruments: tracks separated elsewhere; the lights follow them; produced on them", async ({ page, stack }) => {
   await open(page);
   await page.getByRole("button", { name: "Song & settings" }).click();
   const p = insp(page);
-  await expect(p.locator("[data-inst-panel]")).toContainText("Split the song into vocals, drums, bass");
-  await expect(p.getByRole("button", { name: "Separate the instruments" })).toBeEnabled();
-  // Band can be picked before anything is separated: building separates first
-  await page.getByRole("button", { name: "Auto-build", exact: true }).click();
-  const d0 = page.getByRole("dialog", { name: "Auto-build" });
-  await expect(d0.locator("input[name=ab-feel][value=band]")).toBeEnabled();
-  await expect(d0.locator("label", { has: page.locator("input[value=band]") })).toContainText("Building separates the song's instruments first");
-  await d0.locator("input[name=ab-feel][value=band]").check({ force: true });
-  await expect(d0.getByText("Which lights play what")).toBeVisible();
-  await expect(d0.getByLabel(ctls[0].name).locator("option")).toHaveText(["Vocals", "Drums", "Bass", "Guitar", "Piano", "Other", "The whole song"]);
-  await d0.getByRole("button", { name: "Cancel" }).click();
+  await expect(p.getByRole("button", { name: /Separate (again|the instruments)/ })).toBeEnabled();
   // a file that isn't named after an instrument
   await p.locator("input[data-sep-files]").setInputFiles([{ name: "mystery.wav", mimeType: "audio/wav", buffer: wav(1, () => 0) }]);
   await expect(page.locator(".toast", { hasText: "Which instrument is “mystery.wav”" })).toBeVisible();
@@ -395,31 +431,32 @@ test("instruments: tracks separated elsewhere; the lights follow them; a band", 
   expect(tl.hits.vocal.length).toBeGreaterThan(15);                             // a sung note every 2 s
   expect(tl.hits.bassnote.length).toBeGreaterThan(40);
   await until(async () => !!(await stack.api("GET", `/api/shows/${showId}`)).timeline.stems?.level?.vocals, { message: "kept with the show" });
-  // Band: each controller plays an instrument
+  // produced on them: the voice leads, the drums and the bass have their props
   await page.getByRole("button", { name: "Auto-build", exact: true }).click();
-  const d = page.getByRole("dialog", { name: "Auto-build" });
-  await expect(d.locator("input[name=ab-feel][value=produced]")).toBeChecked();   // the default
-  await d.locator("input[name=ab-feel][value=band]").check({ force: true });
-  await expect(d.getByText("Which lights play what")).toBeVisible();
-  await d.getByLabel(ctls[0].name).selectOption("vocals");
-  await d.getByLabel(ctls[1].name).selectOption("drums");
-  await d.getByLabel(ctls[2].name).selectOption("bass");
+  const d = page.getByRole("dialog", { name: "Produce the show" });
+  await expect(d.locator("[data-uses]")).toContainText("Vocals, Drums, Bass");
   await d.getByRole("button", { name: "Build" }).click();
-  await expect(page.locator(".toast", { hasText: "each set of lights on its instrument" })).toBeVisible();
+  await expect(page.locator(".toast", { hasText: /Built \d+ cues/ })).toBeVisible();
   tl = await tlOf(page);
-  const of = id => tl.cues.filter(c => c.controllerId === id);
-  expect(of(ctls[0].id).some(c => c.react?.to === "vocals" && c.react.hue)).toBe(true);
-  expect(of(ctls[1].id).some(c => c.beatOn === "kick")).toBe(true);
-  expect(of(ctls[2].id).some(c => c.beatOn === "bassnote")).toBe(true);
+  const layers = c => c.state.gs.fx === "stack" ? c.state.gs.layers : [c.state.gs];
+  expect(tl.cues.some(c => layers(c).some(l => l.src === "vocals" || l.src === "vocal"))).toBe(true);
+  expect(tl.cues.some(c => layers(c).some(l => l.src === "kick"))).toBe(true);
+  expect(tl.cues.some(c => layers(c).some(l => ["bass", "bassline", "bassnote"].includes(l.src)))).toBe(true);
   await until(async () => (await stack.api("GET", `/api/shows/${showId}`)).timeline.cues.length === tl.cues.length, { message: "saved (valid)" });
-  // a cue: follow an instrument, color from the singing
-  const c0 = of(ctls[2].id)[0];
+  // a cue: follow an instrument, color from the singing (a WLED look)
+  await page.locator(".tle-scroll").focus();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("Delete");
+  const tr = page.locator(`.tle-lane[data-lane="${ctls[2].id}"] .tle-track`), bb = await tr.boundingBox(), z = await page.evaluate(() => window.__timeline.z);
+  await tr.dblclick({ position: { x: Math.round(4000 * z), y: bb.height / 2 } });
+  const c0 = (await tlOf(page)).cues[0];
   await page.locator(`.tle-cue[data-cue="${c0.id}"]`).click();
   const g = insp(page).getByRole("group", { name: "Follow an instrument" });
   await expect(g.getByRole("button")).toHaveText(["Vocals", "Drums", "Bass"]);
   await g.getByRole("button", { name: "Vocals" }).click();
   await insp(page).getByLabel(/Color follows the singing/).check();
   expect((await tlOf(page)).cues.find(c => c.id === c0.id).react).toMatchObject({ to: "vocals", hue: 85 });
+  await insp(page).getByRole("group", { name: "On the beat" }).getByRole("button", { name: "Flash" }).click();
   await expect(insp(page).getByLabel("On", { exact: true }).locator('option[value="vocal"]')).toBeEnabled();
   // the server's separator: not downloaded in tests (it's ~300 MB), but it says so
   const st = await stack.api("GET", "/api/stems");
@@ -431,7 +468,7 @@ test("instruments: separated on the Glowsmith server (Safari, plain http, no Web
   await open(page);
   await page.getByRole("button", { name: "Song & settings" }).click();
   const p = insp(page);
-  await expect(p.locator("[data-inst-panel] .field-hint")).toContainText("Your Glowsmith server does it");
+  await expect(p.locator("[data-inst-panel] [data-sep-where]")).toContainText("On your Glowsmith server");
   await p.getByRole("button", { name: /Separate (again|the instruments)/ }).click();
   await expect(p.locator(".tle-sep")).toContainText(/Sending the song|on your Glowsmith server|loading the model|Listening/);
   await expect(page.locator(".toast", { hasText: "Instruments: Vocals, Drums" })).toBeVisible({ timeout: 20000 });
@@ -446,28 +483,6 @@ test("instruments: separated on the Glowsmith server (Safari, plain http, no Web
   await p.getByRole("button", { name: "Separate again" }).click();
   await p.getByRole("button", { name: "Cancel" }).click();
   await expect(p.getByRole("button", { name: "Separate again" })).toBeVisible();
-  await page.evaluate(() => localStorage.removeItem("glowsmith:stems-on"));
-});
-
-test("auto-build, produced: Glowsmith's own effects play the music; the preview lights up", async ({ page, stack }) => {
-  await page.addInitScript(() => localStorage.setItem("glowsmith:stems-on", "server"));   // if it separates first: the test server's
-  await open(page);
-  await insp(page).getByRole("button", { name: "Auto-build a first draft" }).click();
-  const d = page.getByRole("dialog", { name: "Auto-build" });
-  await expect(d.locator("input[name=ab-feel][value=produced]")).toBeChecked();
-  await expect(d.getByText("Which lights play what")).toBeVisible();
-  await d.getByRole("button", { name: "The style's own" }).click();
-  await d.getByRole("button", { name: "Build" }).click();
-  await expect(page.locator(".toast", { hasText: /Built \d+ cues in “Classic”, produced: the lights play the music/ })).toBeVisible({ timeout: 30000 });
-  const tl = await tlOf(page);
-  expect(tl.cues.length).toBeGreaterThan(5);
-  expect(tl.cues.length).toBeLessThan(300);
-  expect(tl.cues.every(c => c.state.gs)).toBe(true);                       // all Glowsmith's own effects
-  expect(tl.cues.some(c => c.controllerId === "all")).toBe(true);           // moments across the whole house
-  await until(async () => (await stack.api("GET", `/api/shows/${showId}`)).timeline.cues.length === tl.cues.length, { message: "saved (valid)" });
-  // the preview lights up somewhere in the loud part
-  const lit = await page.evaluate(() => { let n = 0; for (const l of window.__timeline.lanes.values()) for (let t = 16000; t < 32000; t += 250) { const rgb = l.renderer.render(t, t); for (let i = 0; i < rgb.length; i++) if (rgb[i] > 40) { n++; break; } } return n; });
-  expect(lit).toBeGreaterThan(20);
   await page.evaluate(() => localStorage.removeItem("glowsmith:stems-on"));
 });
 

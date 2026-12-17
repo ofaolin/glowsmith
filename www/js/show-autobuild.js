@@ -1,618 +1,127 @@
-// Auto-build: a first draft of a timeline show from the song (its sections,
-// loudness and beats) in a style. Pure (no DOM): the editor calls it and
-// adds the cues as one undoable change. Deterministic for a given seed, so
-// "Try another" (seed + 1) gives a different draft of the same style.
+// Auto-build, the Director: produces a timeline show from the song, made of Glowsmith's own effects
+// (music-fx.js) on your props (show-props.js: the runs and sections of your layouts; a controller without
+// any is one prop). Pure (no DOM): the editor calls it and adds the cues as one undoable change.
+// Deterministic per seed: "Try another" (seed + 1) casts and colors it anew.
 //
-//   const { cues } = autoBuild({ tl, lanes: [controllerId, ...], fxNames, fxData, palNames, style: "classic", feel: "synced", seed: 1, sets });
+//   const { cues, sections, cast } = autoBuild({ tl, outputs: [{ controllerId, leds }], positions, seed,
+//     from, to, options: { intensity, movement, colors }, sets: [{ name, colors: ["#rrggbb", …] }] });
 //
-// sets: color sets to stick to ([{ name, colors: ["#rrggbb", …] }], the Forge's): the show uses only their
-// colors (in place of the style's), the sections taking turns through them; palette effects get a palette
-// made of them, effects with built-in colors are left out, and each cue keeps its set (cue.cset).
+// positions: housePositions(…) (house-map.js; slices in show order when omitted). options: PRODUCE_OPTIONS.
 //
-// Four feels. "produced" (needs the beat grid; see producedBuild at the end) is made of Glowsmith's own effects
-// (music-fx.js): a recipe per phrase that plays the notes, the same for every repeat of a part. "band" gives each
-// controller an instrument. "synced" (needs the beat grid; see syncBuild below) puts cues on the song's bars,
-// beats and drum hits like a hand-made sequence. "relaxed", per section (tl.sections; the whole song if there are none):
-//   quiet  → one calm look per lane for the whole section (fading in at the start of the song, out at the end)
-//   middle → a look per 8 bars, the same effect on every lane in turn-taking colors, a pulse on the beat
-//   loud   → a look per 4 bars: flashes, color steps, and a chase across the controllers on the "all" lane;
-//            brightness follows the bass
-//   a Build (just before a loud section) speeds up and brightens over its length (keyframes)
-import { ALL_LANE, energyAt, effectState, TL_LIMITS } from "./show-timeline.js";
-import "./fx-meta.js";
-const FXM = globalThis.GLOWSMITH_FX;
+// How it directs, slot by slot (a phrase of 4 bars; 8 or 2 by Movement; split at a vocal entrance):
+//   features  the music as rhythm (kick, snare, hats), bass line, lead melody (the vocals' notes, else the
+//             busiest melodic instrument), a second melody, harmony (chords) and loudness: from the separated
+//             instruments when there are any, else from the mix
+//   casting   one prop (or a mirrored pair) has the spotlight and plays the lead; others carry the drums, the
+//             bass, a second line. The spotlight moves every slot, far from where it was, to the prop whose turn
+//             it is: big moments on big props, intimate ones on small. Quiet parts light 1-3 props (Intensity),
+//             the rest dark; loud parts light everything (a chord-colored floor on each controller's lane, under
+//             the cast props: a prop's own cue wins on its LEDs)
+//   moments   a build sweeps across the house on "all", faster and brighter; the beat before a drop is dark; the
+//             drop opens with an impact from the centre; a drum fill into a new section runs across the house;
+//             call and response between mirrored props (similar height, opposite sides)
+//   repeats   alike sections (groupSections) echo the first one's casting and looks, and grow: more props, an
+//             accent layer, then a sweep
+import { ALL_LANE, energyAt, keyValue, TL_LIMITS } from "./show-timeline.js";
+import { propInfo } from "./show-props.js";
+import { housePositions } from "./house-map.js";
 
-export const FEELS = {
-  produced: { name: "Produced", hint: "Like a light show made for the song: the lights play its notes, drums and chords, the choruses look alike and grow, the drops hit after a moment of dark. Needs the song's beat." },
-  band: { name: "Band", hint: "Each set of lights plays an instrument: one sings with the vocals, one pulses with the bass, one hits with the drums… Needs the instruments separated." },
-  synced: { name: "Synced", hint: "On the music: looks change on the bars, wipes on the beats, flashes on the drums, an impact on every drop. Needs the song's beat." },
-  relaxed: { name: "Relaxed", hint: "Long looks that change with the song's parts, with a pulse on the beat. Calmer, and works for songs without a clear beat." },
-};
+/** the production's options, for the editor's dialog: [{ key, name, tip, def, choices: [[value, name, tip]] }] */
+export const PRODUCE_OPTIONS = [
+  { key: "intensity", name: "Intensity", def: "balanced", tip: "How much flashing, and how many props light up in the quiet parts",
+    choices: [["calm", "Calm", "Soft swells, no flashing; one prop in quiet parts"], ["balanced", "Balanced", "Hits on the drums; two props in quiet parts"], ["wild", "Wild", "Full flashes, drum fills, more props lit"]] },
+  { key: "movement", name: "Movement", def: "lively", tip: "How often the spotlight moves to another prop",
+    choices: [["steady", "Steady", "Every 8 bars"], ["lively", "Lively", "Every 4 bars"], ["restless", "Restless", "Every 2 bars"]] },
+  { key: "colors", name: "Colors", def: "song", tip: "From the song: colors that change with its chords and parts. My color sets: only their colors, the parts taking turns",
+    choices: [["song", "From the song", ""], ["sets", "My color sets", ""]] },
+];
+export const PRODUCE_DEFAULTS = Object.fromEntries(PRODUCE_OPTIONS.map(o => [o.key, o.def]));
 
-export const STYLES = {
-  classic: { name: "Classic", hint: "Twinkles, chases and sparkles. Its own colors: red, green and warm white." },
-  calm: { name: "Calm", hint: "Slow, soft looks. No flashing. Its own colors: cool and warm whites." },
-  party: { name: "Party", hint: "Rainbows and big moves, strobes on the loudest parts." },
-  chase: { name: "Chase", hint: "Lights run from controller to controller on the beat." },
+// quiet / mid: how many props light up at most; high: how many carry the drums; kick: how much of a prop flashes
+const INTENSITY = {
+  calm: { quiet: 1, mid: 2, high: 1, kick: 35, snare: false, hat: 25, decay: 2, fills: false, accents: false, flash: false, floorsMid: 0, pulse: false, pair: 0.25, support: 0.75 },
+  balanced: { quiet: 2, mid: 3, high: 2, kick: 80, snare: true, hat: 40, decay: 1, fills: true, accents: true, flash: true, floorsMid: 1, pulse: false, pair: 0.45, support: 0.9 },
+  wild: { quiet: 3, mid: 4, high: 3, kick: 100, snare: true, hat: 60, decay: 0.8, fills: true, accents: true, flash: true, floorsMid: 2, pulse: true, pair: 0.6, support: 1 },
 };
+// bars per slot (how long the spotlight stays), and for how many slots a prop keeps a supporting part
+const MOVEMENT = { steady: { bars: 8, hold: 2 }, lively: { bars: 4, hold: 2 }, restless: { bars: 2, hold: 2 } };
 
-const RED = [255, 0, 0], GREEN = [0, 200, 40], WARM = [255, 170, 80], WHITE = [255, 255, 255], GOLD = [255, 140, 0], ICE = [90, 140, 255], BLACK = [0, 0, 0];
-const PLAN = {
-  classic: {
-    colors: [[RED, GREEN, WARM], [GREEN, RED, WARM], [WARM, RED, GREEN], [RED, WHITE, GREEN], [GOLD, RED, GREEN]],
-    pals: ["Jul", "C9", "C9 2", "Red Reaf"],
-    low: ["Twinklefox", "Fairytwinkle", "Breathe", "Candle Multi", "Twinkle"],
-    mid: ["Running", "Theater", "Chase 2", "Colorwaves", "Tri Fade", "Sinelon Dual"],
-    high: ["Sparkle+", "Chase Flash", "Fireworks", "Theater", "Glitter", "Popcorn"],
-    beats: { mid: ["pulse", null], high: ["flash", "step", "chase", "pulse"] },
-  },
-  calm: {
-    colors: [[WARM, ICE, BLACK], [ICE, WHITE, BLACK], [WARM, GOLD, BLACK], [WHITE, ICE, WARM]],
-    pals: ["Ocean", "Aurora", "Cloud", "Breeze", "Atlantica"],
-    low: ["Breathe", "Twinklefox", "Fade", "Candle Multi", "Pacifica"],
-    mid: ["Colorwaves", "Pacifica", "Aurora", "Twinkle", "Lake"],
-    high: ["Colortwinkles", "Glitter", "Flow", "Sinelon Dual", "Colorwaves"],
-    beats: { mid: [null], high: ["pulse", null] },
-  },
-  party: {
-    colors: [[RED, GREEN, ICE], [GOLD, ICE, RED], [WHITE, RED, GREEN]],
-    pals: ["Party", "Rainbow", "Retro Clown", "Candy", "Rainbow Bands"],
-    low: ["Colorwaves", "Pride 2015", "Plasma", "Noise 1"],
-    mid: ["Rainbow", "Juggle", "Theater Rainbow", "Chase Rainbow", "Ripple Rainbow"],
-    high: ["Fireworks Starburst", "Strobe Rainbow", "Popcorn", "Ripple Rainbow", "Chase Rainbow", "Sparkle+"],
-    beats: { mid: ["pulse", "step"], high: ["flash", "strobe", "chase", "step"] },
-  },
-  chase: {
-    colors: [[RED, GREEN, WARM], [WARM, ICE, BLACK], [GREEN, RED, WHITE]],
-    pals: ["Jul", "C9", "Party"],
-    low: ["Breathe", "Twinklefox", "Fade"],
-    mid: ["Running", "Scanner", "Chase 2", "Scanner Dual", "Running Dual"],
-    high: ["Solid", "Theater", "Meteor", "Chase", "Solid"],
-    beats: { mid: ["pulse"], high: ["chase", "chase", "flash"] },
-  },
-};
+const MELODY = ["vocals", "guitar", "piano", "other"];
+const HIT_OF = { vocals: "vocal", guitar: "guitar", piano: "piano", other: "other", bass: "bassnote" };
+const LEVEL_OF = { vocals: "vocals", drums: "drums", bass: "bassline", guitar: "guitar", piano: "piano", other: "other" };
+const SUPPORT = { low: 130, mid: 150, high: 170 };
+
+// "From the song": palettes that go together, per part of the song (cool quiet parts, warm verses, bright choruses)
+const SCHEMES = [
+  { mood: "warm", low: ["#2a3cff", "#7a2cff", "#00a6c8"], mid: ["#ff8a1e", "#ffc46b", "#ff3d6e"], high: ["#ff2a1a", "#ffb000", "#ff2bd6", "#fff1d6"], accent: "#ffffff" },
+  { mood: "warm", low: ["#3a1cff", "#9b2cff", "#ff3d8b"], mid: ["#ff6a1a", "#ff2f7a", "#ffb347"], high: ["#ff1f1f", "#ff8c00", "#ffd200", "#ffffff"], accent: "#fff4e0" },
+  { mood: "warm", low: ["#ffb46b", "#c40018", "#0b8a2a"], mid: ["#e0001b", "#0fa83a", "#ffc88a"], high: ["#ff0018", "#00c83c", "#ffd200", "#ffffff"], accent: "#fff4e0" },
+  { mood: "cool", low: ["#00b3a4", "#1846ff", "#00664f"], mid: ["#2ee86a", "#00d5ff", "#8a5cff"], high: ["#ff2bd6", "#00e5ff", "#c6ff1a", "#ffffff"], accent: "#ffffff" },
+  { mood: "cool", low: ["#2a5cff", "#9ec9ff", "#1a1a8c"], mid: ["#bfe3ff", "#00c8ff", "#6a7dff"], high: ["#ffffff", "#7fd4ff", "#8a5cff", "#00e5ff"], accent: "#ffffff" },
+  { mood: "cool", low: ["#5a00ff", "#00b8ff", "#ff007a"], mid: ["#ff00c8", "#00ffd5", "#7a5cff"], high: ["#ff0090", "#00ffea", "#ffe600", "#ffffff"], accent: "#ffffff" },
+];
 
 function rng(seed) {   // mulberry32
   let a = seed >>> 0;
   return () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 }
-
-/** → { cues, sections: [{ at, end, name, tier }] } */
-/** → { cues, sections: [{ at, end, name, tier }], feel } */
-export function autoBuild(opts) {
-  const stems = Object.keys(opts.tl.stems?.level || {});
-  const feel = opts.feel === "band" && stems.length && opts.tl.bpm > 0 ? "band" : opts.feel === "relaxed" || !(opts.tl.bpm > 0) ? "relaxed" : opts.feel === "produced" ? "produced" : "synced";
-  const sets = (opts.sets || []).map(x => ({ name: String(x.name || "Colors").slice(0, 80), colors: (x.colors || []).map(c => String(c).toLowerCase()).filter(c => /^#[0-9a-f]{6}$/.test(c)).slice(0, 12) })).filter(x => x.colors.length);
-  if (feel === "produced") return { ...producedBuild({ ...opts, sets }), feel };   // its own looks (music-fx.js): colors straight from the sets
-  const o = sets.length ? { ...opts, plan: setsPlan(opts.style, sets, opts), impactColor: brightest(sets), keepColors: true } : opts;
-  const r = feel === "band" ? bandBuild(o) : feel === "synced" ? syncBuild(o) : relaxedBuild(o);
-  if (sets.length) stickTo(r.cues, sets, opts);
-  return { ...r, feel };
-}
-
 const hexRgb = h => { const v = parseInt(h.slice(1), 16); return [v >> 16 & 255, v >> 8 & 255, v & 255]; };
+const rgbHex = c => "#" + c.map(v => v.toString(16).padStart(2, "0")).join("");
 const lum = c => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
-// the drops' impact flash: the set's brightest color (white when it has white)
-const brightest = sets => sets.flatMap(x => x.colors.map(hexRgb)).sort((a, b) => lum(b) - lum(a))[0] || WHITE;
-// the style, with the sets' colors: three-color turns of each set, the sets interleaved (one per section in turn),
-// palettes made of the colors, and no effects with built-in colors
-function setsPlan(style, sets, { fxNames = [], fxData = [] }) {
-  const base = PLAN[style] || PLAN.classic;
-  const turns = sets.map(x => { const cs = x.colors.map(hexRgb); return cs.length === 1 ? [[cs[0], BLACK, BLACK]] : Array.from({ length: Math.min(3, cs.length) }, (_, r) => [0, 1, 2].map(i => cs[(r + i) % cs.length])); });
-  const colors = [];
-  for (let r = 0; r < 3; r++) for (const t of turns) if (t[r]) colors.push(t[r]);
-  const ok = n => { const i = fxNames.indexOf(n); return i >= 0 && FXM.colorMode(fxData[i]) !== "fixed"; };
-  const keep = list => { const l = list.filter(ok); return l.length ? l : list; };
-  return { ...base, colors, pals: ["* Colors Only", "* Color Gradient"], low: keep(base.low), mid: keep(base.mid), high: keep(base.high), sparkle: keep(SPARKLE[style] || SPARKLE.classic) };
-}
-// every cue on the sets' colors: a palette effect on a palette made of them; each cue keeps the set its first color is from
-function stickTo(cues, sets, { fxData = [], palNames = [] }) {
-  const id = n => palNames.indexOf(n), mine = FXM.MY_PALS.map(id).filter(i => i > 0);
-  const setOf = c => { const h = "#" + c.map(v => v.toString(16).padStart(2, "0")).join(""); return sets.find(x => x.colors.includes(h)); };
-  for (const c of cues) {
-    const seg = c.state?.seg?.[0];
-    if (!seg || c.state.seg.length !== 1) continue;
-    const mode = FXM.colorMode(fxData[seg.fx ?? 0]);
-    if (mode === "palette" && !mine.includes(seg.pal)) { const black = x => !x || !(x[0] | x[1] | x[2]); const p = id(black(seg.col?.[1]) ? "* Color 1" : black(seg.col?.[2]) ? "* Colors 1&2" : "* Colors Only"); if (p > 0) seg.pal = p; }
-    else if (mode === "yours" && seg.pal && !mine.includes(seg.pal)) seg.pal = 0;
-    const set = seg.col?.[0] && setOf(seg.col[0]);
-    if (set) c.cset = { name: set.name, colors: set.colors.slice() };
-  }
+const rotC = (cs, k) => cs.map((_, i) => cs[(((i + k) % cs.length) + cs.length) % cs.length]);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+// how many events (ms, or [ms, …]) of a sorted list fall in [a, b)
+function count(arr, a, b) {
+  if (!arr?.length) return 0;
+  const f = x => { let l = 0, h = arr.length; while (l < h) { const m = (l + h) >> 1; if ((arr[m][0] ?? arr[m]) < x) l = m + 1; else h = m; } return l; };
+  return f(b) - f(a);
 }
 
-/**
- * Which instrument each controller plays (Band), suggested: the biggest prop sings (vocals), then the melody
- * (the loudest of guitar / piano / other), the bass, the drums; more controllers take turns again from the drums.
- * lanes: [{ id, leds }] → { controllerId: "vocals" | "drums" | "bass" | "guitar" | "piano" | "other" | "song" }
- */
-export function suggestParts(tl, lanes, { assume = null } = {}) {
-  const have = Object.keys(tl.stems?.level || {}).length ? Object.keys(tl.stems.level) : assume || [];   // assume: before the song is separated
-  if (!have.length) return Object.fromEntries(lanes.map(l => [l.id, "song"]));
-  const loud = n => { const v = tl.stems?.level?.[n]; if (!v) return { other: 3, guitar: 2, piano: 1 }[n] || 0; const s = typeof Buffer !== "undefined" ? Buffer.from(v, "base64") : Uint8Array.from(atob(v), c => c.charCodeAt(0)); let t = 0; for (const x of s) t += x; return t / Math.max(1, s.length); };
-  const melody = ["guitar", "piano", "other"].filter(n => have.includes(n)).sort((a, b) => loud(b) - loud(a));
-  const order = [...(have.includes("vocals") ? ["vocals"] : []), ...melody.slice(0, 1), ...(have.includes("bass") ? ["bass"] : []), ...(have.includes("drums") ? ["drums"] : []), ...melody.slice(1)];
-  if (!order.length) order.push("song");
-  const bySize = lanes.slice().sort((a, b) => (b.leds || 0) - (a.leds || 0));
-  const out = {};
-  bySize.forEach((l, i) => { out[l.id] = i < order.length ? order[i] : order[(i - order.length) % Math.max(1, order.length - 1) + (order.length > 1 ? 1 : 0)]; });
-  return out;
-}
-
-function relaxedBuild({ tl, lanes, fxNames, palNames = [], style = "classic", seed = 1, from = 0, to = tl.durationMs, plan: planIn = null, impactColor = WHITE }) {
-  const plan = planIn || PLAN[style] || PLAN.classic;
-  const rand = rng(seed * 7919 + style.length);
+/** → { cues, sections: [{ at, end, name, tier, group, drop }], cast: [{ at, end, tier, mode, focus, lit, echo }], stage } */
+export function autoBuild(opts = {}) {
+  const tl = opts.tl, seed = opts.seed ?? 1;
+  const outputs = (opts.outputs || (opts.lanes || []).map(l => typeof l === "string" ? { controllerId: l, leds: 60 } : { controllerId: l.id, leds: l.leds || 60 }))
+    .filter(x => x && typeof x.controllerId === "string" && x.leds > 0);
+  const sets = (opts.sets || []).map(x => ({ name: String(x.name || "Colors").slice(0, 80), colors: (x.colors || []).map(c => String(c).toLowerCase()).filter(c => /^#[0-9a-f]{6}$/.test(c)).slice(0, 12) })).filter(x => x.colors.length);
+  const o = { ...PRODUCE_DEFAULTS, colors: sets.length ? "sets" : "song", ...(opts.options || {}) };
+  const INT = INTENSITY[o.intensity] || INTENSITY.balanced, MOV = MOVEMENT[o.movement] || MOVEMENT.lively;
+  const useSets = o.colors === "sets" && sets.length > 0;
+  const from = Math.max(0, opts.from ?? 0), to = Math.min(tl.durationMs, opts.to ?? tl.durationMs);
+  const rand = rng(Math.imul(seed, 2654435761) ^ 0x5bd1e995);
   const pick = list => list[Math.floor(rand() * list.length)];
-  const fxIndex = new Map(fxNames.map((n, i) => [n, i]));
-  const fx = names => names.map(n => fxIndex.get(n)).filter(i => i !== undefined);
-  const pools = { low: fx(plan.low), mid: fx(plan.mid), high: fx(plan.high) };
-  for (const k of Object.keys(pools)) if (!pools[k].length) pools[k] = [0];
-  const pals = plan.pals.map(n => palNames.indexOf(n)).filter(i => i > 0);
-  const beat = tl.bpm > 0 ? 60000 / tl.bpm : 500, bar = beat * 4;
-  const hasEnergy = !!tl.energy;
-  let n = 0;
-  const id = () => "q_" + (seed % 1296).toString(36) + (n++).toString(36) + Math.floor(rand() * 1e6).toString(36);
+  const empty = { cues: [], sections: [], cast: [], stage: [] };
+  if (!outputs.length || !(tl.durationMs > 0)) return empty;
+  const positions = opts.positions || housePositions({ outputs });
 
-  // sections → tiers by loudness compared with the rest of the song
-  const marks = (tl.sections?.length ? tl.sections : [{ at: 0, name: "Song" }]).filter(s => s.at < tl.durationMs);
-  const secs = marks.map((s, i) => ({ at: s.at, end: marks[i + 1]?.at ?? tl.durationMs, name: s.name || "" }))
-    .map(s => ({ ...s, at: Math.max(s.at, from), end: Math.min(s.end, to) })).filter(s => s.end - s.at >= TL_LIMITS.minDurMs);
-  for (const s of secs) {
-    let sum = 0, c = 0;
-    for (let t = s.at; t < s.end; t += 250) { sum += energyAt(tl, t, "level"); c++; }
-    s.energy = hasEnergy && c ? sum / c : 0.5;
-  }
-  const sorted = secs.map(s => s.energy).sort((a, b) => a - b);
-  const q = p => sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))] ?? 0.5;
-  const hi = q(0.67), lo = q(0.34);
-  for (const s of secs) {
-    const nm = s.name.toLowerCase();
-    s.tier = /chorus|drop/.test(nm) ? "high" : /intro|outro|break/.test(nm) ? "low" : /build/.test(nm) ? "mid"
-      : !hasEnergy || secs.length < 3 ? "mid" : s.energy >= hi ? "high" : s.energy <= lo ? "low" : "mid";
-    s.build = /build/.test(nm);
-  }
-
-  const cues = [];
-  const look = (fxi, colors, palIdx) => {
-    const st = effectState({ fx: fxi, col: colors.map(c => c.slice()), pal: palIdx ?? 0, sx: 128, ix: 128 });
-    return st;
-  };
-  const rot = (cols, k) => cols.map((_, i) => cols[(i + k) % cols.length]);
-  const add = (lane, at, end, state, extra = {}) => {
-    at = Math.round(at); end = Math.round(Math.min(end, tl.durationMs));
-    if (end - at < TL_LIMITS.minDurMs) return;
-    cues.push({ id: id(), controllerId: lane, at, dur: end - at, state, bri: 255, beat: null, fadeIn: 0, fadeOut: 0, ...extra });
-  };
-
-  secs.forEach((s, si) => {
-    const first = si === 0 && s.at <= from + 1, last = si === secs.length - 1 && s.end >= tl.durationMs - 1;
-    const colors = plan.colors[si % plan.colors.length];
-    const palIdx = rand() < 0.4 && pals.length ? pick(pals) : 0;
-    if (s.tier === "low") {
-      const fxi = pick(pools.low);
-      lanes.forEach((lane, li) => add(lane, s.at, s.end, look(fxi, rot(colors, li), palIdx), {
-        fadeIn: first ? Math.min(Math.round(bar * 2), Math.round((s.end - s.at) / 2)) : 0,
-        fadeOut: last ? Math.min(Math.round(bar * 4), Math.round((s.end - s.at) / 2)) : 0,
-        bri: 200,
-      }));
-      return;
-    }
-    const phrase = s.tier === "high" ? bar * 4 : bar * 8;
-    let k = 0;
-    for (let t = s.at; t < s.end - TL_LIMITS.minDurMs; t += phrase, k++) {
-      const end = Math.min(s.end, t + phrase);
-      const fxi = pools[s.tier][(k + Math.floor(rand() * pools[s.tier].length)) % pools[s.tier].length];
-      const beatLook = tl.bpm > 0 ? pick(plan.beats[s.tier]) : null;
-      const react = hasEnergy && s.tier === "high" ? { to: "bass", bri: 35, sx: 0, ix: 0 } : undefined;
-      const extra = { beat: beatLook, ...(react ? { react } : {}) };
-      if (s.build) {   // speeds up and brightens into what comes next
-        const len = Math.round(end - t);
-        extra.keys = { sx: [[0, 70], [len, 230]], bri: [[0, 110], [len, 255]] };
-      }
-      if (beatLook === "chase" && lanes.length > 1) {
-        add(ALL_LANE, t, end, look(fxi, colors, palIdx), extra);   // one cue, running across the controllers
-      } else {
-        const ex = beatLook === "chase" ? { ...extra, beat: "pulse" } : extra;
-        lanes.forEach((lane, li) => add(lane, t, end, look(fxi, rot(colors, li + k), palIdx), ex));
-      }
-    }
-  });
-  return { cues, sections: secs.map(({ at, end, name, tier }) => ({ at, end, name, tier })) };
-}
-
-// ------------------------------------------------------------------ synced: on the bars, beats and drum hits
-// More effects for the synced feel, by style: [quiet, middle, loud] pools are the relaxed ones; these add the
-// "sparkle on the hi-hats" looks (intensity follows the treble) and colors for the beat-exact wipes.
-const SPARKLE = { classic: ["Sparkle+", "Glitter", "Twinklefox"], calm: ["Twinklefox", "Glitter", "Colortwinkles"], party: ["Sparkle+", "Glitter", "Popcorn"], chase: ["Sparkle+", "Glitter"] };
-
-/**
- * Bar by bar, per section by loudness:
- *   quiet  a calm look per phrase (4 bars); twinkles follow the hi-hats (treble)
- *   middle phrases take turns: call and response (two halves of the controllers trade every bar, pulsing on the kick),
- *          beat-exact wipes (WLED's Percent, keyframed: it fills on every beat, mirrored, a new color each beat),
- *          a chase across the controllers on the snare
- *   build  the 4 bars before a loud part: a chase per beat, then per half beat, then a fill that rises over the bar
- *   drop   the first beat of a loud part: a white impact on every controller, fading over the beat
- *   loud   flashes on the kick (brightness follows the bass), half-beat wipes, a chase on the kick, sparkles on the
- *          hi-hats with flashes on the snare; the last bar of each phrase is a fast fill
- *   accent the song's big accents (tl.hits.accent): a white flash on every controller
- * Kick / snare / hi-hat follow the song's hits when the editor found them (tl.hits), else the beats.
- */
-function syncBuild({ tl, lanes, fxNames, palNames = [], style = "classic", seed = 1, from = 0, to = tl.durationMs, plan: planIn = null, impactColor = WHITE }) {
-  const plan = planIn || PLAN[style] || PLAN.classic;
-  const rand = rng(seed * 104729 + style.length * 31);
-  const pick = list => list[Math.floor(rand() * list.length)];
-  const fxIndex = new Map(fxNames.map((n, i) => [n, i]));
-  const fx = names => names.map(n => fxIndex.get(n)).filter(i => i !== undefined);
-  const pools = { low: fx(plan.low), mid: fx(plan.mid), high: fx(plan.high), sparkle: fx(plan.sparkle || SPARKLE[style] || SPARKLE.classic) };
-  for (const k of Object.keys(pools)) if (!pools[k].length) pools[k] = [0];
-  const PCT = fxIndex.get("Percent") ?? 98, SOLID = 0;
-  const pals = plan.pals.map(n => palNames.indexOf(n)).filter(i => i > 0);
-  const B = 60000 / tl.bpm, BAR = 4 * B;
-  const n = lanes.length, many = n > 8;                    // many controllers: group-lane cues, fewer of them
-  const hits = tl.hits || {};
-  const on = band => (hits[band]?.length ? band : "beat");   // follow the drums when we know them
-  const hasEnergy = !!tl.energy;
-  let seq = 0;
-  const id = () => "q_" + (seed % 1296).toString(36) + "s" + (seq++).toString(36) + Math.floor(rand() * 1e5).toString(36);
-  const cues = [];
-  const add = (lane, at, end, state, extra = {}) => {
-    at = Math.round(Math.max(at, from)); end = Math.round(Math.min(end, to, tl.durationMs));
-    if (end - at < TL_LIMITS.minDurMs) return null;
-    const c = { id: id(), controllerId: lane, at, dur: end - at, state, bri: 255, beat: null, fadeIn: 0, fadeOut: 0, ...extra };
-    c.fadeIn = Math.min(c.fadeIn || 0, Math.round(c.dur / 2)); c.fadeOut = Math.min(c.fadeOut || 0, Math.round(c.dur / 2));
-    if (c.beatOn === undefined) delete c.beatOn;
-    if (c.keys) for (const k of Object.keys(c.keys)) c.keys[k] = c.keys[k].filter(p => p[0] >= 0 && p[0] <= c.dur);
-    cues.push(c);
-    return c;
-  };
-  const look = (fxi, cols, extra = {}) => effectState({ fx: fxi, col: cols.map(c => c.slice()), sx: 128, ix: 128, ...extra });
-
-  // sections → tiers (as the relaxed feel), and where their bars start (snapped to the bar grid)
-  const bar0 = (tl.beatOffsetMs || 0) + (tl.downbeat || 0) * B;
-  const snapBar = t => Math.max(0, bar0 + Math.round((t - bar0) / BAR) * BAR);
-  const marks = (tl.sections?.length ? tl.sections : [{ at: 0, name: "Song" }]).filter(s => s.at < tl.durationMs);
-  const secs = marks.map((s, i) => ({ at: i ? snapBar(s.at) : 0, end: i < marks.length - 1 ? snapBar(marks[i + 1].at) : tl.durationMs, name: s.name || "" })).filter(s => s.end > s.at);
-  for (const s of secs) { let sum = 0, c = 0; for (let t = s.at; t < s.end; t += 250) { sum += energyAt(tl, t, "level"); c++; } s.energy = hasEnergy && c ? sum / c : 0.5; }
-  const sorted = secs.map(s => s.energy).sort((a, b) => a - b);
-  const q = p => sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))] ?? 0.5;
-  const hi = q(0.67), lo = q(0.34);
-  for (const s of secs) {
-    const nm = s.name.toLowerCase();
-    s.tier = /chorus|drop/.test(nm) ? "high" : /intro|outro|break/.test(nm) ? "low" : /build/.test(nm) ? "mid"
-      : !hasEnergy || secs.length < 3 ? "mid" : s.energy >= hi ? "high" : s.energy <= lo ? "low" : "mid";
-  }
-  secs.forEach((s, i) => { s.drop = s.tier === "high" && (i === 0 || secs[i - 1].tier !== "high"); s.buildFrom = s.drop && i > 0 ? Math.max(secs[i - 1].at, s.at - 4 * BAR) : null; });
-
-  // the lanes' two halves (call and response); directions alternate lane by lane (mirrored wipes)
-  const half = [lanes.slice(0, Math.ceil(n / 2)), lanes.slice(Math.ceil(n / 2))];
-  const perLane = (fn) => { if (many) fn(ALL_LANE, 0); else lanes.forEach((ln, li) => fn(ln, li)); };
-
-  // keyframes: Percent fills on each step (beat or half beat) and empties before the next; a new Color 1 each step
-  const wipeKeys = (len, step, colors, k0 = 0) => {
-    const ix = [], col = [];
-    for (let t = 0, k = k0; t < len - 10; t += step, k++) {
-      const c = colors[k % colors.length];
-      ix.push([t, 0], [t + step * 0.45, 100], [Math.min(len, t + step * 0.92), 200], [Math.min(len, t + step), 200]);
-      col.push([t, c], [Math.min(len, t + step), c]);
-    }
-    return { ix: ix.map(p => [Math.round(p[0]), p[1]]), col: col.map(p => [Math.round(p[0]), p[1].slice()]) };
-  };
-  const impact = (at, len) => perLane(ln => add(ln, at, at + len, look(SOLID, [impactColor, BLACK, BLACK]), { fadeOut: Math.round(len * 0.85) }));
-
-  secs.forEach((s, si) => {
-    if (s.end <= from || s.at >= to) return;
-    const colors = plan.colors[si % plan.colors.length];
-    const lit = colors.filter(c => c[0] || c[1] || c[2]);
-    const last = si === secs.length - 1;
-    // before the first downbeat (a pickup): a soft look
-    let a = s.at;
-    if (si === 0 && bar0 > 200) { const fxi = pick(pools.low); perLane((ln, li) => add(ln, 0, Math.min(bar0, s.end), look(fxi, rot(colors, li)), { bri: 180, fadeIn: Math.min(Math.round(bar0 / 2), 2000) })); a = Math.min(bar0, s.end); }
-    const end = s.end;
-    // the build before the next drop: the last (up to) 4 bars of this section
-    const next = secs[si + 1];
-    const buildStart = next?.drop && next.buildFrom !== null && next.buildFrom >= a ? next.buildFrom : Infinity;
-    if (s.tier === "low") {
-      const calmEnd = Math.min(end, buildStart);
-      for (let p = a, k = 0; p < calmEnd - TL_LIMITS.minDurMs; p += 4 * BAR, k++) {
-        const pe = Math.min(calmEnd, p + 4 * BAR);
-        const sparkle = (hits.hat?.length || 0) > 0 && k % 2 === 1;
-        const fxi = sparkle ? pick(pools.sparkle) : pick(pools.low);
-        const palIdx = rand() < 0.3 && pals.length ? pick(pals) : 0;
-        perLane((ln, li) => add(ln, p, pe, look(fxi, rot(colors, li + k), { pal: palIdx }), {
-          bri: 190,
-          ...(sparkle && hasEnergy ? { react: { to: "treble", bri: 0, sx: 0, ix: 60 } } : {}),
-          fadeIn: si === 0 && p === a ? Math.min(Math.round(BAR * 2), Math.round((pe - p) / 2)) : 0,
-          fadeOut: last && pe >= s.end - 1 ? Math.min(Math.round(BAR * 4), Math.round((pe - p) / 2)) : 0,
-        }));
-      }
-      if (buildStart >= end) return;
-      a = buildStart;                     // a quiet part that leads into a drop: it builds up too
-    }
-    let barIdx = 0;
-    for (let t = a; t < end - TL_LIMITS.minDurMs; t += BAR, barIdx++) {
-      const e = Math.min(end, t + BAR), phrase = Math.floor(barIdx / 4), inPhrase = barIdx % 4;
-      if (t >= buildStart) {
-        const b = Math.round((t - buildStart) / BAR), total = Math.max(1, Math.round((s.end - buildStart) / BAR));
-        const stage = total - b;           // 4, 3, 2, 1 bars to the drop
-        if (stage >= 3) add(ALL_LANE, t, e, look(SOLID, [lit[b % lit.length], BLACK, BLACK]), { beat: n > 1 ? "chase" : "pulse", keys: { bri: [[0, 130], [Math.round(e - t), 200]] } });
-        else if (stage === 2) add(ALL_LANE, t, e, look(SOLID, [lit[(b + 1) % lit.length], BLACK, BLACK]), { beat: n > 1 ? "chase" : "pulse", beatOn: "half", keys: { bri: [[0, 180], [Math.round(e - t), 255]] } });
-        else perLane((ln, li) => add(ln, t, e, look(PCT, [lit[0], BLACK, BLACK], { sx: 255, ix: 0, rev: li % 2 === 1 }), { beat: "flash", beatOn: "half", keys: { ix: [[0, 0], [Math.round(e - t), 100]] } }));
-        continue;
-      }
-      if (s.tier === "mid") {
-        const pattern = (phrase + seed) % 3;
-        if (pattern === 0 && n > 1 && !many) {          // call and response
-          const fxi = pools.mid[(phrase + seed) % pools.mid.length];
-          half.forEach((grp, gi) => grp.forEach(ln => add(ln, t, e, look(fxi, rot(colors, gi + phrase)), (barIdx % 2) === gi ? { beat: "pulse", beatOn: on("kick") } : { bri: 70 })));
-        } else if (pattern === 1) {                      // beat-exact wipes
-          const k = wipeKeys(e - t, B, lit, barIdx * 4);
-          perLane((ln, li) => add(ln, t, e, look(PCT, [lit[0], BLACK, BLACK], { sx: 255, ix: 0, rev: li % 2 === 1 }), { keys: { ix: k.ix, col: k.col } }));
-        } else {                                         // a chase on the snare (or a pulse with one controller)
-          const fxi = pools.mid[(phrase + 1 + seed) % pools.mid.length];
-          add(ALL_LANE, t, e, look(fxi, rot(colors, barIdx)), n > 1 ? { beat: "chase", beatOn: on("snare") } : { beat: "pulse", beatOn: on("snare") });
-        }
-        continue;
-      }
-      // loud
-      let tt = t;
-      if (s.drop && barIdx === 0) { impact(t, B); tt = t + B; }   // the drop: an impact on the first beat
-      const fill = inPhrase === 3;
-      const pattern = fill ? 1 : (phrase * 2 + inPhrase + seed) % 4;
-      const cols = rot(colors, barIdx);
-      if (pattern === 0) {                               // flashes on the kick, brightness on the bass
-        const fxi = pools.high[(phrase + seed) % pools.high.length];
-        perLane((ln, li) => add(ln, tt, e, look(fxi, rot(cols, li)), { beat: "flash", beatOn: on("kick"), ...(hasEnergy ? { react: { to: "bass", bri: 30, sx: 0, ix: 0 } } : {}) }));
-      } else if (pattern === 1) {                        // half-beat wipes (also the fill at a phrase's end)
-        const k = wipeKeys(e - tt, B / 2, lit, barIdx * 8);
-        perLane((ln, li) => add(ln, tt, e, look(PCT, [lit[0], BLACK, BLACK], { sx: 255, ix: 0, rev: li % 2 === 1 }), { keys: { ix: k.ix, col: k.col } }));
-      } else if (pattern === 2) {                        // a chase across the controllers on the kick
-        add(ALL_LANE, tt, e, look(SOLID, [cols[0], BLACK, BLACK]), n > 1 ? { beat: "chase", beatOn: on("kick") } : { beat: "flash", beatOn: on("kick") });
-      } else {                                           // sparkles on the hi-hats, flashes on the snare
-        const fxi = pick(pools.sparkle);
-        perLane((ln, li) => add(ln, tt, e, look(fxi, rot(cols, li), { ix: 160 }), { beat: "flash", beatOn: on("snare"), ...(hasEnergy ? { react: { to: "treble", bri: 25, sx: 0, ix: 70 } } : {}) }));
-      }
-    }
-  });
-
-  // the song's big accents: a white flash on every controller (cutting the cues it lands in)
-  const accents = (hits.accent || []).filter(t => t >= from && t < to);
-  for (const t0 of accents) {
-    const sec = secs.find(s => t0 >= s.at && t0 < s.end);
-    if (!sec || sec.tier === "low" || (sec.drop && t0 - sec.at < BAR)) continue;   // calm parts, and drops (they have their impact)
-    const t = Math.round((tl.beatOffsetMs || 0) + Math.round((t0 - (tl.beatOffsetMs || 0)) / B) * B), len = Math.round(B * 0.75);
-    if (cues.some(c => c.state.seg?.[0]?.fx === SOLID && c.fadeOut && Math.abs(c.at - t) < B)) continue;   // an impact is already there
-    for (const c of cues.slice()) {
-      if (c.controllerId === ALL_LANE || c.at >= t + len || c.at + c.dur <= t) continue;
-      splitAround(c, t, t + len, cues, id);
-    }
-    impact(t, len);
-  }
-  cues.sort((a, b) => a.at - b.at);
-  return { cues, sections: secs.map(({ at, end, name, tier }) => ({ at: Math.round(at), end: Math.round(end), name, tier })) };
-}
-
-const rot = (cols, k) => cols.map((_, i) => cols[(i + k) % cols.length]);
-
-// cut a cue around [a, b): what's before stays, what's after becomes a new cue (its keys shifted)
-function splitAround(c, a, b, cues, id) {
-  a = Math.round(a); b = Math.round(b);
-  const end = c.at + c.dur;
-  if (b < end - TL_LIMITS.minDurMs) {
-    const shift = b - c.at;
-    const tail = { ...structuredClone(c), id: id(), at: b, dur: end - b, fadeIn: 0 };
-    if (tail.keys) for (const k of Object.keys(tail.keys)) {
-      const before = tail.keys[k].filter(p => p[0] <= shift).at(-1);
-      tail.keys[k] = [...(before ? [[0, before[1]]] : []), ...tail.keys[k].filter(p => p[0] > shift).map(p => [p[0] - shift, p[1]])].filter(p => p[0] <= tail.dur);
-    }
-    tail.fadeOut = Math.min(tail.fadeOut || 0, tail.dur);
-    cues.push(tail);
-  }
-  if (a - c.at >= TL_LIMITS.minDurMs) {
-    c.dur = a - c.at; c.fadeOut = 0;
-    if (c.keys) for (const k of Object.keys(c.keys)) c.keys[k] = c.keys[k].filter(p => p[0] <= c.dur);
-  } else cues.splice(cues.indexOf(c), 1);
-}
-
-// ------------------------------------------------------------------ band: each set of lights plays an instrument
-const REACT_OF = { vocals: "vocals", drums: "drums", bass: "bassline", guitar: "guitar", piano: "piano", other: "other", song: "level" };
-const NOTES_OF = { vocals: "vocal", bass: "bassnote", guitar: "guitar", piano: "piano", other: "other" };
-
-/**
- * parts: { controllerId: instrument } (suggestParts). Per section and lane, phrase by phrase:
- *   vocals  sings: brightness follows the voice, Color 1 follows its notes (low red … high violet); loud parts flash on sung notes
- *   bass    pulses on its notes, a color per bar; brightness follows the bass line
- *   guitar / piano / other  an effect whose brightness and speed follow the instrument; loud parts flash on its notes
- *   drums   flashes on the kick, beat-exact wipes, flashes on the snare (as the synced feel)
- *   song    the whole song's loudness (no instrument for it)
- * All of them together: the build before a drop (a chase), the white impact on it, the song's accents.
- */
-function bandBuild({ tl, lanes, parts = {}, fxNames, palNames = [], style = "classic", seed = 1, from = 0, to = tl.durationMs, plan: planIn = null, impactColor = WHITE, keepColors = false }) {
-  const plan = planIn || PLAN[style] || PLAN.classic;
-  const rand = rng(seed * 15485863 + style.length * 7);
-  const pick = list => list[Math.floor(rand() * list.length)];
-  const fxIndex = new Map(fxNames.map((n, i) => [n, i]));
-  const fx = names => names.map(n => fxIndex.get(n)).filter(i => i !== undefined);
-  const pools = { low: fx(plan.low), mid: fx(plan.mid), high: fx(plan.high), sparkle: fx(plan.sparkle || SPARKLE[style] || SPARKLE.classic) };
-  for (const k of Object.keys(pools)) if (!pools[k].length) pools[k] = [0];
-  const PCT = fxIndex.get("Percent") ?? 98, SOLID = 0;
-  const have = new Set(Object.keys(tl.stems?.level || {}));
-  const hits = tl.hits || {};
-  const on = band => (hits[band]?.length ? band : "beat");
-  const B = 60000 / tl.bpm, BAR = 4 * B, n = lanes.length;
-  let seq = 0;
-  const id = () => "q_" + (seed % 1296).toString(36) + "b" + (seq++).toString(36) + Math.floor(rand() * 1e5).toString(36);
-  const cues = [];
-  const add = (lane, at, end, state, extra = {}) => {
-    at = Math.round(Math.max(at, from)); end = Math.round(Math.min(end, to, tl.durationMs));
-    if (end - at < TL_LIMITS.minDurMs) return null;
-    const c = { id: id(), controllerId: lane, at, dur: end - at, state, bri: 255, beat: null, fadeIn: 0, fadeOut: 0, ...extra };
-    c.fadeIn = Math.min(c.fadeIn || 0, Math.round(c.dur / 2)); c.fadeOut = Math.min(c.fadeOut || 0, Math.round(c.dur / 2));
-    if (c.beatOn === undefined) delete c.beatOn;
-    if (c.keys) for (const k of Object.keys(c.keys)) c.keys[k] = c.keys[k].filter(p => p[0] >= 0 && p[0] <= c.dur);
-    cues.push(c);
-    return c;
-  };
-  const look = (fxi, cols, extra = {}) => effectState({ fx: fxi, col: cols.map(c => c.slice()), sx: 128, ix: 128, ...extra });
-  const part = l => { const p = parts[l] || "song"; return p === "song" || have.has(p) ? p : "song"; };
-
-  // sections and their tiers (as the synced feel)
-  const bar0 = (tl.beatOffsetMs || 0) + (tl.downbeat || 0) * B;
-  const snapBar = t => Math.max(0, bar0 + Math.round((t - bar0) / BAR) * BAR);
-  const marks = (tl.sections?.length ? tl.sections : [{ at: 0, name: "Song" }]).filter(s => s.at < tl.durationMs);
-  const secs = marks.map((s, i) => ({ at: i ? snapBar(s.at) : 0, end: i < marks.length - 1 ? snapBar(marks[i + 1].at) : tl.durationMs, name: s.name || "" })).filter(s => s.end > s.at);
-  const hasEnergy = !!tl.energy;
-  for (const s of secs) { let sum = 0, c = 0; for (let t = s.at; t < s.end; t += 250) { sum += energyAt(tl, t, "level"); c++; } s.energy = hasEnergy && c ? sum / c : 0.5; }
-  const sorted = secs.map(s => s.energy).sort((a, b) => a - b);
-  const q = p => sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))] ?? 0.5;
-  const hi = q(0.67), lo = q(0.34);
-  for (const s of secs) {
-    const nm = s.name.toLowerCase();
-    s.tier = /chorus|drop/.test(nm) ? "high" : /intro|outro|break/.test(nm) ? "low" : /build/.test(nm) ? "mid" : !hasEnergy || secs.length < 3 ? "mid" : s.energy >= hi ? "high" : s.energy <= lo ? "low" : "mid";
-  }
-  secs.forEach((s, i) => { s.drop = s.tier === "high" && i > 0 && secs[i - 1].tier !== "high"; });
-
-  secs.forEach((s, si) => {
-    if (s.end <= from || s.at >= to) return;
-    const colors = plan.colors[si % plan.colors.length], lit = colors.filter(c => c[0] || c[1] || c[2]);
-    const first = si === 0, last = si === secs.length - 1;
-    const next = secs[si + 1];
-    const buildAt = next?.drop ? Math.max(s.at, s.end - 4 * BAR) : Infinity;     // the 4 bars into a drop: together
-    const playEnd = Math.min(s.end, buildAt);
-    lanes.forEach((lane, li) => {
-      const p = part(lane), react = REACT_OF[p], notes = NOTES_OF[p], cols = rot(colors, li + si);
-      for (let a0 = s.at, ph = 0; a0 < playEnd - TL_LIMITS.minDurMs; a0 += 4 * BAR, ph++) {
-        const e = Math.min(playEnd, a0 + 4 * BAR);
-        const a = s.drop && a0 === s.at ? s.at + B : a0;                          // after the drop's impact
-        if (a >= e) continue;
-        const fadeIn = first && a <= s.at + 1 ? Math.min(Math.round(BAR * 2), Math.round((e - a) / 2)) : 0;
-        const fadeOut = last && e >= s.end - 1 ? Math.min(Math.round(BAR * 4), Math.round((e - a) / 2)) : 0;
-        const base = { fadeIn, fadeOut };
-        if (p === "vocals") {
-          add(lane, a, e, look(SOLID, [cols[0], BLACK, BLACK]), { ...base, react: { to: "vocals", bri: s.tier === "low" ? 75 : 90, sx: 0, ix: 0, ...(tl.stems?.pitch && !keepColors ? { hue: 80 } : {}) },
-            ...(s.tier === "high" ? { beat: "flash", beatOn: on("vocal") } : {}) });
-        } else if (p === "bass") {
-          for (let b0 = a0, k = 0; b0 < e - TL_LIMITS.minDurMs; b0 += BAR, k++) {
-            const b = Math.max(b0, a);
-            add(lane, b, Math.min(e, b0 + BAR), look(SOLID, [lit[(k + ph) % lit.length], BLACK, BLACK]), { fadeIn: b0 === a0 ? fadeIn : 0, fadeOut: Math.min(e, b0 + BAR) >= e ? fadeOut : 0,
-              beat: "pulse", beatOn: on("bassnote"), react: { to: "bassline", bri: s.tier === "low" ? 40 : 30, sx: 0, ix: 0 } });
-          }
-        } else if (p === "drums") {
-          if (s.tier === "low") { add(lane, a, e, look(pick(pools.sparkle), cols), { ...base, react: { to: "drums", bri: 50, sx: 0, ix: 60 } }); continue; }
-          for (let b0 = a0, k = 0; b0 < e - TL_LIMITS.minDurMs; b0 += BAR, k++) {
-            const b = Math.max(b0, a), be = Math.min(e, b0 + BAR), pat = (k + ph + seed) % 3;
-            if (be - b < TL_LIMITS.minDurMs) continue;
-            if (pat === 1) {
-              const kk = wipeKeysAt(be - b, s.tier === "high" ? B / 2 : B, lit, k * 4);
-              add(lane, b, be, look(PCT, [lit[0], BLACK, BLACK], { sx: 255, ix: 0, rev: li % 2 === 1 }), { keys: kk });
-            } else add(lane, b, be, look(pat === 0 ? SOLID : pools.high[(k + seed) % pools.high.length], rot(cols, k)), { beat: "flash", beatOn: on(pat === 0 ? "kick" : "snare"), react: { to: "drums", bri: 35, sx: 0, ix: 0 } });
-          }
-        } else if (p === "song") {
-          add(lane, a, e, look(pick(pools[s.tier]), cols), { ...base, beat: s.tier === "low" ? null : "pulse", beatOn: s.tier === "low" ? undefined : on("kick"), react: { to: "level", bri: 40, sx: 0, ix: 0 } });
-        } else {   // guitar, piano, other: the melody
-          const fxi = s.tier === "low" ? pick(pools.low) : pools[s.tier][(ph + li + seed) % pools[s.tier].length];
-          add(lane, a, e, look(fxi, cols), { ...base, react: { to: react, bri: s.tier === "low" ? 55 : 45, sx: 40, ix: 0 }, ...(s.tier === "high" && notes ? { beat: "flash", beatOn: on(notes) } : {}) });
-        }
-      }
-    });
-    // the build into the next drop: every controller together
-    if (buildAt < s.end) {
-      for (let t = buildAt, b = 0; t < s.end - TL_LIMITS.minDurMs; t += BAR, b++) {
-        const e = Math.min(s.end, t + BAR), stage = Math.round((s.end - t) / BAR);
-        if (stage >= 2) add(ALL_LANE, t, e, look(SOLID, [lit[b % lit.length], BLACK, BLACK]), { beat: n > 1 ? "chase" : "pulse", beatOn: stage === 2 ? "half" : "beat", keys: { bri: [[0, 140], [Math.round(e - t), 230]] } });
-        else lanes.forEach((ln, li) => add(ln, t, e, look(PCT, [lit[0], BLACK, BLACK], { sx: 255, ix: 0, rev: li % 2 === 1 }), { beat: "flash", beatOn: "half", keys: { ix: [[0, 0], [Math.round(e - t), 100]] } }));
-      }
-    }
-    // the drop: a white impact on every controller
-    if (s.drop) lanes.forEach(ln => add(ln, s.at, s.at + B, look(SOLID, [impactColor, BLACK, BLACK]), { fadeOut: Math.round(B * 0.85) }));
-  });
-
-  // the song's big accents: a white flash on every controller
-  for (const t0 of (hits.accent || []).filter(t => t >= from && t < to)) {
-    const sec = secs.find(s => t0 >= s.at && t0 < s.end);
-    if (!sec || sec.tier === "low" || (sec.drop && t0 - sec.at < BAR)) continue;
-    const t = Math.round((tl.beatOffsetMs || 0) + Math.round((t0 - (tl.beatOffsetMs || 0)) / B) * B), len = Math.round(B * 0.75);
-    if (cues.some(c => c.state.seg?.[0]?.fx === SOLID && c.fadeOut && Math.abs(c.at - t) < B && c.dur <= B + 1)) continue;
-    for (const c of cues.slice()) if (c.controllerId !== ALL_LANE && c.at < t + len && c.at + c.dur > t) splitAround(c, t, t + len, cues, id);
-    lanes.forEach(ln => add(ln, t, t + len, look(SOLID, [impactColor, BLACK, BLACK]), { fadeOut: Math.round(len * 0.85) }));
-  }
-  cues.sort((a, b) => a.at - b.at);
-  return { cues, sections: secs.map(({ at, end, name, tier }) => ({ at: Math.round(at), end: Math.round(end), name, tier })), parts: Object.fromEntries(lanes.map(l => [l, part(l)])) };
-}
-
-// keyframes: Percent fills on each step and empties before the next; a new Color 1 each step (equal-time keys jump)
-function wipeKeysAt(len, step, colors, k0 = 0) {
-  const ix = [], col = [];
-  for (let t = 0, k = k0; t < len - 10; t += step, k++) {
-    const c = colors[k % colors.length];
-    ix.push([t, 0], [t + step * 0.45, 100], [Math.min(len, t + step * 0.92), 200], [Math.min(len, t + step), 200]);
-    col.push([t, c], [Math.min(len, t + step), c]);
-  }
-  return { ix: ix.map(p => [Math.round(p[0]), p[1]]), col: col.map(p => [Math.round(p[0]), p[1].slice()]) };
-}
-
-// ------------------------------------------------------------------ produced: phrase-level recipes; the effects play the notes
-// The instrument each role follows: its loudness (energyAt source), its note starts (tl.hits), and how much it
-// tends to lead the eye when it's playing (vocals first). Without stems the roles come from the mix (lead, kick…).
-const LEVEL_OF = { vocals: "vocals", drums: "drums", bass: "bassline", guitar: "guitar", piano: "piano", other: "other", lead: "level", kick: "bass", snare: "treble", high: "treble" };
-const NOTE_HITS = { vocals: "vocal", bass: "bassnote", guitar: "guitar", piano: "piano", other: "other" };
-const WEIGHT = { vocals: 1.3, guitar: 1, piano: 1, other: 0.95, bass: 0.75, drums: 0.85, lead: 1, kick: 0.9, snare: 0.8, high: 0.7 };
-const MIX_ROLES = ["lead", "kick", "snare", "high"];
-
-/**
- * Like a sequencer would: one cue per controller per phrase (4 bars), each a stack of Glowsmith's own effects that
- * play the controller's instrument note by note (notes for voices and melody, hits for drums, a glow and hits on
- * the bass notes for the bass), over a dim chord-colored base.
- *   structure  sections that repeat (alike in chords, loudness and instruments) share one recipe and one set of
- *              colors; each repeat adds to it (an accent layer, then a sweep across the house and more brightness)
- *   focus      per phrase the busiest instrument is at full brightness, the others lower; one that's silent rests
- *              (dark), and quiet parts light fewer controllers
- *   drama      the bars before a drop sweep across the house faster and faster (every 4, 2, 1 beats) getting
- *              brighter; its last beat is dark; the drop opens with an impact from the middle of the house out
- *   ends       the song fades in from dark and fades out to dark
- * House-wide moments go on the "all" lane with the controllers' own lanes left empty.
- */
-function producedBuild({ tl, lanes: laneIn, parts = {}, style = "classic", seed = 1, from = 0, to = tl.durationMs, sets = [] }) {
-  const lanes = laneIn.map(l => typeof l === "string" ? { id: l, leds: 0 } : { id: l.id, leds: l.leds || 0 });
-  const rand = rng(seed * 2654435761 + style.length * 97);
-  const B = 60000 / tl.bpm, BAR = 4 * B, n = lanes.length;
-  const hits = tl.hits || {}, hasHits = k => (hits[k]?.length || 0) > 0;
-  const on = (k, alt = "beat") => hasHits(k) ? k : alt;
+  // ---- the song: the beat grid (a nominal one without), what's in it
+  const grid = tl.bpm > 0, B = grid ? 60000 / tl.bpm : 500, BAR = 4 * B;
+  const bar0 = grid ? (tl.beatOffsetMs || 0) + (tl.downbeat || 0) * B : 0;
+  const hits = tl.hits || {}, hitsOf = k => (hits[k]?.length ? hits[k] : null);
+  const notesOf = k => (Array.isArray(tl.notes?.[k]) && tl.notes[k].length ? tl.notes[k] : null);
+  const stems = new Set(Object.keys(tl.stems?.level || {}));
   const chords = Array.isArray(tl.chords) && tl.chords.length ? tl.chords : null;
-  const hasNotes = k => Array.isArray(tl.notes?.[k]) && tl.notes[k].length > 0;
   const hasEnergy = !!tl.energy;
-  const stemSet = new Set(Object.keys(tl.stems?.level || {}));
-  let seq = 0;
-  const id = () => "q_" + (seed % 1296).toString(36) + "p" + (seq++).toString(36) + Math.floor(rand() * 1e5).toString(36);
-
-  // ---- colors: one palette per set (or per the style's color turns); a group of alike sections keeps its palette
-  const dedupe = cs => cs.filter((c, i) => (c[0] | c[1] | c[2]) && cs.findIndex(d => d.join() === c.join()) === i);
-  const palettes = sets.length
-    ? sets.map(x => ({ cols: dedupe(x.colors.map(hexRgb)).slice(0, 8), set: x }))
-    : (PLAN[style] || PLAN.classic).colors.map(cs => ({ cols: dedupe(cs), set: null }));
-  if (!palettes.some(p => p.cols.length)) palettes.splice(0, palettes.length, { cols: [WHITE], set: null });
-  for (let i = palettes.length - 1; i >= 0; i--) if (!palettes[i].cols.length) palettes.splice(i, 1);
-  const impactColor = sets.length ? brightest(sets) : WHITE;
-  const impactSet = sets.find(x => x.colors.includes("#" + impactColor.map(v => v.toString(16).padStart(2, "0")).join(""))) || null;
-  const palShift = Math.floor(rand() * palettes.length);
-  const csetOf = set => set ? { cset: { name: set.name, colors: set.colors.slice() } } : {};
-
-  // ---- roles: the instrument each controller plays (Band's parts) or, without stems, a part of the mix by size
-  let roles;
-  if (stemSet.size) {
-    const sug = suggestParts(tl, lanes);
-    roles = lanes.map(l => { const p = parts[l.id] === "song" || stemSet.has(parts[l.id]) ? parts[l.id] : sug[l.id]; return stemSet.has(p) ? p : "lead"; });
-  } else {
-    const bySize = lanes.map((l, i) => ({ l, i })).sort((a, b) => b.l.leds - a.l.leds || a.i - b.i);
-    roles = new Array(n);
-    bySize.forEach(({ i }, k) => { roles[i] = k < MIX_ROLES.length ? MIX_ROLES[k] : MIX_ROLES[1 + (k - MIX_ROLES.length) % (MIX_ROLES.length - 1)]; });
-  }
-
-  // ---- sections (snapped to bars as the other feels), their tiers, drops, and groups of alike sections
-  const bar0 = (tl.beatOffsetMs || 0) + (tl.downbeat || 0) * B;
-  const snapBar = t => Math.max(0, bar0 + Math.round((t - bar0) / BAR) * BAR);
-  const marks = (tl.sections?.length ? tl.sections : [{ at: 0, name: "Song" }]).filter(s => s.at < tl.durationMs);
-  const secs = marks.map((s, i) => ({ at: i ? snapBar(s.at) : 0, end: i < marks.length - 1 ? snapBar(marks[i + 1].at) : tl.durationMs, name: s.name || "" })).filter(s => s.end > s.at);
+  const knowsParts = stems.size > 0 || !!tl.notes;
+  // an event source a look can follow: the song's hits, else the beat grid's (alt), else nothing
+  const ev = (k, alt = null) => hitsOf(k) ? k : grid && alt ? alt : null;
   const meanE = (src, a, b) => { let s = 0, c = 0; for (let t = a; t < b; t += 100) { s += energyAt(tl, t, src); c++; } return c ? s / c : 0; };
+
+  // ---- the stage: every prop (a controller without props is one), its size, place and mirror image
+  const units = stageOf(tl, outputs, positions);
+  const byId = new Map(units.map(u => [u.id, u]));
+  const AX = clamp(positions.aspect || 1, 1, 2.5);
+  const dist = (u, p) => p ? Math.hypot((u.cx - p.cx) * AX, u.cy - p.cy) / Math.hypot(AX, 1) : 0.5;
+  const centre = ids => { const us = ids.map(i => byId.get(i)).filter(Boolean); return us.length ? { cx: us.reduce((s, u) => s + u.cx, 0) / us.length, cy: us.reduce((s, u) => s + u.cy, 0) / us.length } : null; };
+  const overlaps = (a, b) => a.id === b.id || (a.ctl === b.ctl && a.ranges.some(([x, y]) => b.ranges.some(([p, q]) => x < q && p < y)));
+  const pairs = units.filter(u => u.mirror && u.cx < byId.get(u.mirror).cx).map(u => [u, byId.get(u.mirror)]);
+  const ctlIds = outputs.map(x => x.controllerId);
+
+  // ---- sections: snapped to bars, their tiers, drops and groups of alike sections
+  const snapBar = t => grid ? Math.max(0, bar0 + Math.round((t - bar0) / BAR) * BAR) : t;
+  const marks = (tl.sections?.length ? tl.sections : [{ at: 0, name: "Song" }]).filter(s => s.at < tl.durationMs).sort((a, b) => a.at - b.at);
+  const secs = marks.map((s, i) => ({ at: i ? snapBar(s.at) : 0, end: i < marks.length - 1 ? snapBar(marks[i + 1].at) : tl.durationMs, name: s.name || "" })).filter(s => s.end - s.at >= B);
+  if (!secs.length) secs.push({ at: 0, end: tl.durationMs, name: "Song" });
+  for (let i = 1; i < secs.length; i++) secs[i].at = secs[i - 1].end;
   for (const s of secs) s.energy = hasEnergy ? meanE("level", s.at, s.end) : 0.5;
   const sorted = secs.map(s => s.energy).sort((a, b) => a - b);
   const q = p => sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))] ?? 0.5;
@@ -623,161 +132,364 @@ function producedBuild({ tl, lanes: laneIn, parts = {}, style = "classic", seed 
       : !hasEnergy || secs.length < 3 ? "mid" : s.energy >= hi ? "high" : s.energy <= lo ? "low" : "mid";
   }
   secs.forEach((s, i) => { s.drop = s.tier === "high" && i > 0 && secs[i - 1].tier !== "high"; });
-  groupSections(tl, secs, chords, stemSet, hasEnergy);
-  // each group's signature: drawn once, so every repeat of a section looks the same (seeded: "Try another")
+  groupSections(tl, secs, chords, stems, hasEnergy);
+
+  // ---- colors: a palette per group of alike sections (the song's scheme by tier, or your sets in turn)
+  const minorShare = chords ? chords.filter(c => c[2]).length / chords.length : 0.5;
+  const moods = chords ? (minorShare > 0.55 ? ["cool", "cool", "warm"] : ["warm", "warm", "cool"]) : ["warm", "cool"];
+  const schemes = SCHEMES.filter(s => s.mood === moods[Math.floor(rand() * moods.length)]);
+  const scheme = schemes[Math.floor(rand() * schemes.length)];
+  const palShift = Math.floor(rand() * 8);
+  const dedupe = cs => cs.filter((c, i) => (c[0] | c[1] | c[2]) && cs.findIndex(d => d.join() === c.join()) === i);
+  const setPal = x => { const cols = dedupe(x.colors.map(hexRgb)).slice(0, 8); return { cols: cols.length ? cols : [[255, 255, 255]], accent: cols.slice().sort((a, b) => lum(b) - lum(a))[0] || [255, 255, 255], set: x }; };
+  const palOf = s => useSets ? setPal(sets[(s.group + palShift) % sets.length])
+    : { cols: rotC(scheme[s.tier].map(hexRgb), s.group + palShift), accent: hexRgb(scheme.accent), set: null };
+  const impact = useSets ? (() => { const all = sets.map(setPal).sort((a, b) => lum(b.accent) - lum(a.accent)); return { col: all[0].accent, set: all[0].set }; })() : { col: [255, 255, 255], set: null };
+  const csetOf = pal => pal.set ? { cset: { name: pal.set.name, colors: pal.set.colors.slice() } } : {};
+
+  // each group's signature, drawn once so its repeats look alike (seeded: "Try another")
   const sigs = [];
-  for (const s of secs) if (!sigs[s.group]) {
-    const g = s.group;
-    sigs[g] = {
-      pal: palettes[(g + palShift) % palettes.length],
-      width: 10 + Math.floor(rand() * 10), pitchColor: rand() < 0.5 ? 1 : 0, snare: rand() < 0.5 && style !== "chase" ? "ripple" : "chase",
-      bassNotes: rand() < 0.5, sweep: ["forward", "pingpong", "back"][Math.floor(rand() * 3)], impact: rand() < 0.5 ? "out" : "ripple",
-      leadLook: rand() < 0.5 ? "level" : "wave", rot: Math.floor(rand() * 8),
-    };
-  }
+  for (const s of secs) if (!sigs[s.group]) sigs[s.group] = {
+    width: 8 + Math.floor(rand() * 10), pitchColor: rand() < 0.5 ? 1 : 0, snare: rand() < 0.5 ? "ripple" : "chase",
+    sweep: pick(["forward", "pingpong", "back"]), impact: rand() < 0.5 ? "out" : "ripple", mixLook: rand() < 0.5 ? "level" : "wave",
+    rot: Math.floor(rand() * 8), callFirst: rand() < 0.5,
+  };
 
-  // ---- note-level activity: how much a role plays in [a, b) (0-1), from its loudness and its note starts
-  const count = (arr, a, b) => { if (!arr?.length) return 0; const f = x => { let l = 0, h = arr.length; while (l < h) { const m = (l + h) >> 1; if ((arr[m][0] ?? arr[m]) < x) l = m + 1; else h = m; } return l; }; return f(b) - f(a); };
-  const activity = (role, a, b) => {
+  // ---- the music in [a, b): who plays the lead, a second line, drums, bass; silence
+  const playing = (k, a, b) => {
+    const list = notesOf(k) || hitsOf(HIT_OF[k]), beats = Math.max(1, (b - a) / B);
+    const n = count(list, a, b) / beats, lv = stems.has(k) ? meanE(LEVEL_OF[k], a, b) : 0;
+    return { v: 0.6 * Math.min(1, n) + 0.8 * lv, on: !!(list || stems.has(k)) && (n >= 0.12 || lv >= 0.06) };
+  };
+  const features = (a, b, tier) => {
+    const mel = MELODY.map(k => ({ k, ...playing(k, a, b) })).filter(x => x.on).sort((x, y) => y.v * (y.k === "vocals" ? 1.4 : 1) - x.v * (x.k === "vocals" ? 1.4 : 1));
     const beats = Math.max(1, (b - a) / B);
-    if (role === "kick" || role === "snare" || role === "high") {
-      const ev = role === "kick" ? ["kick"] : role === "snare" ? ["snare", "hat"] : ["hat"];
-      const known = ev.some(hasHits);
-      const rate = ev.reduce((s, k) => s + count(hits[k], a, b), 0) / beats / ev.length;
-      const lv = hasEnergy ? meanE(LEVEL_OF[role], a, b) : 0.5;
-      return { v: known ? 0.5 * Math.min(1, rate) + 0.5 * lv : lv, rest: known ? rate < 0.12 : hasEnergy && lv < 0.04 };
+    const drumHits = (count(hits.kick, a, b) + count(hits.snare, a, b)) / beats;
+    const drums = hitsOf("kick") || hitsOf("snare") ? drumHits >= 0.2 : stems.has("drums") ? meanE("drums", a, b) >= 0.06 : grid && tier !== "low";
+    const bass = notesOf("bass") || hitsOf("bassnote") || stems.has("bass") ? playing("bass", a, b).on : hasEnergy ? tier !== "low" && meanE("bass", a, b) > 0.25 : tier !== "low";
+    const lv = hasEnergy ? meanE("level", a, b) : 0.5;
+    const rest = !mel.length && !drums && !bass && (hasEnergy ? lv < 0.05 : knowsParts);
+    return { lead: mel[0]?.k || null, second: mel[1]?.k || null, drums, bass, rest };
+  };
+  // a vocal entrance in [a, b): the first sung note after a bar or more of silence (the spotlight moves there)
+  const vocalTimes = notesOf("vocals")?.map(n => n[0]) || hitsOf("vocal") || [];
+  const entrance = (a, b) => {
+    for (let i = 0; i < vocalTimes.length; i++) {
+      const t = vocalTimes[i];
+      if (t < a + BAR) continue;
+      if (t > b - BAR) break;
+      if (!i || t - vocalTimes[i - 1] >= BAR) return snapBar(t);
     }
-    if (role === "lead") { const lv = hasEnergy ? meanE("level", a, b) : 0.5; return { v: lv, rest: hasEnergy && lv < 0.03 }; }
-    const lv = meanE(LEVEL_OF[role], a, b);
-    const notes = role === "drums" ? count(hits.kick, a, b) + count(hits.snare, a, b) : hasNotes(role) ? count(tl.notes[role], a, b) : count(hits[NOTE_HITS[role]], a, b);
-    const rate = notes / beats;
-    return { v: 0.7 * lv + 0.3 * Math.min(1, rate), rest: lv < 0.05 && rate < 0.1 };
+    return null;
   };
 
-  // ---- the looks
-  const SUPPORT = { low: 110, mid: 140, high: 170 };
-  const chordBase = (pal, tier) => ({ fx: "chord", col: pal.slice(0, 8), floor: tier === "low" ? 14 : tier === "mid" ? 18 : 22, fade: 300 });
-  const rotC = (cs, k) => cs.map((_, i) => cs[(i + k) % cs.length]);
-  // the instrument's own layers (the note-level timing lives in these)
-  const voice = (role, tier, sig, cols) => {
-    const c = i => [cols[i % cols.length]];
-    switch (role) {
-      case "vocals": return hasNotes("vocals")
-        ? [{ fx: "notes", src: "vocals", col: cols, width: sig.width + (tier === "high" ? 6 : 0), decay: tier === "low" ? 700 : 450, pitchColor: sig.pitchColor }]
-        : [{ fx: "glow", src: "vocals", col: cols, amount: 100, floor: 0, release: 300 }, ...(hasHits("vocal") ? [{ fx: "hits", src: "vocal", style: "sparkle", col: c(1), decay: 300, amount: 60 }] : [])];
-      case "bass": return sig.bassNotes && hasNotes("bass")
-        ? [{ fx: "notes", src: "bass", col: cols, width: 36, decay: 260, pitchColor: 0 }, { fx: "hits", src: on("bassnote", "beat"), style: "fill", col: c(1), decay: 160, amount: 35 }]
-        : [{ fx: "glow", src: "bassline", col: cols, amount: 100, floor: 0, release: 250 }, { fx: "hits", src: on("bassnote", "beat"), style: "fill", col: c(1), decay: 200, amount: 100 }];
-      case "drums": return [
-        { fx: "hits", src: on("kick"), style: "fill", col: c(0), decay: tier === "low" ? 300 : 220, amount: tier === "low" ? 50 : 100 },
-        ...(tier !== "low" ? [{ fx: "hits", src: on("snare", "half"), style: sig.snare, col: c(1), decay: 320, amount: 100 }] : []),
-        ...(hasHits("hat") ? [{ fx: "hits", src: "hat", style: "sparkle", col: c(2), decay: 140, amount: tier === "high" ? 60 : 35 }] : []),
-      ];
-      case "lead": return tier === "low"
-        ? [{ fx: "wave", src: "level", col: cols, every: 16, amount: 80, floor: 0 }]
-        : [sig.leadLook === "level" ? { fx: "level", src: "level", col: cols, mirror: 1, gain: 150 } : { fx: "wave", src: "level", col: cols, every: 8, amount: 90, floor: 0 },
-          ...(n === 1 ? [{ fx: "hits", src: on("kick"), style: "fill", col: c(1), decay: 200, amount: 60 }] : [{ fx: "sparkle", src: "treble", col: c(2), density: tier === "high" ? 45 : 25, decay: 220 }])];
-      case "kick": return [{ fx: "hits", src: on("kick"), style: "fill", col: c(0), decay: 260, amount: 100 }, ...(tier !== "low" ? [{ fx: "hits", src: "bar", style: "ripple", col: c(1), decay: 900, amount: 70 }] : [])];
-      case "snare": return [{ fx: "hits", src: on("snare", "half"), style: sig.snare, col: c(0), decay: 320, amount: 100 }, ...(hasHits("hat") ? [{ fx: "hits", src: "hat", style: "sparkle", col: c(1), decay: 130, amount: 45 }] : [])];
-      case "high": return [{ fx: "sparkle", src: "treble", col: cols, density: tier === "high" ? 60 : 40, decay: 260 }];
-      default: return hasNotes(role)   // guitar, piano, other: the melody
-        ? [{ fx: "notes", src: role, col: cols, width: Math.max(6, sig.width - 4), decay: tier === "low" ? 900 : 600, pitchColor: 1 - sig.pitchColor }]
-        : [{ fx: "glow", src: LEVEL_OF[role], col: cols, amount: 100, floor: 0, release: 400 }, ...(hasHits(role) ? [{ fx: "hits", src: role, style: "sparkle", col: [cols[1 % cols.length]], decay: 260, amount: 50 }] : [])];
-    }
+  // ---- the looks: layers of Glowsmith's own effects (≤ 4 per cue)
+  const look = layers => { const ls = layers.filter(Boolean).slice(0, 4); return { gs: ls.length === 1 ? ls[0] : { fx: "stack", layers: ls } }; };
+  const c1 = (cols, i) => [cols[i % cols.length]];
+  const leadLayers = (lead, tier, sig, cols, u) => {
+    const width = clamp(Math.round(sig.width + (1 - u.size) * 18 + (tier === "high" ? 6 : 0)), 4, 60);
+    // the notes over a steady base (the chords' colors): each note's attack stands out, and the prop reads as lit
+    if (lead && notesOf(lead)) return [
+      { fx: "notes", src: lead, col: cols, width, decay: tier === "low" ? 800 : 450, pitchColor: sig.pitchColor },
+      chords ? { fx: "chord", col: cols, floor: tier === "low" ? 20 : 28, fade: 300 } : { fx: "glow", src: "level", col: c1(cols, 1), amount: 40, floor: 10, release: 800 },
+    ];
+    if (lead) return [
+      { fx: "glow", src: stems.has(lead) ? LEVEL_OF[lead] : "level", col: cols, amount: 90, floor: 14, release: 350 },
+      hitsOf(HIT_OF[lead]) ? { fx: "hits", src: HIT_OF[lead], style: "sparkle", col: c1(cols, 1), decay: 300, amount: 60 } : null,
+    ];
+    // the mix: its loudness across the prop, sparkles on the highs
+    return tier === "low" ? [{ fx: "wave", src: "level", col: cols, every: 16, amount: 70, floor: 20 }]
+      : [sig.mixLook === "level" ? { fx: "level", src: "level", col: cols, mirror: 1, gain: 150 } : { fx: "wave", src: "level", col: cols, every: 8, amount: 80, floor: 20 },
+        hasEnergy ? { fx: "sparkle", src: "treble", col: c1(cols, 2), density: tier === "high" ? 45 : 25, decay: 220 } : null];
   };
-  const based = role => !!chords && !["drums", "bass", "kick"].includes(role);   // a dim chord-colored floor (only with the song's chords)
-  // Calm: no flashes (hits swell and fade, at most half the lights); the drop's impact without its white fill
-  const soft = l => style !== "calm" || l.fx !== "hits" ? l : { ...l, decay: Math.min(2000, l.decay * 2), amount: Math.min(l.amount ?? 100, l.style === "fill" ? 40 : 60) };
-  const look = layers => { const ls = layers.slice(0, 4).map(soft); return { gs: ls.length === 1 ? ls[0] : { fx: "stack", layers: ls } }; };
-  const lift = style === "party" ? 1 : 0;   // Party: each repeat grows a step sooner
+  const rhythmLayers = (tier, sig, cols) => {
+    const kick = ev("kick", "beat"), snare = ev("snare", "half");
+    const L = [
+      kick ? { fx: "hits", src: kick, style: "fill", col: c1(cols, 0), decay: Math.round((tier === "low" ? 300 : 220) * INT.decay), amount: tier === "low" ? Math.min(50, INT.kick) : INT.kick } : null,
+      tier !== "low" && snare ? (INT.snare ? { fx: "hits", src: snare, style: sig.snare, col: c1(cols, 1), decay: 320, amount: 100 } : { fx: "hits", src: snare, style: "sparkle", col: c1(cols, 1), decay: 500, amount: 50 }) : null,
+      hitsOf("hat") ? { fx: "hits", src: "hat", style: "sparkle", col: c1(cols, 2), decay: 140, amount: INT.hat } : null,
+    ].filter(Boolean);
+    return L.length ? L : [{ fx: "sparkle", src: "treble", col: cols, density: 40, decay: 260 }];
+  };
+  const bassLayers = (tier, cols) => notesOf("bass")
+    ? [{ fx: "notes", src: "bass", col: cols, width: 36, decay: 260, pitchColor: 0 },
+      ev("bassnote") ? { fx: "hits", src: "bassnote", style: "fill", col: c1(cols, 1), decay: 160, amount: INT.flash ? 35 : 20 } : null]
+    : stems.has("bass") ? [{ fx: "glow", src: "bassline", col: cols, amount: 100, floor: 0, release: 250 },
+      hitsOf("bassnote") ? { fx: "hits", src: "bassnote", style: "fill", col: c1(cols, 1), decay: 200, amount: INT.flash ? 60 : 30 } : null]
+    : [{ fx: "glow", src: hasEnergy ? "bass" : "level", col: cols, amount: 100, floor: 0, release: 250 },
+      ev("kick") ? { fx: "hits", src: "kick", style: "fill", col: c1(cols, 1), decay: 200, amount: INT.flash ? 40 : 25 } : null];
+  const secondLayers = (second, cols) => second && notesOf(second) ? [{ fx: "notes", src: second, col: cols, width: 10, decay: 700, pitchColor: 1 }]
+    : second && stems.has(second) ? [{ fx: "glow", src: LEVEL_OF[second], col: cols, amount: 100, floor: 0, release: 400 }]
+    : chords ? [{ fx: "chord", col: cols, floor: 60, fade: 300 }] : [{ fx: "wave", src: "level", col: cols, every: 16, amount: 60, floor: 10 }];
+  const floorLook = (tier, pal) => {
+    const base = chords ? { fx: "chord", col: pal.cols, floor: { low: 14, mid: 18, high: 26 }[tier], fade: 300 }
+      : { fx: "glow", src: "level", col: pal.cols, amount: 50, floor: 6, release: 600 };
+    const kick = ev("kick", "beat");
+    return { layers: [base, tier === "high" && INT.pulse && kick ? { fx: "hits", src: kick, style: "fill", col: [pal.cols[0]], decay: 200, amount: 30 }
+      : tier === "high" && hasEnergy ? { fx: "sparkle", src: "treble", col: [pal.accent], density: 15, decay: 300 } : null], bri: chords ? 255 : 70 };
+  };
 
   // ---- cues
   const cues = [];
-  const add = (lane, at, end, state, extra = {}) => {
-    const at0 = Math.round(at);
-    at = Math.round(Math.max(at, from)); end = Math.round(Math.min(end, to, tl.durationMs));
-    if (end - at < TL_LIMITS.minDurMs) return null;
-    const c = { id: id(), controllerId: lane, at, dur: end - at, state, bri: 255, beat: null, fadeIn: 0, fadeOut: 0, ...extra };
-    c.fadeIn = Math.min(c.fadeIn, Math.round(c.dur / 2)); c.fadeOut = Math.min(c.fadeOut, Math.round(c.dur / 2));
-    if (c.keys) for (const k of Object.keys(c.keys)) c.keys[k] = c.keys[k].map(p => [p[0] - (at - at0), p[1]]).filter(p => p[0] >= 0 && p[0] <= c.dur);   // started late (from): keys move with it
+  let seq = 0;
+  const id = () => "q_" + (seed % 1296).toString(36) + "d" + (seq++).toString(36);
+  const add = (lane, a, b, state, extra = {}) => {
+    a = Math.round(a); b = Math.round(Math.min(b, tl.durationMs));
+    if (b - a < TL_LIMITS.minDurMs) return null;
+    const c = { id: id(), controllerId: lane, at: a, dur: b - a, state, bri: 255, beat: null, fadeIn: 0, fadeOut: 0, ...extra };
+    if (c.keys) for (const k of Object.keys(c.keys)) c.keys[k] = c.keys[k].map(p => [clamp(Math.round(p[0]), 0, c.dur), p[1]]);   // whole ms, inside the cue
     cues.push(c);
     return c;
   };
-  const rep = new Map();   // group → how many times it has played
-  const songEnd = Math.min(tl.durationMs, to);
+  const songEnd = tl.durationMs;
+  const fades = (a, b) => ({ fadeIn: a <= 1 ? Math.min(Math.round(2 * BAR), Math.round((b - a) / 2)) : 0, fadeOut: b >= songEnd - 1 ? Math.min(Math.round(4 * BAR), Math.round((b - a) / 2)) : 0 });
 
+  // ---- casting
+  const last = new Map();   // unit id → the slot it last had the spotlight
+  let prevFocus = [], slotNo = 0, sup = [];   // sup: [{ role, id, age }]
+  const sizeTarget = { low: 0.15, mid: 0.5, high: 0.95 };
+  // big moments on the bigger half of the props, quiet ones on the smaller 60 %
+  const bySize = units.map(u => u.size).sort((a, b) => a - b), nU = bySize.length;
+  const fits = (u, tier) => tier === "high" ? u.size >= bySize[Math.floor((nU - 1) * 0.5)] - 1e-9 : tier === "low" ? u.size <= bySize[Math.ceil((nU - 1) * 0.6)] + 1e-9 : true;
+  // whose turn it is: the longer since a prop had the spotlight, the more it's due; never yet: more so as the song goes on
+  let progress = 0;
+  const recency = u => last.has(u.id) ? Math.min(1, (slotNo - last.get(u.id)) / Math.max(2, units.length)) : 1.6 + 1.5 * progress;
+  const focusScore = (u, tier, pc, held) => {
+    if (held.has(u.id) && units.length > 1) return -Infinity;
+    const near = prevFocus.some(p => byId.get(p) && overlaps(u, byId.get(p))) ? 0.7 : 0;
+    return 1.3 * (1 - Math.abs(u.size - sizeTarget[tier])) - (fits(u, tier) ? 0 : 3) + 2 * recency(u) + 0.9 * dist(u, pc) - near + 0.45 * rand();
+  };
+  const pickFocus = (tier, mode) => {
+    const pc = centre(prevFocus), held = new Set(prevFocus);
+    if (mode !== "solo") {
+      const scored = pairs.map(([a, b]) => ({ p: [a, b], s: (focusScore(a, tier, pc, held) + focusScore(b, tier, pc, held)) / 2 + 0.3 })).filter(x => x.s > -Infinity).sort((x, y) => y.s - x.s);
+      if (scored.length) return scored[0].p.map(u => u.id);
+    }
+    const best = units.map(u => ({ u, s: focusScore(u, tier, pc, held) })).filter(x => x.s > -Infinity).sort((x, y) => y.s - x.s)[0];
+    return [best ? best.u.id : units[0].id];
+  };
+  // a supporting part: drums on a mid-sized prop away from the spotlight, the bass low in the house
+  const pickSupport = (role, taken, pc) => {
+    const free = units.filter(u => !taken.some(t => overlaps(u, byId.get(t))));
+    if (!free.length) return null;
+    const keep = sup.find(x => x.role === role && x.age < MOV.hold && free.some(u => u.id === x.id) && !taken.includes(x.id));
+    if (keep) return keep.id;
+    const score = u => role === "bass" ? 1.2 * u.cy + 0.6 * (1 - Math.abs(u.size - 0.5)) + 0.5 * dist(u, pc) + 0.4 * rand()
+      : role === "second" ? 0.8 * (1 - Math.abs(u.size - 0.35)) + 0.8 * dist(u, pc) + 0.4 * rand()
+      : 1.0 * (1 - Math.abs(u.size - 0.6)) + 0.9 * dist(u, pc) + 0.4 * rand();
+    return free.map(u => ({ u, s: score(u) })).sort((a, b) => b.s - a.s)[0].u.id;
+  };
+  const supportRoles = (tier, f, nFocus, grow) => {
+    const roles = tier === "low"
+      ? [f.bass && "bass", f.drums && "rhythm", "second", "second"]
+      : tier === "mid" ? [f.drums && "rhythm", f.bass && "bass", f.second && "second", f.drums && "rhythm"]
+      : [...Array.from({ length: INT.high }, () => f.drums && "rhythm"), f.bass && "bass", f.second && "second"];
+    const want = tier === "low" ? INT.quiet - nFocus : tier === "mid" ? INT.mid - nFocus + grow : INT.high + 2 + grow;
+    return roles.filter(Boolean).slice(0, Math.max(0, want));
+  };
+
+  const cast = [];
+  const patterns = new Map();   // group → the casting of its first time, slot by slot
+  const reps = new Map();
   secs.forEach((s, si) => {
-    const r = rep.get(s.group) || 0; rep.set(s.group, r + 1);
-    if (s.end <= from || s.at >= to) return;
-    const sig = sigs[s.group], pal = sig.pal.cols, tier = s.tier;
-    const next = secs[si + 1];
-    // the build into the next drop: its last bars (a quarter of the section, 1-4 bars), then a beat of dark
-    const buildBars = next?.drop ? Math.max(1, Math.min(4, Math.floor((s.end - s.at) / BAR / 4))) : 0;
-    const buildAt = buildBars ? Math.max(s.at, s.end - buildBars * BAR) : s.end;
-    const startAt = s.drop ? s.at + 2 * B : s.at;   // after the drop's impact
-    // phrases: every 4 bars from the section's first bar line (the song's first phrase takes the pickup); a short tail joins the last
-    // the repeat's accent layer: on the song's accents when there are a few here (one per 8 bars), else on the bars
-    const accentSrc = count(hits.accent, s.at, s.end) >= (s.end - s.at) / BAR / 8 ? "accent" : "bar";
-    const anchor = si === 0 ? ((bar0 % BAR) + BAR) % BAR : s.at;
+    const r = reps.get(s.group) || 0; reps.set(s.group, r + 1);
+    const sig = sigs[s.group], pal = palOf(s), tier = s.tier, next = secs[si + 1];
+    // the build into the next drop (its last 1-4 bars), then a beat of dark
+    const buildBars = next?.drop && grid ? clamp(Math.floor((s.end - s.at) / BAR / 4), 1, 4) : 0;
+    const dark = next?.drop ? s.end - B : s.end;
+    const buildAt = buildBars ? Math.max(s.at, s.end - buildBars * BAR) : dark;
+    // a drum fill into a new (not dropping) section: the last bar runs across the house
+    const fillAt = (() => {
+      if (!next || next.drop || buildBars || !INT.fills || !grid || s.end - s.at < 3 * BAR) return null;
+      const t = s.end - BAR, perBar = (count(hits.kick, s.at, t) + count(hits.snare, s.at, t)) / Math.max(1, (t - s.at) / BAR);
+      const inFill = count(hits.kick, t, s.end) + count(hits.snare, t, s.end) + count(hits.hat, t, s.end) / 4;
+      const busy = perBar > 0 && inFill >= 1.4 * perBar, accent = count(hits.accent, t - B, s.end + B) > 0;
+      return (busy || accent || (hasEnergy && next.energy - s.energy > 0.08)) && (tier !== "low" || next.tier !== "low") ? t : null;
+    })();
+    const startAt = s.drop ? s.at + 2 * B : s.at;
+    const endAt = Math.min(buildAt, fillAt ?? Infinity, dark);
+    // slots: every MOV.bars bars from the section's first bar (the song's first takes the pickup); a short tail joins the last
+    const len = MOV.bars * BAR, anchor = si === 0 ? ((bar0 % BAR) + BAR) % BAR : s.at;
     const bounds = [startAt];
-    for (let t = anchor + 4 * BAR; t < buildAt - 2 * BAR + 1; t += 4 * BAR) if (t > startAt + BAR) bounds.push(t);
-    bounds.push(buildAt);
+    for (let t = anchor + len; t < endAt - Math.min(2 * BAR, len / 2) + 1; t += len) if (t > startAt + BAR - 1) bounds.push(t);
+    bounds.push(endAt);
+    const slots = [];
     for (let k = 0; k < bounds.length - 1; k++) {
       const a = bounds[k], b = bounds[k + 1];
       if (b - a < B) continue;
-      // who plays: rested when silent; the busiest leads; quiet parts light fewer controllers
-      const act = roles.map((role, li) => ({ li, role, ...activity(role, a, b) }));
-      const live = act.filter(x => !x.rest).sort((x, y) => y.v * WEIGHT[y.role] - x.v * WEIGHT[x.role] || x.li - y.li);
-      const lit = live.slice(0, tier === "low" ? Math.max(1, Math.ceil(n / 2)) : tier === "mid" ? Math.max(1, Math.ceil(n * 0.75)) : n);
-      if (!lit.length && si === 0 && k === 0) lit.push(act[0]);   // the song opens on something
-      const first = a <= 1 && si === 0, last = b >= songEnd - 1 && si === secs.length - 1;
-      for (const x of lit) {
-        const focal = x === lit[0];
-        const cols = rotC(pal, x.li + sig.rot + k);   // a new turn of the colors each phrase (the same in every repeat)
-        const esc = [];
-        if (tier !== "low" && r + lift >= 1) esc.push({ fx: "hits", src: accentSrc, style: "sparkle", col: [impactColor], decay: 500, amount: 70 });
-        if (tier !== "low" && r + lift >= 2) esc.push({ fx: "sweep", axis: "x", every: 4, style: sig.sweep, width: 16, tail: 40, col: pal.slice(0, 8) });
-        const v = voice(x.role, tier, sig, cols);
-        // at most 4 layers: the instrument's own first, then the newest growth, then the chord floor
-        const layers = [...v, ...esc.reverse(), ...(based(x.role) ? [chordBase(pal, tier)] : [])];
-        const bri = focal ? 255 : Math.min(230, SUPPORT[tier] + (r + lift >= 2 ? 30 : 0));
-        const len = b - a;
-        add(lanes[x.li].id, a, b, look(layers), { bri, ...csetOf(sig.pal.set),
-          fadeIn: first ? Math.min(Math.round(2 * BAR), Math.round(len / 2)) : 0,
-          fadeOut: last ? Math.min(Math.round(4 * BAR), Math.round(len / 2)) : 0 });
-      }
+      const e = entrance(a, b);
+      if (e !== null && e - a >= BAR && b - e >= BAR) slots.push([a, e], [e, b]); else slots.push([a, b]);
     }
-    // the build: sweeps across the house, every 4 → 2 → 1 beats, brighter and brighter; the last beat dark
-    if (buildBars && n) {
-      const npal = sigs[next.group].pal, stages = [4, 4, 2, 1].slice(4 - buildBars), dark = s.end - B;
+    const pattern = r ? patterns.get(s.group) || [] : [];
+    if (!r) patterns.set(s.group, pattern);
+    const accentSrc = count(hits.accent, s.at, s.end) >= (s.end - s.at) / BAR / 8 ? "accent" : grid ? "bar" : null;
+    const grow = r && tier !== "low" ? 1 : 0;
+    let swapped = false;
+    slots.forEach(([a, b], k) => {
+      progress = a / tl.durationMs;
+      const f = features(a, b, tier);
+      if (f.rest && !(si === 0 && k === 0)) { cast.push({ at: a, end: b, tier, mode: "rest", focus: [], lit: [], echo: !!r }); if (!r) pattern[k] = null; return; }
+      // the spotlight: echo the first time's (moved to its mirror image if it would stay put), or cast anew
+      const echo = r ? pattern[k] : null;
+      let mode, focus;
+      if (echo) {
+        mode = echo.mode;
+        focus = echo.focus.map(fid => {
+          if (!prevFocus.includes(fid)) return fid;
+          const m = byId.get(fid)?.mirror;
+          return m && !prevFocus.includes(m) ? m : null;
+        });
+        if (focus.some(x => !x)) { mode = "solo"; focus = pickFocus(tier, "solo"); }
+        // a prop that hasn't had the spotlight yet takes one of the echo's (once a section, not its opening): alike, not identical
+        const due = units.filter(u => !last.has(u.id) && fits(u, tier) && !prevFocus.includes(u.id));
+        if (due.length && mode === "solo" && !swapped && (k > 0 || slots.length === 1)) {
+          const was = byId.get(focus[0]), u = due.sort((x, y) => Math.abs(x.size - was.size) - Math.abs(y.size - was.size) || x.cx - y.cx)[0];
+          if (Math.abs(u.size - was.size) <= 0.3) { focus = [u.id]; swapped = true; }
+        }
+      } else {
+        mode = tier === "high" && pairs.length && rand() < INT.pair ? "pair" : tier === "mid" && pairs.length && f.lead && rand() < 0.35 ? "call" : "solo";
+        focus = pickFocus(tier, mode);
+        if (focus.length < 2) mode = "solo";
+      }
+      for (const x of focus) last.set(x, slotNo);
+      // the supporting parts (kept a while: the eye follows the spotlight, not every prop changing)
+      const roles = supportRoles(tier, f, focus.length, grow);
+      const taken = focus.slice(), pc = centre(focus), mine = [];
+      const want = echo ? [...(echo.sup || []).filter(x => roles.includes(x.role)), ...roles.slice((echo.sup || []).length).map(role => ({ role }))] : roles.map(role => ({ role }));
+      for (const w of want) {
+        const uid = w.id && !taken.some(t => overlaps(byId.get(w.id), byId.get(t))) ? w.id : pickSupport(w.role, taken, pc);
+        if (!uid) continue;
+        taken.push(uid);
+        mine.push({ role: w.role, id: uid, age: (sup.find(x => x.id === uid && x.role === w.role)?.age ?? -1) + 1 });
+      }
+      sup = mine;
+      if (!r) pattern[k] = { mode, focus: focus.slice(), sup: mine.map(({ role, id }) => ({ role, id })) };
+      const fd = fades(a, b), cs = csetOf(pal);
+      // the spotlight: the lead (a call and response trades it bar by bar)
+      const growth = [
+        r >= 1 && tier !== "low" && INT.accents && accentSrc ? { fx: "hits", src: accentSrc, style: "sparkle", col: [pal.accent], decay: 500, amount: 70 } : null,
+        r >= 2 && tier !== "low" ? { fx: "sweep", axis: "x", every: 4, style: sig.sweep, width: 16, tail: 40, col: pal.cols.slice(0, 8) } : null,
+      ].filter(Boolean);
+      focus.forEach((fid, j) => {
+        const u = byId.get(fid), cols = rotC(pal.cols, sig.rot + k + j * 2);
+        const lead = leadLayers(f.lead, tier, sig, cols, u);
+        const extra = { ...cs, ...fd };
+        if (mode === "call") {
+          const on = (j === 0) === sig.callFirst, keys = [];
+          for (let t = 0, n = 0; t < b - a - 1 && keys.length < 60; t += BAR, n++) { const v = (n % 2 === 0) === on ? 255 : 40; keys.push([Math.round(t), v], [Math.round(Math.min(b - a, t + BAR) - 1), v]); }
+          extra.keys = { bri: keys };
+        }
+        add(fid, a, b, look([...lead.slice(0, 4 - growth.length), ...growth]), extra);
+      });
+      for (const x of mine) {
+        const u = byId.get(x.id), cols = rotC(pal.cols, sig.rot + (x.role === "bass" ? 2 : x.role === "second" ? 3 : 1));
+        const layers = x.role === "bass" ? bassLayers(tier, cols) : x.role === "second" ? secondLayers(f.second, cols) : rhythmLayers(tier, sig, cols);
+        add(u.id, a, b, look(layers), { bri: Math.round(SUPPORT[tier] * INT.support), ...cs, ...fd });
+      }
+      // the floor under it all: dim chord colors on the controllers' lanes (a prop's own cue wins on its LEDs)
+      const litCtl = new Set([...focus, ...mine.map(x => x.id)].map(x => byId.get(x).ctl));
+      const floors = tier === "high" ? ctlIds : tier === "mid" ? (Math.min(2, INT.floorsMid + grow) === 2 ? ctlIds : INT.floorsMid + grow >= 1 ? ctlIds.filter(c => litCtl.has(c)) : []) : [];
+      const fl = floorLook(tier, pal);
+      for (const ctl of floors) if (!taken.includes(ctl)) add(ctl, a, b, look(fl.layers), { bri: fl.bri, ...cs, ...fd });
+      cast.push({ at: Math.round(a), end: Math.round(b), tier, mode, focus: focus.slice(), lit: taken.slice(), echo: !!r, floors: floors.filter(c => !taken.includes(c)), lead: f.lead, parts: mine.map(x => x.role) });
+      prevFocus = focus; slotNo++;
+    });
+
+    // a drum fill: a sweep across the house on every beat
+    if (fillAt !== null) {
+      add(ALL_LANE, fillAt, s.end, look([{ fx: "sweep", axis: "x", every: 1, style: "forward", width: 26, tail: 55, col: pal.cols.slice(0, 8) },
+        ev("snare", "half") ? { fx: "hits", src: ev("snare", "half"), style: "fill", col: [pal.accent], decay: 160, amount: 35 } : null]), csetOf(pal));
+      cast.push({ at: Math.round(fillAt), end: Math.round(s.end), tier, mode: "fill", focus: [], lit: [ALL_LANE], echo: !!r });
+    }
+    // the build: sweeps across the house every 4 → 2 → 1 beats, brighter and brighter; then a beat of dark
+    if (buildBars) {
+      const npal = palOf(next), stages = [4, 4, 2, 1].slice(4 - buildBars);
       const keyAt = t => Math.round(100 + 155 * (t - buildAt) / Math.max(1, dark - buildAt));
       for (let k = 0; k < stages.length;) {
         let j = k; while (j + 1 < stages.length && stages[j + 1] === stages[k]) j++;
         const a = buildAt + k * BAR, b = Math.min(dark, buildAt + (j + 1) * BAR), every = stages[k];
         if (b - a >= B / 2) add(ALL_LANE, a, b, look([
           { fx: "sweep", axis: "x", every, style: "forward", width: every === 1 ? 30 : 22, tail: 60, col: npal.cols.slice(0, 8) },
-          { fx: "hits", src: every === 1 ? "half" : on("snare"), style: "fill", col: [npal.cols[1 % npal.cols.length]], decay: every === 1 ? 110 : 180, amount: every === 1 ? 45 : 30 },
-        ]), { keys: { bri: [[0, keyAt(a)], [Math.round(b - a), keyAt(b)]] }, ...csetOf(npal.set) });
+          INT.flash ? { fx: "hits", src: every === 1 ? "half" : ev("snare", "half"), style: "fill", col: c1(npal.cols, 1), decay: every === 1 ? 110 : 180, amount: every === 1 ? 45 : 30 } : null,
+        ]), { keys: { bri: [[0, keyAt(a)], [Math.round(b - a), keyAt(b)]] }, ...csetOf(npal) });
         k = j + 1;
       }
+      cast.push({ at: Math.round(buildAt), end: Math.round(dark), tier, mode: "build", focus: [], lit: [ALL_LANE], echo: !!r });
     }
-    // the drop: an impact from the middle of the house out, on every controller at once
+    // the drop: an impact from the middle of the house out, everything at once
     if (s.drop) {
-      add(ALL_LANE, s.at, s.at + 2 * B, look(sig.impact === "out" || style === "calm"
-        ? [...(style === "calm" ? [] : [{ fx: "hits", src: "bar", style: "fill", col: [impactColor], decay: 700, amount: 100 }]), { fx: "sweep", axis: "radial", style: "out", every: 2, width: 40, tail: 70, col: pal.slice(0, 8) }]
-        : [{ fx: "hits", src: "bar", style: "ripple", axis: "radial", col: [impactColor], decay: 1000, amount: 100 }, { fx: "hits", src: "bar", style: "fill", col: [pal[0]], decay: 450, amount: 100 }]),
-      { ...csetOf(style === "calm" ? sig.pal.set : impactSet || sig.pal.set), _impact: true });
+      add(ALL_LANE, s.at, s.at + 2 * B, look(sig.impact === "out" || !INT.flash || !grid
+        ? [INT.flash && grid ? { fx: "hits", src: "bar", style: "fill", col: [impact.col], decay: 700, amount: 100 } : null, { fx: "sweep", axis: "radial", style: "out", every: 2, width: 40, tail: 70, col: pal.cols.slice(0, 8) }]
+        : [{ fx: "hits", src: "bar", style: "ripple", axis: "radial", col: [impact.col], decay: 1000, amount: 100 }, { fx: "hits", src: "bar", style: "fill", col: [pal.cols[0]], decay: 450, amount: 100 }]),
+      { ...csetOf(INT.flash && grid && impact.set ? { set: impact.set } : pal), _impact: true });
+      cast.push({ at: Math.round(s.at), end: Math.round(s.at + 2 * B), tier, mode: "drop", focus: [], lit: [ALL_LANE], echo: !!r });
     }
   });
 
-  // ---- clean-up: no cue shorter than a beat (impacts aside), alike neighbours merged, within the limits
-  const out = mergeCues(cues.filter(c => c._impact || c.dur >= B - 1 || c.controllerId === ALL_LANE));
-  for (const c of out) delete c._impact;
+  // ---- clean-up: within [from, to), no cue shorter than a beat (impacts aside), alike neighbours merged
+  const kept = [];
+  for (const c of cues) {
+    const a = Math.max(c.at, from), b = Math.min(c.at + c.dur, to);
+    if (b - a < (c._impact || c.controllerId === ALL_LANE ? TL_LIMITS.minDurMs : B - 1)) continue;
+    kept.push(clip(c, a, b));
+  }
+  const out = mergeCues(kept);
+  for (const c of out) {
+    delete c._impact;
+    c.fadeIn = Math.min(c.fadeIn, Math.floor(c.dur / 2)); c.fadeOut = Math.min(c.fadeOut, Math.floor(c.dur / 2));
+  }
   out.sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1));
   if (out.length > TL_LIMITS.cues) out.length = TL_LIMITS.cues;
-  const partOf = role => role === "lead" || !(role in NOTE_HITS || role === "drums") ? "song" : role;
-  return { cues: out, sections: secs.map(({ at, end, name, tier, group }) => ({ at: Math.round(at), end: Math.round(end), name, tier, group })),
-    parts: Object.fromEntries(lanes.map((l, i) => [l.id, partOf(roles[i])])) };
+  return {
+    cues: out,
+    sections: secs.map(({ at, end, name, tier, group, drop }) => ({ at: Math.round(at), end: Math.round(end), name, tier, group, drop })),
+    cast: cast.filter(x => x.end > from && x.at < to).sort((a, b) => a.at - b.at),
+    stage: units.map(({ id, ctl, kind, leds, size, cx, cy, mirror }) => ({ id, controllerId: ctl, kind, leds, size, cx, cy, mirror })),
+  };
+}
+
+// a cue cut to [a, b): its keys move with its start (the value at the cut is kept)
+function clip(c, a, b) {
+  if (a === c.at && b === c.at + c.dur) return c;
+  const shift = a - c.at, x = { ...c, at: a, dur: b - a };
+  if (shift) x.fadeIn = 0;
+  if (b < c.at + c.dur) x.fadeOut = 0;
+  if (c.keys) {
+    x.keys = {};
+    for (const [k, list] of Object.entries(c.keys)) {
+      const inside = list.filter(p => p[0] > shift && p[0] < shift + x.dur).map(p => [p[0] - shift, p[1]]);
+      x.keys[k] = [[0, keyValue(list, shift)], ...inside, [x.dur, keyValue(list, shift + x.dur)]].map(p => [Math.round(p[0]), typeof p[1] === "number" ? Math.round(p[1]) : p[1]]);
+    }
+  }
+  return x;
+}
+
+/**
+ * The stage: every prop of the show's controllers (tl.props), and each controller without props as one, with
+ * where it is (propInfo), its size (0-1: LEDs and extent against the biggest) and its mirror image (similar
+ * height and size, the other side of the house: call and response, symmetric moments).
+ */
+function stageOf(tl, outputs, positions) {
+  const leds = new Map(outputs.map(o => [o.controllerId, o.leds]));
+  const props = (tl.props || []).filter(p => leds.has(p.controllerId) && Array.isArray(p.ranges) && p.ranges.some(([a, b]) => a < leds.get(p.controllerId) && b > a));
+  const withProps = new Set(props.map(p => p.controllerId));
+  const lone = outputs.filter(o => !withProps.has(o.controllerId)).map(o => ({ id: o.controllerId, controllerId: o.controllerId, ranges: [[0, o.leds]], kind: "controller" }));
+  const all = [...props.map(p => ({ ...p, ranges: p.ranges.map(([a, b]) => [a, Math.min(b, leds.get(p.controllerId))]).filter(([a, b]) => b > a) })), ...lone];
+  const info = propInfo(all, positions);
+  const AX = clamp(positions?.aspect || 1, 1, 2.5);
+  const units = all.map((p, i) => ({ id: p.id, ctl: p.controllerId, kind: p.kind, ranges: p.ranges, leds: info[i].leds, cx: info[i].cx, cy: info[i].cy, ext: Math.hypot(info[i].w * AX, info[i].h), mirror: null }));
+  const maxL = Math.max(1, ...units.map(u => u.leds)), maxE = Math.max(0, ...units.map(u => u.ext));
+  for (const u of units) u.size = maxE > 0 ? 0.5 * u.leds / maxL + 0.5 * u.ext / maxE : u.leds / maxL;
+  // mirrored pairs, best first: similar height, mirrored across the middle, alike in size, not the same LEDs
+  const cand = [];
+  for (const a of units) for (const b of units) {
+    if (a.cx >= 0.45 || b.cx <= 0.55 || (a.ctl === b.ctl && a.ranges.some(([x, y]) => b.ranges.some(([p, q]) => x < q && p < y)))) continue;
+    const dy = Math.abs(a.cy - b.cy), dx = Math.abs(a.cx + b.cx - 1), ratio = Math.min(a.size, b.size) / Math.max(a.size, b.size, 1e-6);
+    if (dy < 0.15 && dx < 0.2 && ratio > 0.35) cand.push({ a, b, err: dy + dx + 0.3 * (1 - ratio) + (a.kind === b.kind ? 0 : 0.1) });
+  }
+  cand.sort((x, y) => x.err - y.err);
+  for (const { a, b } of cand) if (!a.mirror && !b.mirror) { a.mirror = b.id; b.mirror = a.id; }
+  return units;
 }
 
 // one cue for neighbours on a lane that look the same (back to back, no fades or keys between them)

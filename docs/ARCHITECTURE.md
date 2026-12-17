@@ -1105,54 +1105,39 @@ Cue = { …, controllerId: controller id | prop id | group id | "all",
   song doesn't have yet disabled, with why, and "Separate the instruments" right
   there), its style, its axis, its sliders, up to 8 colors or a color set, and
   layers as collapsible cards (reorder, remove, ≤ 4).
-- **Auto-build** (`www/js/show-autobuild.js`, pure and seeded: *Try another*
-  = undo + the next seed). **Produced** (the default; needs the beat grid) is
-  made of Glowsmith's own effects: one cue per controller per 4-bar phrase, a
-  stack that plays that controller's instrument note by note (`notes` for vocals
-  and melody, `hits` on kick/snare/hat for the drums, a `glow` and hits on its
-  notes for the bass) over a dim `chord` floor; without separated instruments,
-  roles from the mix by size (lead on the loudness, kick, snare/hat, treble).
-  Per phrase the busiest instrument is the focal light, the others lower,
-  silent ones rest dark, quiet parts light fewer controllers. Sections alike in
-  chords, loudness, instruments and name share one seeded recipe and colors
-  (`groupSections`) and grow on each repeat (an accent sparkle, then a sweep
-  across the house). Before a drop the "all" lane sweeps across the house every
-  4, 2, then 1 beats with a rising brightness key, its last beat is dark, and the
-  drop opens with a radial impact (controller lanes empty meanwhile). Fades in
-  and out; cues merged, at least a beat long: a few dozen cues. Building it
-  separates the instruments first when the song isn't (or was before notes were
-  kept), and goes on from the mix if it can't. `test/studio/show-quality.js`
-  measures a show from its rendered pixels (notes and hits that light up,
-  loudness correlation, changes per minute, rest, how alike repeats look). The
-  older feels: **Synced** (the default; needs the
-  beat grid) works bar by bar like a hand-made sequence: quiet parts a calm look
-  per phrase (twinkles following the treble); middle parts take turns per
-  phrase between call and response (the two halves of the controllers trade
-  every bar, pulsing on the kick), beat-exact wipes (WLED's Percent effect with
-  Intensity keyframed 0 → 100 → 200 within each beat: it fills, then empties;
-  mirrored lane by lane; Color 1 keyed per beat, equal-time keys make jumps), and
-  a chase on the snare; the 4 bars before a drop build (a chase per beat, per
-  half beat, then a fill rising over the bar with flashes); the drop's first
-  beat is a white impact on every controller; loud parts cycle flashes on the
-  kick (brightness on the bass), half-beat wipes, a chase on the kick, sparkles
-  on the treble with flashes on the snare, with a fast fill closing each
-  phrase; the song's accents cut in a white flash. More than 8 controllers: the
-  per-controller patterns go on the "all" lane. **Relaxed**, per section by loudness tier (names like Chorus /
-  Intro decide first): quiet → one calm look per controller (fading in at the
-  song's start, out at its end); middle → a look per 8 bars, the same effect on
-  every controller in turn-taking colors, mostly a pulse; loud → a look per 4
-  bars with flashes, color steps or a chase on "all", brightness following the
-  bass; a Build ramps speed and brightness up (keys). Styles (Classic, Calm,
-  Party, Chase) pick the effects, colors and palettes. **Color sets** (`sets`:
-  the Forge's, chosen in the dialog, remembered per show in localStorage
-  `glowsmith:buildSets:<showId>`) replace the style's colors: three-color turns
-  of each set, interleaved so each section takes the next set; palette effects
-  get `* Colors Only` / `* Color Gradient` (or `* Color 1` / `* Colors 1&2`),
-  "yours" effects the Default palette; effects with built-in colors are left
-  out; the impacts take the sets' brightest color; Band's vocals don't take the
-  singer's pitch as a color; every cue keeps the set of its first color
-  (`cset`). Scope:
-  the song or one section; replace the cues there, or keep them and fill around.
+- **Auto-build, the Director** (`www/js/show-autobuild.js`, pure, seeded: *Try
+  another* = undo + the next seed): `autoBuild({ tl, outputs, positions, options,
+  sets, from, to })` produces a show of Glowsmith's own effects on the show's
+  props (each run and section; a controller without props is one). It reads the
+  music as features: rhythm (kick, snare, hats), bass line, lead melody (the
+  vocals' notes, else the busiest melodic instrument), a second line, chords and
+  loudness; from the separated instruments when there are any, else the mix. It
+  casts slot by slot (4 bars; 8 or 2 by *Movement*; split at a vocal entrance):
+  one prop, or a mirrored pair (similar height and size, opposite sides), has
+  the spotlight and plays the lead; the spotlight never stays two slots in a row
+  and goes to the prop whose turn it is, far from the last one, big props for
+  loud parts and small for quiet. Other props carry the drums, the bass or a
+  second line. Quiet parts light 1-3 props (*Intensity*), the rest dark; loud
+  parts light everything over a dim chord-colored floor on each controller's
+  lane. A run and its own sections are never cast together. Before a drop the
+  "all" lane sweeps across the house every 4, 2, 1 beats, brighter; the beat
+  before it is dark; the drop opens with a radial impact. A drum fill into a new
+  section sweeps across the house on every beat. Sections alike in chords,
+  loudness, instruments and name (`groupSections`) echo the first one's casting
+  and grow each time (more props, an accent layer, a sweep). Options
+  (`PRODUCE_OPTIONS`): Intensity (Calm / Balanced / Wild), Movement (Steady /
+  Lively / Restless), Colors (from the song: a palette family per seed, cool
+  quiet parts, warm verses, bright choruses, floors following the chords; or my
+  color sets: only their colors, sections taking turns, `cset` kept). The
+  editor's *Produce the show* dialog (options per show in
+  `glowsmith:produce:<id>`, sets in `glowsmith:buildSets:<id>`, chosen with the
+  color-set dialog's multi-select mode) separates the song first when needed (and
+  goes on from the mix if it can't), scopes the song or one section, and replaces
+  the cues there on every lane or keeps yours, skipping new cues that would light
+  the same LEDs. `test/studio/show-quality.js` measures a show from its rendered
+  pixels: notes and hits that light up, loudness correlation, rests, alike
+  repeats, per-prop dark/lit, and the spotlight (moves per minute, props
+  featured, longest hold).
 - **Preview** (strips, or **House**: the dashboard's Layout view itself,
   `createLayoutView(el, { frames: "external" })` in `www/js/layout-view.js`: the
   same arrangement (view `main`), card, labels and Edit, and its ~30 fps redraw

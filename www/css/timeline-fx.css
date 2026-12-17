@@ -1,8 +1,11 @@
 /* The timeline editor's music effects (Glowsmith's own, music-fx.js): their rows in the effect
-   picker, and their settings and layers in the cue inspector. */
+   picker, their settings and layers in the cue inspector, and the "Produce the show" dialog. */
 
 /* ---------- the effect picker */
-.tle-pick-intro { margin: 4px 6px 6px; }
+/* color sets, several at once (auto-build): a check per picked set */
+.tle-pick-check { display: grid; place-items: center; flex: none; width: 16px; height: 16px; border: 1px solid var(--line); border-radius: 4px; color: var(--accent-fg, var(--accent)); }
+.tle-pick-multi[aria-selected="true"] .tle-pick-check { border-color: var(--accent); background: var(--accent-soft, var(--panel-3)); }
+.tle-pick-more { margin-left: auto; margin-right: var(--s2); }
 .tle-pick-gs .nm { display: grid; gap: 1px; }
 .tle-pick-hint { font-size: var(--fs-xs); color: var(--dim); }
 .tle-pick-music { display: grid; place-items: center; color: var(--accent); }
@@ -52,3 +55,12 @@
 .tle-lane.is-prop .tle-head::before { content: ""; flex: none; width: 6px; height: 1px; margin-left: -10px; background: var(--line); }
 .tle-lane.is-prop .tle-track { background-color: color-mix(in srgb, var(--text) 2%, transparent); }
 .tle-props-row { align-items: center; gap: var(--s2); }
+
+/* ---------- "Produce the show": a few options, the color sets as chips */
+.tle-ab { width: min(520px, calc(100vw - 24px)); }
+.tle-ab-sum { margin: 0; }
+.tle-ab-seg { display: flex; }
+.tle-ab-seg > button { flex: 1 1 0; min-width: 0; justify-content: center; }
+.tle-ab-seg > button > .truncate { min-width: 0; }
+.tle-ab-chosen { align-items: center; }
+.tle-ab .field-label .info-tip { vertical-align: -1px; }
