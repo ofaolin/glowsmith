@@ -1064,8 +1064,48 @@ Cue = { …, controllerId: controller id | group id | "all",
   blocks (8 s without a beat grid; from the downbeat), a new section
   where a block's loudness jumps by > 0.1 (≥ 2 blocks apart), named by loudness
   against the rest (Intro, Verse, Build, Chorus, Break, Outro).
+- **Glowsmith's own effects** (`www/js/music-fx.js`): a cue's look is WLED's
+  (`state.seg`) or Glowsmith's (`state.gs`), drawn by code from the song at show
+  time, pure (a seek or loop looks the same), by the same `LaneRenderer` on the
+  server and in the preview: `notes` (each note of an instrument a spot placed by
+  pitch, attack/hold/release), `hits` (fill/sparkle/ripple/chase on drum hits,
+  note starts or the beat), `level`, `sweep` and `wave` (on the beat grid),
+  `glow`, `chord` (colors from `tl.chords`), `sparkle`, and `stack` (≤ 4 layers,
+  brightest wins). Events are drawn `LEAD_MS` (25) early so the attack lands on
+  the note. Axes: the strip, or `x` / `y` / `radial` across the house
+  (`www/js/house-map.js`: LED positions from the layouts as placed in the view
+  `main`, 0-1 over the show's lights; LEDs in no layout get a slice in show
+  order; the player gets them from `positions(outputs)`), or `group`. The song
+  data: `tl.notes` (per instrument `[[ms, midi, durMs]]`: each note start at the
+  pitch it settles on, `notesFrom` + `findPitch` on the separated track) and
+  `tl.chords` (`findChords`: per-beat chroma from Goertzel filters on MIDI
+  40-88, matched to 24 triads, held ≥ 2 beats). In the editor the effect dialog
+  lists them first under "Music effects" (pictures from `renderMusicFx` playing a
+  made-up `DEMO_SONG` in the cue's colors); for a music look the inspector
+  (`gsPanel` / `gsControls` / `bindMusicPanel`) shows what it plays (sources the
+  song doesn't have yet disabled, with why, and "Separate the instruments" right
+  there), its style, its axis, its sliders, up to 8 colors or a color set, and
+  layers as collapsible cards (reorder, remove, ≤ 4).
 - **Auto-build** (`www/js/show-autobuild.js`, pure and seeded: *Try another*
-  = undo + the next seed) has two feels. **Synced** (the default; needs the
+  = undo + the next seed). **Produced** (the default; needs the beat grid) is
+  made of Glowsmith's own effects: one cue per controller per 4-bar phrase, a
+  stack that plays that controller's instrument note by note (`notes` for vocals
+  and melody, `hits` on kick/snare/hat for the drums, a `glow` and hits on its
+  notes for the bass) over a dim `chord` floor; without separated instruments,
+  roles from the mix by size (lead on the loudness, kick, snare/hat, treble).
+  Per phrase the busiest instrument is the focal light, the others lower,
+  silent ones rest dark, quiet parts light fewer controllers. Sections alike in
+  chords, loudness, instruments and name share one seeded recipe and colors
+  (`groupSections`) and grow on each repeat (an accent sparkle, then a sweep
+  across the house). Before a drop the "all" lane sweeps across the house every
+  4, 2, then 1 beats with a rising brightness key, its last beat is dark, and the
+  drop opens with a radial impact (controller lanes empty meanwhile). Fades in
+  and out; cues merged, at least a beat long: a few dozen cues. Building it
+  separates the instruments first when the song isn't (or was before notes were
+  kept), and goes on from the mix if it can't. `test/studio/show-quality.js`
+  measures a show from its rendered pixels (notes and hits that light up,
+  loudness correlation, changes per minute, rest, how alike repeats look). The
+  older feels: **Synced** (the default; needs the
   beat grid) works bar by bar like a hand-made sequence: quiet parts a calm look
   per phrase (twinkles following the treble); middle parts take turns per
   phrase between call and response (the two halves of the controllers trade

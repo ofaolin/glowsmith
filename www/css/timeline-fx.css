@@ -1,0 +1,44 @@
+/* The timeline editor's music effects (Glowsmith's own, music-fx.js): their rows in the effect
+   picker, and their settings and layers in the cue inspector. */
+
+/* ---------- the effect picker */
+.tle-pick-intro { margin: 4px 6px 6px; }
+.tle-pick-gs .nm { display: grid; gap: 1px; }
+.tle-pick-hint { font-size: var(--fs-xs); color: var(--dim); }
+.tle-pick-music { display: grid; place-items: center; color: var(--accent); }
+
+/* ---------- the inspector */
+.tle-gs-tag { display: inline-flex; align-items: center; gap: 3px; flex: none; padding: 1px 6px; border: 1px solid var(--accent-line, var(--line)); border-radius: 999px; background: var(--accent-soft, var(--panel-2)); color: var(--accent-fg, var(--text-2)); font-size: var(--fs-xs); }
+.tle-gs-styles { flex-wrap: wrap; }
+.tle-gs-styles > button { flex: 1 1 auto; font-size: var(--fs-xs); }
+.tle-gs-params { display: grid; grid-template-columns: auto 1fr 3.4em; align-items: center; gap: 4px var(--s2); }
+.tle-gs-params > .tle-gs-check { grid-column: 1 / -1; min-height: 28px; }
+.tle-gs-params > .mono { text-align: right; }
+.tle-gs-need { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+
+.tle-gs-colors { gap: 6px; align-items: center; }
+.tle-gs-color { position: relative; display: inline-flex; }
+.tle-gs-color input { width: 34px; height: 28px; padding: 0; border: 1px solid var(--line); border-radius: 4px; background: none; cursor: pointer; }
+.tle-gs-colx { position: absolute; top: -6px; right: -6px; display: grid; place-items: center; width: 16px; height: 16px; padding: 0; border: 1px solid var(--line); border-radius: 50%;
+  background: var(--panel-3, var(--panel)); color: var(--text-2); cursor: pointer; opacity: 0; transition: opacity .12s; }
+.tle-gs-color:hover .tle-gs-colx, .tle-gs-color:focus-within .tle-gs-colx, .tle-gs-colx:focus-visible { opacity: 1; }
+.tle-gs-colx:hover { color: var(--text); border-color: var(--line-hover); }
+@media (hover: none) { .tle-gs-colx { opacity: 1; } }
+.tle-gs-coladd { border: 1px dashed var(--line); }
+
+.tle-gs-add { gap: var(--s2); align-items: center; }
+
+/* layers: a compact card each, its settings folded away until opened */
+.tle-layers { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; }
+.tle-layer { min-width: 0; border: 1px solid var(--line); border-radius: var(--r); background: var(--panel-2); }
+.tle-layer.is-open { border-color: var(--line-hover); }
+.tle-layer-head { display: flex; align-items: center; gap: 2px; padding: 3px 4px 3px 2px; }
+.tle-layer-tog { display: flex; flex: 1; min-width: 0; align-items: center; gap: 6px; padding: 4px; border: 0; border-radius: 6px; background: none; color: var(--text-2); font: inherit; font-size: var(--fs-sm); text-align: left; cursor: pointer; }
+.tle-layer-tog:hover { color: var(--text); }
+.tle-layer-tog:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); outline: none; }
+.tle-layer-tog > .truncate { flex: 1; min-width: 0; }
+.tle-layer-tog b { font-weight: 600; color: var(--text); }
+.tle-layer-tog canvas { width: 40px; height: 22px; flex: none; image-rendering: pixelated; border-radius: 3px; background: #000; }
+.tle-layer-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s3); padding: 6px 10px 10px; border-top: 1px solid var(--line); }
+.tle-layer-body[hidden] { display: none; }
+.tle-gs-lfx { min-height: 32px; }

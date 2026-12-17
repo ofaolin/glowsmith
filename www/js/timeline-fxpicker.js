@@ -1,18 +1,23 @@
 // The timeline editor's effect picker and color sets: the Forge's (www/js/studio/editor.js
 // #fxdlg, pattern.js's color-set picker), as dialogs.
 //
-//   effectDialog({ createEngine, FX, FXDATA, PAL, seg, scene, controllerIds, title, onFx, onLook, onSaveLook })
+//   effectDialog({ createEngine, FX, FXDATA, PAL, seg, gs, colors, scene, musicOnly, controllerIds, title, onFx, onMusic, onLook, onSaveLook })
 //     the effect groups of the Forge (js/fx-meta.js) on the left, a search and "Hide 🔒 fixed-color
 //     effects" on top; each effect with a picture of how it moves (a strip of LEDs, time running down:
 //     drawn by WLED's own effect code with the cue's colors and palette), 🔒 for effects with their own
 //     colors, ★ favorites (yours, and the Forge's on the show's controllers), and Saved looks (an effect
 //     with its colors, palette and sliders, or a scene; kept in this browser). Picking one applies it at
 //     once; the dialog stays open to try others.
+//     Music effects (first): Glowsmith's own (music-fx.js), drawn from the song; their pictures play a
+//     short made-up song (DEMO_SONG) in `colors`. musicOnly: just those (a layer's effect).
+//   musicLook(fx, colors, prev)   a Glowsmith effect's look (state.gs) with sensible settings
+//   drawMusicPicture(canvas, gs)  its picture (PICTURE size)
 //   colorSetDialog({ PAL, paletteEngine, controllerIds, title, group, value, onSet, onPalette })
 //     the Forge's color sets: Everyday, the holidays and teams chosen in Settings → Color sets,
 //     ★ My sets (the Forge's, on the show's controllers) and WLED's palettes.
 //   allColorSets(controllerIds) → [[group, { name: colors }]]   (the auto-builder's choices)
-//   lookSwatch(state, paletteEngine), paletteCss(pal, paletteEngine)   CSS backgrounds
+//   lookSwatch(state, paletteEngine), paletteCss(pal, paletteEngine)   CSS backgrounds (a music effect: its colors)
+//   musicColors(gs)   a music effect's colors (a stack: its layers')
 //   drawPicture(canvas, createEngine, fx, seg)   an effect's picture
 //   stripEffect(fxdata)   an effect a show can use (not 2D-only, not sound-reactive)
 //   savedLooks(), saveLook(name, state, source)
@@ -20,6 +25,7 @@ import { icon, esc, openDialog, h } from "./ui.js";
 import { api } from "./api.js";
 import "./fx-meta.js";
 import { EVERYDAY, studioGroups } from "./colorsets/index.js";
+import { MUSIC_FX, renderMusicFx } from "./music-fx.js";
 
 const M = globalThis.GLOWSMITH_FX;
 const LEDS = 30, ROWS = 22, FRAME_MS = 70;
@@ -125,20 +131,93 @@ export function drawPicture(canvas, createEngine, fx, seg = {}) {
 }
 export const PICTURE = { width: LEDS, height: ROWS };
 
+// ---------- Glowsmith's own effects (music-fx.js): their pictures play a short made-up song
+export const MUSIC_GROUP = "Music effects";
+export const MUSIC_KEYS = Object.keys(MUSIC_FX).filter(k => k !== "stack");
+const DEFAULT_COLS = [[255, 120, 20], [255, 40, 140], [40, 120, 255]];
+const WHEEL = [[255, 40, 40], [255, 150, 0], [240, 230, 40], [40, 220, 90], [40, 140, 255], [170, 70, 255]];
+/** a Glowsmith effect's look with its defaults: the colors given (up to 8), the previous look's instrument and axis where they fit */
+export function musicLook(fx, colors, prev = null) {
+  const def = MUSIC_FX[fx];
+  let col = (colors || []).filter(c => Array.isArray(c) && c.some(Boolean)).slice(0, 8).map(c => c.slice(0, 3).map(v => Math.max(0, Math.min(255, Math.round(v)))));
+  if (!col.length) col = DEFAULT_COLS.map(c => c.slice());
+  if (fx === "chord" && col.length < 3) col = WHEEL.map(c => c.slice());   // a color per chord: one or two colors wouldn't change
+  const g = { fx };
+  if (def.src) g.src = prev?.src && def.src.includes(prev.src) ? prev.src : def.srcDef;
+  if (def.styles) g.style = def.styles[0];
+  if (prev?.axis) g.axis = prev.axis;
+  g.col = col;
+  return g;
+}
+
+// a song of 8 s at 120 BPM: a sung line rising and falling, kick / snare / hats, bass and piano on the chords, a swell
+export const DEMO_SONG = (() => {
+  const beat = 500, dur = 8000, step = 50, n = dur / step;
+  const beats = Array.from({ length: 16 }, (_, i) => i * beat);
+  const chords = [[0, 0, 0], [2000, 9, 1], [4000, 5, 0], [6000, 7, 0]];
+  const rootAt = t => chords.filter(c => c[0] <= t).at(-1)[1];
+  const vocals = [[0, 60, 400], [500, 62, 400], [1000, 64, 400], [1500, 67, 700], [2250, 69, 250], [2500, 72, 900], [3500, 69, 400], [4000, 67, 400],
+    [4500, 64, 400], [5000, 62, 700], [5750, 60, 250], [6000, 64, 450], [6500, 67, 450], [7000, 72, 900]];
+  const bass = beats.map(t => [t, 36 + rootAt(t), 420]);
+  const piano = beats.flatMap(t => [0, 4, 7].map((d, k) => [t + k * 120, 60 + rootAt(t) + d, 300]));
+  const guitar = beats.flatMap(t => [[t + 250, 55 + rootAt(t), 200]]);
+  const other = chords.map(c => [c[0], 67 + c[1], 1800]);
+  const hits = { kick: beats.slice(), snare: beats.filter((_, i) => i % 2), hat: beats.map(t => t + 250), accent: [0, 2000, 4000, 6000] };
+  const notes = { vocals, bass, piano, guitar, other };
+  hits.vocal = vocals.map(x => x[0]); hits.bassnote = bass.map(x => x[0]); hits.piano = piano.map(x => x[0]); hits.guitar = guitar.map(x => x[0]); hits.other = other.map(x => x[0]);
+  // the loudness per 50 ms step (0-255): each instrument from its notes / hits
+  const curve = fn => { const a = new Uint8Array(n); for (let i = 0; i < n; i++) a[i] = Math.max(0, Math.min(255, Math.round(255 * fn(i * step)))); return btoa(String.fromCharCode(...a)); };
+  const fromHits = (list, decay) => t => { let v = 0; for (const h of list) if (t >= h) v = Math.max(v, Math.exp(-(t - h) / decay)); return v; };
+  const fromNotes = list => t => { let v = 0; for (const [at, , d] of list) if (t >= at) v = Math.max(v, t < at + d ? 0.9 : 0.9 * Math.exp(-(t - at - d) / 150)); return v; };
+  const swell = t => 0.45 + 0.4 * Math.sin(Math.PI * t / dur);
+  const kick = fromHits(hits.kick, 120), hat = fromHits(hits.hat, 60);
+  return {
+    durationMs: dur, bpm: 120, beatOffsetMs: 0, downbeat: 0, hits, notes, chords,
+    energy: { stepMs: step, level: curve(t => swell(t) * (0.7 + 0.3 * kick(t))), bass: curve(t => 0.2 + 0.8 * kick(t)), high: curve(t => 0.15 + 0.85 * hat(t)) },
+    stems: { stepMs: step, level: { vocals: curve(fromNotes(vocals)), drums: curve(t => Math.max(kick(t), 0.6 * hat(t))), bass: curve(fromNotes(bass)),
+      guitar: curve(fromNotes(guitar)), piano: curve(fromNotes(piano)), other: curve(fromNotes(other)) } },
+  };
+})();
+const musicPictures = new Map();   // look (JSON) → ImageData
+const MUSIC_T0 = 1800, MUSIC_ROW_MS = 110;
+/** draw a Glowsmith effect's picture (time running down, as the WLED ones) over the made-up song */
+export function drawMusicPicture(canvas, gs) {
+  const key = JSON.stringify(gs);
+  let img = musicPictures.get(key);
+  if (!img) {
+    img = new ImageData(LEDS, ROWS);
+    const out = new Uint8Array(LEDS * 3), ctx = { t: 0, leds: LEDS, pos: null, member: null, tl: DEMO_SONG, seed: 7, _c: null };
+    for (let r = 0; r < ROWS; r++) {
+      ctx.t = MUSIC_T0 + r * MUSIC_ROW_MS;
+      renderMusicFx(gs, ctx, out);
+      for (let i = 0; i < LEDS; i++) { const o = (r * LEDS + i) * 4; img.data[o] = out[i * 3]; img.data[o + 1] = out[i * 3 + 1]; img.data[o + 2] = out[i * 3 + 2]; img.data[o + 3] = 255; }
+    }
+    if (musicPictures.size > 300) musicPictures.clear();
+    musicPictures.set(key, img);
+  }
+  canvas.getContext("2d").putImageData(img, 0, 0);
+}
+
 // ---------- the effect dialog
-export function effectDialog({ createEngine, FX, FXDATA = [], paletteEngine, seg, scene = false, controllerIds = [], title = "Choose an effect", onFx, onLook, onSaveLook, onClose }) {
-  let cur = seg || {}, cat = lsGet(CAT_KEY, "all"), q = "", hide = !!lsGet(HIDE_KEY, false), forgeFav = new Set();
-  const all = FX.map((n, i) => [i, n]).filter(([i, n]) => n && n !== "RSVD" && n !== "-" && (stripEffect(FXDATA[i]) || i === (seg?.fx ?? 0)))
+export function effectDialog({ createEngine, FX, FXDATA = [], paletteEngine, seg, gs = null, colors = null, scene = false, musicOnly = false, controllerIds = [], title = "Choose an effect", onFx, onMusic, onLook, onSaveLook, onClose }) {
+  let cur = seg || {}, cat = musicOnly ? "music" : lsGet(CAT_KEY, "all"), q = "", hide = !!lsGet(HIDE_KEY, false), forgeFav = new Set();
+  const all = musicOnly ? [] : FX.map((n, i) => [i, n]).filter(([i, n]) => n && n !== "RSVD" && n !== "-" && (stripEffect(FXDATA[i]) || i === (seg?.fx ?? 0)))
     .sort((a, b) => a[0] === 0 ? -1 : b[0] === 0 ? 1 : a[1].localeCompare(b[1]));
   const catOf = i => M.category(FX[i], FXDATA[i]), fixed = i => M.colorMode(FXDATA[i]) === "fixed";
-  // the Forge's groups, less the ones a show can't use (music-reactive, 2D), plus your saved looks
-  const CATS = [M.CATS[0], ["looks", "Saved looks"], ...M.CATS.slice(1).filter(([c]) => c !== "audio" && c !== "2d")];
+  // the Forge's groups, less the ones a show can't use (music-reactive, 2D), plus your saved looks; Glowsmith's own first
+  const CATS = musicOnly ? [["music", MUSIC_GROUP]] : [["music", MUSIC_GROUP], M.CATS[0], ["looks", "Saved looks"], ...M.CATS.slice(1).filter(([c]) => c !== "audio" && c !== "2d")];
+  if (!CATS.some(([c]) => c === cat)) cat = "all";
+  // the music effects: their pictures in the cue's colors; favorites as "gs:<fx>" next to WLED's effect numbers
+  const musicSel = () => gs && gs.fx !== "stack" ? gs.fx : null;
+  const musicPic = k => musicLook(k, colors, musicSel() === k ? gs : null);
+  const musicIn = (c, favs) => c === "music" || c === "all" ? MUSIC_KEYS : c === "fav" ? MUSIC_KEYS.filter(k => favs.has("gs:" + k)) : [];
+  const musicFind = s => MUSIC_KEYS.filter(k => `${MUSIC_FX[k].name} ${MUSIC_FX[k].hint} music`.toLowerCase().includes(s));
   const d = h("dialog", { class: "dialog wide tle-pickdlg", "aria-labelledby": "fxd-t" });
   d.innerHTML = `
     <div class="dialog-head"><h2 id="fxd-t">${esc(title)}</h2><button class="icon-btn ghost" type="button" data-close aria-label="Close">${icon("x")}</button></div>
     <div class="dialog-body tle-pick">
       <div class="row wrap tle-pick-top"><div class="search-input grow">${icon("search")}<input class="input" type="search" placeholder="Search effects" data-q aria-label="Search effects" autocomplete="off" spellcheck="false"></div>
-        <label class="check small" data-tip="Hide effects marked 🔒: they use their own built-in colors instead of yours"><input type="checkbox" data-hide ${hide ? "checked" : ""}> Hide 🔒 fixed-color effects</label></div>
+        ${musicOnly ? "" : `<label class="check small" data-tip="Hide effects marked 🔒: they use their own built-in colors instead of yours"><input type="checkbox" data-hide ${hide ? "checked" : ""}> Hide 🔒 fixed-color effects</label>`}</div>
       <div class="tle-pick-cols">
         <div class="tle-pick-groups" role="group" aria-label="Groups" data-cats></div>
         <div class="tle-pick-list" role="listbox" aria-label="Effect" data-list></div>
@@ -148,16 +227,21 @@ export function effectDialog({ createEngine, FX, FXDATA = [], paletteEngine, seg
   document.body.append(d);
   const list = d.querySelector("[data-list]");
   const io = new IntersectionObserver(entries => {
-    for (const e of entries) if (e.isIntersecting) { io.unobserve(e.target); drawPicture(e.target, createEngine, +e.target.dataset.pic, cur); }
+    for (const e of entries) if (e.isIntersecting) {
+      io.unobserve(e.target);
+      if (e.target.dataset.gspic) drawMusicPicture(e.target, musicPic(e.target.dataset.gspic));
+      else drawPicture(e.target, createEngine, +e.target.dataset.pic, cur);
+    }
   }, { root: list, rootMargin: "120px" });
   const inCat = (c, favs) => all.filter(([i]) => c === "all" || (c === "fav" ? favs.has(i) : catOf(i) === c));
   const render = () => {
     const favs = favorites(forgeFav);
     d.querySelector("[data-cats]").innerHTML = CATS.map(([c, n]) => {
-      const k = c === "looks" ? savedLooks().length : inCat(c, favs).length;
-      return k || c === "fav" || c === "looks" ? `<button type="button" class="tle-pick-g" data-cat="${c}" aria-pressed="${c === cat && !q}">${esc(n)}<span class="n">${k}</span></button>` : "";
+      const k = c === "looks" ? savedLooks().length : inCat(c, favs).length + musicIn(c, favs).length;
+      return k || c === "fav" || c === "looks" || c === "music" ? `<button type="button" class="tle-pick-g" data-cat="${c}" aria-pressed="${c === cat && !q}">${esc(n)}<span class="n">${k}</span></button>` : "";
     }).join("");
-    d.querySelector("[data-cur]").textContent = scene ? "A scene: pick an effect to replace it" : `Now: ${FX[cur.fx ?? 0] || ""}`;
+    d.querySelector("[data-cur]").textContent = musicOnly ? (musicSel() ? `Now: ${MUSIC_FX[musicSel()].name}` : "Pick the layer's effect")
+      : gs ? `Now: ${gs.fx === "stack" ? "Layers of music effects" : MUSIC_FX[gs.fx]?.name || ""} (a music effect)` : scene ? "A scene: pick an effect to replace it" : `Now: ${FX[cur.fx ?? 0] || ""}`;
     io.disconnect();
     if (cat === "looks" && !q) {
       const looks = savedLooks();
@@ -172,30 +256,40 @@ export function effectDialog({ createEngine, FX, FXDATA = [], paletteEngine, seg
     list.setAttribute("aria-label", "Effect");
     let shown = q ? all.filter(([, n]) => n.toLowerCase().includes(q)) : inCat(cat === "looks" ? "all" : cat, favs);
     if (hide) shown = shown.filter(([i]) => !fixed(i) || i === cur.fx);
-    list.innerHTML = shown.length ? shown.map(([i, n]) => `<div class="tle-pick-row" role="option" tabindex="0" data-fx="${i}" aria-selected="${!scene && i === (cur.fx ?? 0)}" aria-label="${esc(n)}">
+    const music = q ? musicFind(q) : musicIn(cat, favs);
+    const musicRows = music.map(k => `<div class="tle-pick-row tle-pick-gs" role="option" tabindex="0" data-gs="${k}" aria-selected="${musicSel() === k}" aria-label="${esc(MUSIC_FX[k].name)}" aria-description="${esc(MUSIC_FX[k].hint)}">
+        <button type="button" class="tle-pick-star" data-star="gs:${k}" aria-pressed="${favs.has("gs:" + k)}" aria-label="Favorite ${esc(MUSIC_FX[k].name)}">${icon(favs.has("gs:" + k) ? "star-filled" : "star", { size: 12 })}</button>
+        <canvas width="${LEDS}" height="${ROWS}" data-gspic="${k}" aria-hidden="true"></canvas>
+        <span class="nm"><span class="truncate">${esc(MUSIC_FX[k].name)}</span><span class="tle-pick-hint truncate">${esc(MUSIC_FX[k].hint)}</span></span>
+        <span class="tle-pick-tag tle-pick-music" data-tip="Glowsmith's own: drawn from the song's notes, drums and loudness">${icon("music", { size: 12 })}</span></div>`).join("");
+    const intro = cat === "music" && !q ? `<p class="small dim tle-pick-intro">Glowsmith's own effects, drawn from the song: its notes, drums, loudness and chords. Layer them in the cue's settings.</p>` : "";
+    list.innerHTML = intro + musicRows + (shown.length ? shown.map(([i, n]) => `<div class="tle-pick-row" role="option" tabindex="0" data-fx="${i}" aria-selected="${!scene && !gs && i === (cur.fx ?? 0)}" aria-label="${esc(n)}">
         <button type="button" class="tle-pick-star" data-star="${i}" aria-pressed="${favs.has(i)}" aria-label="Favorite ${esc(n)}">${icon(favs.has(i) ? "star-filled" : "star", { size: 12 })}</button>
         <canvas width="${LEDS}" height="${ROWS}" data-pic="${i}" aria-hidden="true"></canvas>
         <span class="nm truncate">${esc(n)}</span>
         ${fixed(i) ? `<span class="tle-pick-tag" data-tip="${esc(M.MODE_TIP.fixed)}">🔒</span><span class="tle-pick-fixed" style="background:${M.fixedCss(n)}" aria-hidden="true"></span>` : ""}</div>`).join("")
-      : `<p class="small dim tle-pick-none">${cat === "fav" && !q ? "No favorites yet: star the effects you use most (the Forge's favorites show here too)." : "No effect by that name."}</p>`;
-    list.querySelectorAll("canvas[data-pic]").forEach(cv => io.observe(cv));
+      : music.length || cat === "music" ? "" : `<p class="small dim tle-pick-none">${cat === "fav" && !q ? "No favorites yet: star the effects you use most (the Forge's favorites show here too)." : "No effect by that name."}</p>`);
+    if (musicOnly && !music.length) list.innerHTML = `<p class="small dim tle-pick-none">No effect by that name.</p>`;
+    list.querySelectorAll("canvas[data-pic], canvas[data-gspic]").forEach(cv => io.observe(cv));
     reveal(list, list.querySelector('[aria-selected="true"]'));
   };
   d.querySelectorAll("[data-close]").forEach(b => b.onclick = () => d.close());
   d.addEventListener("close", () => { io.disconnect(); d.remove(); onClose?.(); });
   d.querySelector("[data-q]").oninput = e => { q = e.target.value.trim().toLowerCase(); render(); };
-  d.querySelector("[data-hide]").onchange = e => { hide = e.target.checked; lsSet(HIDE_KEY, hide); render(); };
+  if (!musicOnly) d.querySelector("[data-hide]").onchange = e => { hide = e.target.checked; lsSet(HIDE_KEY, hide); render(); };
   d.querySelector("[data-cats]").onclick = e => { const b = e.target.closest("[data-cat]"); if (!b) return; cat = b.dataset.cat; lsSet(CAT_KEY, cat); q = ""; d.querySelector("[data-q]").value = ""; render(); };
   const choose = e => {
     const star = e.target.closest("[data-star]");
-    if (star) { const i = +star.dataset.star; setFavorite(i, !favorites(forgeFav).has(i)); render(); return; }
+    if (star) { const i = star.dataset.star.startsWith("gs:") ? star.dataset.star : +star.dataset.star; setFavorite(i, !favorites(forgeFav).has(i)); render(); return; }
     const un = e.target.closest("[data-unlook]");
     if (un) { removeLook(un.dataset.unlook); render(); return; }
     if (e.target.closest("[data-save]")) { onSaveLook?.(() => render()); return; }
     const lk = e.target.closest("[data-look]");
     if (lk) { const l = savedLooks().find(x => x.id === lk.dataset.look); if (l) onLook?.(l); return; }
+    const g = e.target.closest("[data-gs]");
+    if (g) { gs = musicLook(g.dataset.gs, colors, musicSel() ? gs : null); scene = false; onMusic?.(g.dataset.gs); render(); return; }
     const b = e.target.closest("[data-fx]");
-    if (b) { const fx = +b.dataset.fx; cur = { ...cur, fx }; scene = false; onFx?.(fx); render(); }
+    if (b) { const fx = +b.dataset.fx; cur = { ...cur, fx }; scene = false; gs = null; onFx?.(fx); render(); }
   };
   list.onclick = choose;
   list.addEventListener("keydown", e => {
@@ -211,7 +305,9 @@ export function effectDialog({ createEngine, FX, FXDATA = [], paletteEngine, seg
   forgeStore(controllerIds).then(f => { forgeFav = f.favFx; if (d.isConnected) render(); });
   return {
     /** the cue's look changed (its colors / palette): redraw the pictures */
-    setSeg(s, isScene = scene) { cur = s || {}; scene = isScene; if (d.isConnected) render(); },
+    setSeg(s, isScene = scene) { cur = s || {}; scene = isScene; gs = null; if (d.isConnected) render(); },
+    /** the same for any look: WLED's segment, or a music effect (gs) and the colors its pictures use */
+    setLook({ seg: s = {}, gs: g = null, colors: cs = colors, scene: isScene = false }) { cur = s; gs = g; colors = cs; scene = isScene; if (d.isConnected) render(); },
     close() { d.close(); },
   };
 }
@@ -280,6 +376,13 @@ export async function allColorSets(controllerIds = []) {
   return [["Everyday", { ...EVERYDAY }], ...studioGroups(cs, new Date()), ...(Object.keys(f.mySets).length ? [[MINE, f.mySets]] : [])];
 }
 
+/** a music effect's colors (a stack: its layers', each color once) */
+export function musicColors(gs) {
+  const list = gs?.fx === "stack" ? (gs.layers || []).flatMap(l => l?.col || []) : gs?.col || [];
+  const seen = new Set();
+  return list.filter(c => Array.isArray(c) && !seen.has(c.join()) && seen.add(c.join()));
+}
+
 /** a CSS gradient of a WLED palette */
 export function paletteCss(pal, paletteEngine) {
   try { return `linear-gradient(90deg, ${paletteEngine.paletteColors(pal, 8).map(hex).join(", ")})`; } catch { return "var(--panel-2)"; }
@@ -287,6 +390,7 @@ export function paletteCss(pal, paletteEngine) {
 
 /** a CSS background for a look (its palette or colors) */
 export function lookSwatch(state, paletteEngine) {
+  if (state?.gs) { const cs = musicColors(state.gs).slice(0, 6).map(hex); return cs.length > 1 ? `linear-gradient(90deg, ${cs.join(", ")})` : cs[0] || "#444"; }
   const segs = state?.seg || [];
   if (segs.length > 1) return `linear-gradient(90deg, ${segs.slice(0, 6).map(x => hex(x.col?.[0])).join(", ")})`;
   const s = segs[0] || {};

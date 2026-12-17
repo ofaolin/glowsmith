@@ -380,7 +380,7 @@ function syncBuild({ tl, lanes, fxNames, palNames = [], style = "classic", seed 
     const sec = secs.find(s => t0 >= s.at && t0 < s.end);
     if (!sec || sec.tier === "low" || (sec.drop && t0 - sec.at < BAR)) continue;   // calm parts, and drops (they have their impact)
     const t = Math.round((tl.beatOffsetMs || 0) + Math.round((t0 - (tl.beatOffsetMs || 0)) / B) * B), len = Math.round(B * 0.75);
-    if (cues.some(c => c.state.seg[0].fx === SOLID && c.fadeOut && Math.abs(c.at - t) < B)) continue;   // an impact is already there
+    if (cues.some(c => c.state.seg?.[0]?.fx === SOLID && c.fadeOut && Math.abs(c.at - t) < B)) continue;   // an impact is already there
     for (const c of cues.slice()) {
       if (c.controllerId === ALL_LANE || c.at >= t + len || c.at + c.dur <= t) continue;
       splitAround(c, t, t + len, cues, id);
@@ -531,7 +531,7 @@ function bandBuild({ tl, lanes, parts = {}, fxNames, palNames = [], style = "cla
     const sec = secs.find(s => t0 >= s.at && t0 < s.end);
     if (!sec || sec.tier === "low" || (sec.drop && t0 - sec.at < BAR)) continue;
     const t = Math.round((tl.beatOffsetMs || 0) + Math.round((t0 - (tl.beatOffsetMs || 0)) / B) * B), len = Math.round(B * 0.75);
-    if (cues.some(c => c.state.seg[0].fx === SOLID && c.fadeOut && Math.abs(c.at - t) < B && c.dur <= B + 1)) continue;
+    if (cues.some(c => c.state.seg?.[0]?.fx === SOLID && c.fadeOut && Math.abs(c.at - t) < B && c.dur <= B + 1)) continue;
     for (const c of cues.slice()) if (c.controllerId !== ALL_LANE && c.at < t + len && c.at + c.dur > t) splitAround(c, t, t + len, cues, id);
     lanes.forEach(ln => add(ln, t, t + len, look(SOLID, [impactColor, BLACK, BLACK]), { fadeOut: Math.round(len * 0.85) }));
   }

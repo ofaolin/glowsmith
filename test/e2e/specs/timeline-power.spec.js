@@ -62,7 +62,8 @@ test("auto-build: finds the beats, hits and sections; a synced draft; a relaxed 
   await expect(d).toContainText("finds the beats · finds the sections · the song's loudness");
   await d.getByText("Classic", { exact: true }).click();
   await expect(d.getByRole("button", { name: "The style's own" })).toHaveAttribute("aria-pressed", "true");   // its own colors by default
-  await expect(d.locator("input[name=ab-feel][value=synced]")).toBeChecked();   // the default
+  await expect(d.locator("input[name=ab-feel][value=produced]")).toBeChecked();   // the default
+  await d.locator("input[name=ab-feel][value=synced]").check({ force: true });
   await d.getByRole("button", { name: "Build" }).click();
   await expect(page.locator(".toast", { hasText: /Built \d+ cues in “Classic”, synced to the music/ })).toBeVisible();
   let tl = await tlOf(page);
@@ -397,7 +398,8 @@ test("instruments: tracks separated elsewhere; the lights follow them; a band", 
   // Band: each controller plays an instrument
   await page.getByRole("button", { name: "Auto-build", exact: true }).click();
   const d = page.getByRole("dialog", { name: "Auto-build" });
-  await expect(d.locator("input[name=ab-feel][value=band]")).toBeChecked();     // separated: the default
+  await expect(d.locator("input[name=ab-feel][value=produced]")).toBeChecked();   // the default
+  await d.locator("input[name=ab-feel][value=band]").check({ force: true });
   await expect(d.getByText("Which lights play what")).toBeVisible();
   await d.getByLabel(ctls[0].name).selectOption("vocals");
   await d.getByLabel(ctls[1].name).selectOption("drums");
@@ -444,6 +446,28 @@ test("instruments: separated on the Glowsmith server (Safari, plain http, no Web
   await p.getByRole("button", { name: "Separate again" }).click();
   await p.getByRole("button", { name: "Cancel" }).click();
   await expect(p.getByRole("button", { name: "Separate again" })).toBeVisible();
+  await page.evaluate(() => localStorage.removeItem("glowsmith:stems-on"));
+});
+
+test("auto-build, produced: Glowsmith's own effects play the music; the preview lights up", async ({ page, stack }) => {
+  await page.addInitScript(() => localStorage.setItem("glowsmith:stems-on", "server"));   // if it separates first: the test server's
+  await open(page);
+  await insp(page).getByRole("button", { name: "Auto-build a first draft" }).click();
+  const d = page.getByRole("dialog", { name: "Auto-build" });
+  await expect(d.locator("input[name=ab-feel][value=produced]")).toBeChecked();
+  await expect(d.getByText("Which lights play what")).toBeVisible();
+  await d.getByRole("button", { name: "The style's own" }).click();
+  await d.getByRole("button", { name: "Build" }).click();
+  await expect(page.locator(".toast", { hasText: /Built \d+ cues in “Classic”, produced: the lights play the music/ })).toBeVisible({ timeout: 30000 });
+  const tl = await tlOf(page);
+  expect(tl.cues.length).toBeGreaterThan(5);
+  expect(tl.cues.length).toBeLessThan(300);
+  expect(tl.cues.every(c => c.state.gs)).toBe(true);                       // all Glowsmith's own effects
+  expect(tl.cues.some(c => c.controllerId === "all")).toBe(true);           // moments across the whole house
+  await until(async () => (await stack.api("GET", `/api/shows/${showId}`)).timeline.cues.length === tl.cues.length, { message: "saved (valid)" });
+  // the preview lights up somewhere in the loud part
+  const lit = await page.evaluate(() => { let n = 0; for (const l of window.__timeline.lanes.values()) for (let t = 16000; t < 32000; t += 250) { const rgb = l.renderer.render(t, t); for (let i = 0; i < rgb.length; i++) if (rgb[i] > 40) { n++; break; } } return n; });
+  expect(lit).toBeGreaterThan(20);
   await page.evaluate(() => localStorage.removeItem("glowsmith:stems-on"));
 });
 

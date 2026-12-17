@@ -341,7 +341,12 @@ outlet just get WLED's own on/off.
     song's beats, its drum hits (kick, snare, hi-hats), its sections (intro, verse, chorus…) and its loud and
     quiet parts, and lays a first draft on every controller in a style you pick (Classic, Calm, Party,
     Chase), in its own colors or only in **color sets you pick** (the Forge's: everyday, your holidays and
-    teams, your own sets; each part of the song takes the next set). **Synced** (the default) sequences it like xLights: looks change on the bars, wipes run exactly on
+    teams, your own sets; each part of the song takes the next set). **Produced** (the default) makes the lights play the music: each controller plays an
+    instrument note by note (the singer's notes travel along the roofline, the drums hit, the bass swells), the
+    busiest instrument leads while the others rest, every chorus has the same signature look and grows each time,
+    build-ups sweep across the house into a dark beat and an impact on the drop, and the colors follow the chords.
+    It's drawn with **Glowsmith's own effects**, made from the song rather than WLED's: Notes, Hits, Level, Sweep,
+    Wave, Glow, Chord colors and Sparkle, which you can also pick for any cue and layer. **Synced** sequences it like xLights: looks change on the bars, wipes run exactly on
     the beats, flashes hit the kick and snare, a build-up runs into every drop with a white impact on it;
     **Relaxed** keeps long looks. **Separate the instruments** (in the editor) splits the song into vocals, drums,
     bass, guitar, piano and the rest with an AI model (Demucs), on your computer's graphics chip in Chrome or Edge
