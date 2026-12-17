@@ -166,6 +166,8 @@ export const api = {
     sound: () => get("/api/player/sound"),
     /** plays 5 s of a song through the server's sound output */
     soundTest: body => post("/api/player/sound-test", body || {}, { timeout: 20000 }),
+    /** the sync check: every controller flashes on a metronome's beats, with clicks: { seconds, bpm } */
+    syncTest: body => post("/api/player/sync-test", body || {}, { timeout: 60000 }),
   },
 
   schedules: {

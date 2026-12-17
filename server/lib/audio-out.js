@@ -146,3 +146,62 @@ export class AudioOut {
     if (p && p.exitCode === null) { try { p.kill("SIGTERM"); } catch {} }
   }
 }
+
+// ---------- the sync check's click track ----------
+// The sync check (player.syncTest) plays clicks from the server with the same
+// player as the songs. mpg123 (the Docker image's player) only plays MPEG
+// audio, and there's no MP3 encoder without a dependency, so the clicks are
+// MPEG-1 Layer I, written directly: each click is a short burst in two low
+// subbands (no filterbank needed to encode it), everything else is silent
+// frames. ffplay, mpg123 and browsers all play it.
+export const CLICK_RATE = 48000;
+const L1_FRAME_BYTES = 128;                     // 128 kbit/s at 48 kHz: 12 · 128000 / 48000 · 4, no padding
+const L1_SAMPLES = 384;                         // 12 samples in each of 32 subbands
+const L1_HEADER = [0xff, 0xff, 0x44, 0xc0];     // MPEG-1 Layer I, no CRC, 128 kbit/s, 48 kHz, mono
+const SYNTH_DELAY = 120;                        // samples: decoders delay the sound ~240 (the synthesis filterbank), or 0 when they trim it (Core Audio): split the difference
+const CLICK_BANDS = [2, 3];                     // ~1.9 and ~2.6 kHz: a sharp tick
+const CLICK_LEN = 18;                           // subband samples (32 sound samples each): 12 ms
+const CLICK_BITS = 6;                           // bits per sample (allocation 5)
+
+/**
+ * An MPEG-1 Layer I file: clicks at leadMs + k·beatMs for durationMs.
+ * Returns a Buffer; the clicks start within a subband sample (0.67 ms) of their time.
+ */
+export function clickTrack({ durationMs, beatMs, leadMs = 0 }) {
+  const frames = Math.ceil((durationMs / 1000) * CLICK_RATE / L1_SAMPLES);
+  const total = frames * 12;
+  const sig = new Float32Array(total);   // the click's envelope per subband sample (both bands get it)
+  for (let t = leadMs; t < durationMs; t += beatMs) {
+    const g0 = Math.round((t / 1000 * CLICK_RATE - SYNTH_DELAY) / 32);
+    for (let j = 0; j < CLICK_LEN; j++) {
+      const g = g0 + j;
+      if (g >= 0 && g < total) sig[g] = 0.25 * Math.exp(-j / 4) * (j % 2 ? -1 : 1);
+    }
+  }
+  const out = Buffer.alloc(frames * L1_FRAME_BYTES);
+  for (let f = 0; f < frames; f++) {
+    const base = f * L1_FRAME_BYTES;
+    out.set(L1_HEADER, base);
+    let peak = 0;
+    for (let s = 0; s < 12; s++) peak = Math.max(peak, Math.abs(sig[f * 12 + s]));
+    if (!peak) continue;   // a silent frame: every allocation 0
+    let sf = 62;           // the smallest scale factor (2 · 2^(−i/3)) that holds the peak
+    while (sf > 0 && 2 * 2 ** (-sf / 3) < peak) sf--;
+    const scale = 2 * 2 ** (-sf / 3), mid = (1 << (CLICK_BITS - 1)) - 1;
+    const w = bitWriter(out, base + 4);
+    for (let sb = 0; sb < 32; sb++) w(CLICK_BANDS.includes(sb) ? CLICK_BITS - 1 : 0, 4);
+    for (const _ of CLICK_BANDS) w(sf, 6);
+    for (let s = 0; s < 12; s++) {
+      const v = Math.max(-1, Math.min(1, sig[f * 12 + s] / scale));
+      for (const _ of CLICK_BANDS) w(mid + Math.round(v * mid), CLICK_BITS);
+    }
+  }
+  return out;
+}
+
+function bitWriter(buf, at) {
+  let bit = at * 8;
+  return (v, n) => {
+    for (let i = n - 1; i >= 0; i--, bit++) if ((v >> i) & 1) buf[bit >> 3] |= 0x80 >> (bit & 7);
+  };
+}

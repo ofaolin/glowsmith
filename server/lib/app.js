@@ -2,6 +2,7 @@
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
+import os from "node:os";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { JsonFile, cleanTmp } from "./store.js";
@@ -20,8 +21,8 @@ import { Layouts, MAX_LAYOUT_BYTES } from "./layouts.js";
 import { Views, MAX_VIEW_BYTES } from "./views.js";
 import { Effects, MAX_EFFECT_BYTES } from "./effects.js";
 import { Shows, autoOutputs } from "./shows.js";
-import { Player } from "./player.js";
-import { AudioOut, audioCommand, findPlayers, validDevice, soundDeviceProblem, AUDIO_PLAYERS } from "./audio-out.js";
+import { Player, MAX_DELAY_MS, SYNC_LEAD_MS } from "./player.js";
+import { AudioOut, audioCommand, findPlayers, validDevice, soundDeviceProblem, clickTrack, AUDIO_PLAYERS } from "./audio-out.js";
 import { MusicCatalog, creditOf } from "./music.js";
 import { StemAssets } from "./stems.js";
 import { housePositions } from "../../www/js/house-map.js";
@@ -46,7 +47,9 @@ function readEngineVersion() {
 const JSON_LIMIT = 256 * 1024;
 const HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 // settings.shows (see docs/ARCHITECTURE.md "Shows")
-export const SHOW_DEFAULTS = Object.freeze({ sound: "browser", player: "auto", device: null, latencyMs: 0, power: [], powerOffSec: 60, station: null });
+// delays: { controllerId: 0..500 ms } how late each controller shows its frames (the player sends them that much early)
+export const SHOW_DEFAULTS = Object.freeze({ sound: "browser", player: "auto", device: null, latencyMs: 0, delays: {}, power: [], powerOffSec: 60, station: null });
+const DELAY_ID_RE = /^[A-Za-z0-9_-]{1,40}$/;
 
 /** the next time it is HH:MM (local), as epoch ms */
 export function nextLocalTime(hhmm, now = Date.now()) {
@@ -64,6 +67,17 @@ function validateShowSettings(v, { deviceIds, current }) {
   if (v.player !== undefined) { if (v.player !== "auto" && !AUDIO_PLAYERS.includes(v.player)) bad(`shows.player must be "auto", ${AUDIO_PLAYERS.map(x => `"${x}"`).join(" or ")}`); out.player = v.player; }
   if (v.device !== undefined) { const d = v.device === "" ? null : v.device; if (!validDevice(d)) bad("shows.device must be an ALSA device name like hw:1,0, or null"); out.device = d; }
   if (v.latencyMs !== undefined) { if (!Number.isInteger(v.latencyMs) || v.latencyMs < -5000 || v.latencyMs > 5000) bad("shows.latencyMs must be a whole number -5000 to 5000"); out.latencyMs = v.latencyMs; }
+  if (v.delays !== undefined) {   // the whole map; 0 = no delay (left out)
+    if (!v.delays || typeof v.delays !== "object" || Array.isArray(v.delays)) bad("shows.delays must be { controllerId: ms }");
+    const e = Object.entries(v.delays);
+    if (e.length > 200) bad("shows.delays: too many controllers (max 200)");
+    out.delays = {};
+    for (const [id, ms] of e) {
+      if (!DELAY_ID_RE.test(id)) bad(`shows.delays: bad controller id ${id.slice(0, 40)}`);
+      if (!Number.isInteger(ms) || ms < 0 || ms > MAX_DELAY_MS) bad(`shows.delays.${id} must be a whole number 0-${MAX_DELAY_MS} (ms)`);
+      if (ms) out.delays[id] = ms;
+    }
+  }
   if (v.power !== undefined) {
     if (!Array.isArray(v.power) || v.power.length > 16) bad("shows.power must list up to 16 device ids");
     for (const id of v.power) if (typeof id !== "string" || !deviceIds.has(id)) bad(`shows.power: no such device ${String(id).slice(0, 40)}`);
@@ -241,6 +255,7 @@ export function createApp(opts = {}) {
   const player = new Player({
     shows, controllers, sender: ddp, log, emit, activity: e => events.add(e), createEngine: opts => createEngine(opts),
     audio: { out: audioOut, command: songCommand, latencyMs: () => showSettings().latencyMs },
+    delays: () => showSettings().delays,
     // where the show's LEDs are in the house (your layouts, as in the dashboard's view): effects that cross it
     positions: outputs => housePositions({ layouts: stores.layouts.get().layouts, items: views.list().find(v => v.id === "main")?.items || null, outputs }),
     onBusy: () => { clearTimeout(powerOffTimer); powerOffTimer = null; return showPower(true); },
@@ -870,6 +885,23 @@ export function createApp(opts = {}) {
           audioOut.start(cmd, { onExit: err => { if (done) return; done = true; clearTimeout(t); resolve(err ? { ok: false, error: err } : { ok: true }); } });
         });
         return ok({ ...result, player: cmd.name, song: sh.audio.name, show: sh.name });
+      }
+      if (b === "sync-test" && seg.length === 2) {
+        if (m !== "POST") return notAllowed();
+        const q = (await body()) || {};
+        const seconds = q.seconds === undefined ? 30 : q.seconds, bpm = q.bpm === undefined ? 100 : q.bpm;
+        if (typeof seconds !== "number" || typeof bpm !== "number") bad("seconds and bpm must be numbers");
+        // from the server: a click track for the same beats (MPEG-1 Layer I: mpg123 and ffplay both play it);
+        // otherwise the browser that started the check makes its own clicks
+        let song = null;
+        if (showSettings().sound === "server" && seconds >= 5 && seconds <= 120 && bpm >= 40 && bpm <= 240) {
+          const f = path.join(os.tmpdir(), `glowsmith-clicks-${Math.round(bpm * 100)}-${Math.round(seconds * 1000)}.mp3`);
+          const tmp = `${f}.${process.pid}.tmp`;
+          fs.writeFileSync(tmp, clickTrack({ durationMs: Math.round(seconds * 1000), beatMs: 60000 / bpm, leadMs: SYNC_LEAD_MS }));
+          fs.renameSync(tmp, f);   // a player still reading an older one keeps it
+          song = { file: f, type: "audio/mpeg" };
+        }
+        return ok(await player.syncTest({ seconds, bpm, song }));
       }
       if (b === "stop" && seg.length === 2) {
         if (m !== "POST") return notAllowed();

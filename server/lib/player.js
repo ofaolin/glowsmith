@@ -4,7 +4,12 @@
 //   - its timeline, rendered with WLED's own effect code (the wasm engine,
 //     www/js/show-timeline.js: the same code the editor's preview uses), or
 //   - WLED's Rainbow across a show's outputs as one long strip, to check the
-//     outputs are in the right order (test).
+//     outputs are in the right order (test), or
+//   - white flashes on a metronome's beats on every controller, with clicks
+//     to hear, to set each controller's delay by eye and ear (the sync check).
+// Each controller can show its frames late (Wi-Fi, WLED's buffering, long
+// strings): settings.shows.delays[controllerId] ms. Its frames are sent that
+// much early, i.e. rendered at show time t + delay.
 // One thing plays at a time; a list of shows plays one after another (a
 // schedule's "Play shows"), optionally on repeat until a set time.
 // While it plays, the controllers are in WLED's realtime mode; when it stops
@@ -19,12 +24,20 @@ import { DDP_PORT } from "./ddp.js";
 import { FseqReader } from "./fseq.js";
 import { parseHost } from "./proxy.js";
 import { HttpError } from "./http-util.js";
+import { autoOutputs } from "./shows.js";
 import { LaneRenderer, TL_STEP_MS } from "../../www/js/show-timeline.js";
 
 export const TEST_FX = 9;              // "Rainbow": a gradient that runs across every output
 export const TEST_STEP_MS = 25;
 export const LIST_GAP_MS = 1000;       // between shows of a list (WLED stays in realtime mode for 2.5 s)
 const MAX_TEST_LEDS = 16384;
+export const MAX_DELAY_MS = 500;       // a controller's delay: 0..500 ms
+// the sync check: a short white flash on each beat, a step fine enough to place it within 10 ms
+export const SYNC_STEP_MS = 10;
+export const SYNC_FLASH_MS = 80;
+export const SYNC_LEAD_MS = 1000;      // the first beat: after the sound player has started
+const SYNC_KEEPALIVE_MS = 100;         // frames are sent when a flash starts or ends, and at least this often
+const SYNC_WHITE = 180;                // not full white: every LED at once, briefly (power supplies)
 const STATUS_EVERY_MS = 1000;
 
 export class Player {
@@ -33,8 +46,9 @@ export class Player {
   // audio: { out: AudioOut, command(song, startMs) → { bin, args, name } (throws why not) | null when the song plays elsewhere, latencyMs() };
   // onBusy(): something starts (power on the FM transmitter…); onIdle(): nothing plays any more
   // positions(outputs) → Map(controllerId → LED positions in the house): for Glowsmith's own effects that cross it (house-map.js)
-  constructor({ shows, controllers, sender, log, emit, activity, createEngine, audio = null, onBusy, onIdle, now = () => performance.now(), gapMs = LIST_GAP_MS, positions = null }) {
-    Object.assign(this, { shows, controllers, sender, log, now, createEngine, audio, gapMs, positions });
+  // delays() → { controllerId: ms } how late each controller shows its frames (read on every frame: changes apply at once)
+  constructor({ shows, controllers, sender, log, emit, activity, createEngine, audio = null, onBusy, onIdle, now = () => performance.now(), gapMs = LIST_GAP_MS, positions = null, delays = null }) {
+    Object.assign(this, { shows, controllers, sender, log, now, createEngine, audio, gapMs, positions, delays });
     this.emit = emit || (() => {});
     this.activity = activity || (() => {});
     this.onBusy = onBusy || (() => {});
@@ -64,6 +78,7 @@ export class Player {
       durationMs: c.durationMs, stepMs: c.stepMs, frames: c.frames, dropped: c.dropped,
       outputs: c.targets.map(t => ({ controllerId: t.controllerId, name: t.name, ip: t.ip, port: t.port, leds: t.leds, error: t.error })),
       audio: c.audio ? { out: "server", player: c.audio.name, error: c.audio.error } : null,
+      ...(c.sync ? { sync: { bpm: c.sync.bpm, beatMs: c.sync.beatMs, flashMs: c.sync.flashMs, leadMs: c.sync.leadMs } } : {}),
       list: this.#listStatus(),
       at: Date.now(),
     };
@@ -189,6 +204,25 @@ export class Player {
     });
   }
 
+  /**
+   * The sync check: every controller (whose LED count is known) flashes white on
+   * each beat of a metronome for `seconds`, each `delay` early; `song` ({ file, type })
+   * is the click track when the server plays the sound (else a browser plays the clicks).
+   */
+  async syncTest({ seconds = 30, bpm = 100, song = null } = {}) {
+    if (!Number.isFinite(seconds) || seconds < 5 || seconds > 120) throw new HttpError(400, "seconds must be 5-120");
+    if (!Number.isFinite(bpm) || bpm < 40 || bpm > 240) throw new HttpError(400, "bpm must be 40-240");
+    const outputs = autoOutputs(this.controllers.list().map(x => ({ id: x.id, leds: this.controllers.status(x.id)?.info?.leds?.count })));
+    if (!outputs.length) throw new HttpError(409, "no controller to flash: none has reported its LED count yet");
+    this.#clearList();
+    const durationMs = Math.round(seconds * 1000);
+    return this.#start({
+      mode: "sync", showId: null, name: "Sync check", loop: false, startMs: 0, outputs, song,
+      stepMs: SYNC_STEP_MS, frames: Math.ceil(durationMs / SYNC_STEP_MS), durationMs,
+      sync: { bpm, beatMs: 60000 / bpm, flashMs: SYNC_FLASH_MS, leadMs: SYNC_LEAD_MS },
+    });
+  }
+
   /** A timeline was saved: the show playing it picks up the change at once. */
   updateTimeline(show) {
     const c = this.cur;
@@ -216,7 +250,7 @@ export class Player {
     this.#clockStart(c, run.startMs);
     // the test pattern: one long strip; each output is its slice
     if (c.engine) { let at = 0; for (const t of c.targets) { t.stripAt = at; at += t.leds; } }
-    this.activity({ kind: "show", ok: true, msg: `${run.mode === "test" ? "Testing outputs of" : "Playing"} "${run.name}" on ${c.targets.filter(t => !t.error).map(t => t.name).join(", ")}` });
+    this.activity({ kind: "show", ok: true, msg: `${run.mode === "test" ? "Testing outputs of" : run.mode === "sync" ? "Running the" : "Playing"} "${run.name}" on ${c.targets.filter(t => !t.error).map(t => t.name).join(", ")}` });
     this.#tick(c);
     this.#repoll(c.targets);
     c.statusTimer = setInterval(() => this.#emit(), STATUS_EVERY_MS);
@@ -229,7 +263,7 @@ export class Player {
   // The lights wait for the sound to come out (latencyMs > 0), or the song waits (< 0).
   #clockStart(c, startMs) {
     let wait = 0;
-    if (c.mode === "show" && c.song && this.audio) {
+    if (c.mode !== "test" && c.song && this.audio) {   // a show's song, or the sync check's clicks
       let cmd = null;
       try { cmd = this.audio.command(c.song, startMs); }
       catch (e) {
@@ -308,27 +342,64 @@ export class Player {
     if (n !== c.lastFrame) {
       if (c.lastFrame >= 0 && n > c.lastFrame + 1) c.dropped += n - c.lastFrame - 1;
       c.lastFrame = n;
-      try { this.#send(c, n, this.now() - c.t0); }
+      try { this.#send(c, n, this.now() - c.t0, this.#delays(c)); }
       catch (e) { this.log?.error(`player: ${e.message}`); this.#end("failed: " + e.message); return; }
     }
     const due = c.t0 + (n + 1) * c.stepMs;
     c.timer = setTimeout(() => this.#tick(c), Math.max(0, due - this.now()));
   }
 
-  #send(c, n, pos) {
+  // each controller's delay (ms, 0..MAX_DELAY_MS) for this frame; the test pattern only checks the order: none
+  #delays(c) {
+    if (c.mode === "test" || !this.delays) return null;
+    let d;
+    try { d = this.delays(); } catch { return null; }
+    return d && typeof d === "object" ? d : null;
+  }
+
+  // Where a controller `d` ms late is in the show at frame n: d ahead. Past the
+  // end it's in the next lap when the show loops on its own clock, otherwise it
+  // holds the last frame (a loop with the song from the server waits for the
+  // song to start again). → { k: frame (fractional when d isn't whole frames), lap }
+  #ahead(c, n, d) {
+    let k = n + d / c.stepMs, lap = c.laps;
+    if (k > c.frames - 1) {
+      if (c.loop && !c.audio?.name) { lap += Math.floor(k / c.frames); k %= c.frames; } else k = c.frames - 1;
+    }
+    return { k: Math.max(0, k), lap };
+  }
+
+  #send(c, n, pos, delays) {
+    const dOf = t => { const d = delays?.[t.controllerId]; return Number.isFinite(d) ? Math.max(0, Math.min(MAX_DELAY_MS, d)) : 0; };
     if (c.reader) {
-      const frame = c.reader.read(n);
+      // a frame each: by frame number, so the reader (one decompressed block kept) moves forward
+      const by = new Map();
       for (const t of c.targets) {
         if (t.error) continue;
-        c.reader.copy(frame, t.channel - 1, t.buf.length, t.buf);
+        const k = this.#ahead(c, n, Math.round(dOf(t) / c.stepMs) * c.stepMs).k;   // whole frames: the nearest
+        (by.get(k) || by.set(k, []).get(k)).push(t);
+      }
+      for (const k of [...by.keys()].sort((a, b) => a - b)) {
+        const frame = c.reader.read(k);
+        for (const t of by.get(k)) c.reader.copy(frame, t.channel - 1, t.buf.length, t.buf);
+      }
+      for (const ts of by.values()) for (const t of ts) this.sender.send(t.ip, t.port, t.buf);
+    } else if (c.lanes) {
+      for (const t of c.targets) {
+        if (t.error) continue;
+        const { k, lap } = this.#ahead(c, n, dOf(t));
+        const at = k * c.stepMs, lane = c.lanes.get(t.controllerId);
+        if (lane) t.buf.set(lane.render(at, lap * c.durationMs + at).subarray(0, t.buf.length)); else t.buf.fill(0);
         this.sender.send(t.ip, t.port, t.buf);
       }
-    } else if (c.lanes) {
-      const at = n * c.stepMs, clock = c.laps * c.durationMs + at;
+    } else if (c.sync) {
+      const { beatMs, flashMs, leadMs } = c.sync, at = n * c.stepMs;
       for (const t of c.targets) {
         if (t.error) continue;
-        const lane = c.lanes.get(t.controllerId);
-        if (lane) t.buf.set(lane.render(at, clock).subarray(0, t.buf.length)); else t.buf.fill(0);
+        const x = at + dOf(t) - leadMs, lit = x >= 0 && x % beatMs < flashMs;
+        if (lit === t.lit && at - t.sentAt < SYNC_KEEPALIVE_MS) continue;
+        t.lit = lit; t.sentAt = at;
+        t.buf.fill(lit ? SYNC_WHITE : 0);
         this.sender.send(t.ip, t.port, t.buf);
       }
     } else {

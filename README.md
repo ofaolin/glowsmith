@@ -371,6 +371,9 @@ outlet just get WLED's own on/off.
   an artist or an album), Wikimedia Commons and the Internet Archive (only what's surely free: CC0, public domain,
   CC BY, CC BY-SA), or the community (Openverse), by anything, a song's title, an artist or an album. Free songs'
   credits are shown on the listen page.
+  **Lights a little behind the music?** *Shows → Sound & power → Timing → Start the sync check*: every controller
+  flashes on a click. If one flashes after the click, raise its delay until they land together; if they all flash
+  before it, raise the sound delay.
   See [About music](#about-music) below.
 - **Settings** — controllers (add, reorder, edit, outlet), Home Assistant, location, about.
 

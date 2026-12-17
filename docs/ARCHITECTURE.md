@@ -293,6 +293,7 @@ POST   /api/player/stop                    → PlayerStatus (also ends a list)
 POST   /api/player/list                    body { shows: [ids], loop?, until?: "HH:MM" } → PlayerStatus: shows one after another
 GET    /api/player/sound                   → { players: ["ffplay", "mpg123"] found on the server, custom: bool, playing, error }
 POST   /api/player/sound-test              body { showId?, player? } → { ok, error?, player, song, show }: 5 s of a song from the server
+POST   /api/player/sync-test           body { seconds?, bpm? } → PlayerStatus: the sync check (flashes on a click track)
 GET    /api/listen                         → { state, name, showId, positionMs, durationMs, song: bool, songVersion, credit, next, until, upcoming, station, at }
                                             upcoming: the next scheduled show in 2 weeks { at, name, count } | null; until: a list's end time
 GET    /api/listen/audio/:showId           the song, only while that show plays (or is next in the list); Range requests
@@ -948,6 +949,20 @@ list = null | { index, count, loop, untilAt: ISO | null, label, next: null | { s
     it to sound again before judging, and jumping ahead by how long that takes,
     learned), otherwise 1.5-3 % faster/slower from 40 ms off until within 10 ms.
   A per-browser "song delay" (ms) shifts it.
+- **Per-controller timing**: `settings.shows.delays: { controllerId: 0-500 }` (ms;
+  one per controller, for every show): how late a controller shows what it's sent
+  (Wi-Fi, WLED's buffering, long strings). The player sends its frames that much
+  early: a timeline renders it at t + delay, a sequence sends frame n +
+  round(delay / stepMs). Past the end it holds the last frame; in a loop on the
+  server's clock it's already in the next lap. Read on every frame, so changes
+  apply at once. **Sync check** (`POST /api/player/sync-test { seconds 5-120,
+  bpm 40-240 }`, PlayerStatus `mode: "sync"`): every controller flashes white
+  (80 ms) on each beat, each its delay early, with clicks on the same beats:
+  from the server's sound output (`audio-out.js` `clickTrack`: an MPEG-1 Layer I
+  file written without an encoder, so mpg123 plays it and the sound delay is
+  measured as songs are heard) or from the browser that started it (a
+  `SongFollower` on the server's clock). Sound & power → Timing sets the sound
+  delay and each controller's delay while it runs.
 - Scheduler actions keep working during a show: WLED applies them underneath,
   and they show once the show ends. The dashboard shows a "Live: DDP" chip while a
   controller is in realtime mode (from Status `live`; the player asks for a status

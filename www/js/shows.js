@@ -521,11 +521,25 @@ async function soundSettings() {
             <input id="ss-dev" class="input" data-device placeholder="Default" value="${esc(cfg.device || "")}" autocomplete="off" spellcheck="false">
             <div class="field-hint">An ALSA device like <code>hw:1,0</code> for a USB sound card; empty = the default.</div></div>
         </div>
-        <div class="field"><label class="field-label" for="ss-lat">Sound delay</label>
-          <div class="row wrap"><div class="input-group" style="max-width:170px"><input id="ss-lat" type="number" class="input" min="-5000" max="5000" step="10" data-lat value="${cfg.latencyMs || 0}"><span class="input-addon">ms</span></div>
-          <button type="button" class="btn btn-sm" data-test-sound>${icon("play")}<span>Play 5 s of a song</span></button></div>
-          <div class="field-hint">How long the sound takes to come out: the lights wait this long. Negative: the song waits.</div></div>
+        <div class="field"><span class="field-label">Check the sound</span>
+          <div class="row wrap"><button type="button" class="btn btn-sm" data-test-sound>${icon("play")}<span>Play 5 s of a song</span></button></div></div>
       </div>
+      <fieldset class="fieldset stack gap-4" data-timing><legend class="field-label">Timing</legend>
+        <p class="small">Watch the lights and listen to the clicks. If a controller flashes after the click, raise its delay until they land together. <span data-timing-all></span></p>
+        <div class="field" data-lat-f><label class="field-label" for="ss-lat">Sound delay</label>
+          <div class="input-group" style="max-width:170px"><input id="ss-lat" type="number" class="input" min="-5000" max="5000" step="10" data-lat value="${cfg.latencyMs || 0}"><span class="input-addon">ms</span></div>
+          <div class="field-hint">How long the sound takes to come out: the lights wait this long. Negative: the song waits.</div></div>
+        <div class="field" data-songdelay-f><label class="field-label" for="ss-sdl">Song delay in this browser</label>
+          <div class="input-group" style="max-width:170px"><input id="ss-sdl" type="number" class="input" min="-5000" max="5000" step="10" data-songdelay value="${delayMs()}"><span class="input-addon">ms</span></div>
+          <div class="field-hint">The song (and the clicks) play this much later here. The same as <b>Song delay</b> next to <b>Play the song here</b>.</div></div>
+        <div class="field"><span class="field-label" id="ss-dl-l">Controller delays</span>
+          ${controllers.length ? `<ul class="list" aria-labelledby="ss-dl-l" data-delays>${controllers.map(c => delayRow(c, cfg.delays?.[c.id] || 0)).join("")}</ul>` : `<p class="small dim">No controllers yet.</p>`}
+          <div class="field-hint">How late each controller shows what it's sent (Wi-Fi, long strings): its frames go out this much early. Saved as you change them, for every show.</div></div>
+        <div class="row wrap">
+          <button type="button" class="btn" data-sync-start>${icon("play")}<span>Start the sync check</span></button>
+          <button type="button" class="btn" data-sync-stop hidden>${icon("stop")}<span>Stop</span></button>
+          <span class="small dim" data-sync-state aria-live="polite"></span></div>
+      </fieldset>
       <div class="field"><span class="field-label" id="ss-pw-l">Switch on with a show</span>
         ${devices.length ? `<div class="ctl-pick dev-pick" role="group" aria-labelledby="ss-pw-l">${devices.map(x => `<button type="button" class="chip" data-dev="${esc(x.id)}" aria-pressed="${(cfg.power || []).includes(x.id)}"><span class="swatch" style="background:${esc(x.color)}"></span><span>${esc(x.name)}</span></button>`).join("")}</div>
           <div class="row wrap" style="margin-top:8px"><span class="small">Off</span><div class="input-group" style="max-width:150px"><input type="number" class="input" min="0" max="3600" step="10" data-off value="${cfg.powerOffSec ?? 60}" aria-label="Seconds after the last show"><span class="input-addon">s</span></div><span class="small dim">after the last show ends</span></div>`
@@ -541,7 +555,7 @@ async function soundSettings() {
   document.body.append(d);
   const q = sel => d.querySelector(sel);
   d.querySelectorAll("[data-close]").forEach(b => b.onclick = () => d.close());
-  d.addEventListener("close", () => d.remove());
+  d.addEventListener("close", () => { d.remove(); syncTimingUi = null; });
   q("[data-player]").value = cfg.player || "auto";
   const err = q("[data-err]");
   const sync = () => {
@@ -551,12 +565,59 @@ async function soundSettings() {
       ? "From this computer's sound output (headphone jack, USB sound card) into an FM transmitter or speakers. In Docker the container needs the sound device (see the README)."
       : "Turn on <b>Play the song here</b> on the Shows page of the browser whose computer feeds the transmitter or speakers.";
     if (cfg.sound === "server" && info?.noSoundCard) q("[data-sound-hint]").innerHTML += `<p class="small warn" style="margin-top:6px">${icon("warning", { size: 12 })} ${esc(info.noSoundCard)}</p>`;
+    syncTiming();
     if (info) {
       const f = info.players;
       q("[data-found]").innerHTML = info.custom ? "Using the command set in GLOWSMITH_AUDIO_CMD." : f.length ? `Found: ${esc(f.join(", "))}.` : `<span class="warn">No player found on the server: install ffmpeg or mpg123.</span>`;
     }
   };
   q("[data-sound]").onclick = e => { const b = e.target.closest("button"); if (!b) return; cfg.sound = b.dataset.v; sync(); };
+  // ---- timing: the sound delay (from the server) or this browser's song delay, each controller's delay, the sync check
+  const syncTiming = () => {
+    const server = cfg.sound === "server";
+    q("[data-lat-f]").hidden = !server;
+    q("[data-songdelay-f]").hidden = server;
+    q("[data-timing-all]").textContent = server
+      ? "If they all flash before the click, raise the sound delay instead."
+      : "If they all flash before the click, lower the song delay instead (it can go below 0).";
+    const running = player.state !== "idle" && player.mode === "sync";
+    const set = (el, t) => { if (el.textContent !== t) el.textContent = t; };   // unchanged text isn't announced again
+    set(q("[data-sync-start]").querySelector("span"), running ? "Start again" : "Start the sync check");
+    q("[data-sync-stop]").hidden = !running;
+    set(q("[data-sync-state]"), running
+      ? (player.state === "starting" ? "Starting…" : `Flashing ${player.sync?.bpm || ""} times a minute${player.audio?.player ? ", clicks from the server" : syncHere ? ", clicks here" : ""}.`)
+      : "");
+  };
+  syncTimingUi = syncTiming;
+  let saveDelays = null;
+  const delays = { ...(cfg.delays || {}) };
+  const setDelay = (id, v) => {
+    v = Math.max(0, Math.min(500, Math.round((+v || 0) / 10) * 10));
+    if (v) delays[id] = v; else delete delays[id];
+    cfg.delays = { ...delays };
+    const row = d.querySelector(`[data-delay-row="${CSS.escape(id)}"]`);
+    if (row) { row.querySelector("[data-d-num]").value = v; row.querySelector("[data-d-range]").value = v; }
+    // saved at once (a running sync check, or a show, picks it up on its next frame)
+    clearTimeout(saveDelays);
+    saveDelays = setTimeout(() => api.settings.put({ shows: { delays: cfg.delays } }).then(r => { settings = r; }).catch(e => toast(e.message, { kind: "error" })), 250);
+  };
+  q("[data-delays]")?.addEventListener("click", e => {
+    const b = e.target.closest("[data-d-step]"); if (!b) return;
+    const id = b.closest("[data-delay-row]").dataset.delayRow;
+    setDelay(id, (delays[id] || 0) + +b.dataset.dStep);
+  });
+  q("[data-delays]")?.addEventListener("input", e => {
+    const el = e.target.closest("[data-d-range]"); if (!el) return;
+    setDelay(el.closest("[data-delay-row]").dataset.delayRow, el.value);
+  });
+  q("[data-delays]")?.addEventListener("change", e => {
+    const el = e.target.closest("[data-d-num]"); if (!el) return;
+    setDelay(el.closest("[data-delay-row]").dataset.delayRow, el.value);
+  });
+  q("[data-songdelay]").onchange = e => {
+    try { localStorage.setItem(DELAY_KEY, String(Math.round(+e.target.value || 0))); } catch {}
+    syncAudio(true); clicks.sync(true); renderNow();
+  };
   q(".dev-pick")?.addEventListener("click", e => {
     const b = e.target.closest("[data-dev]"); if (!b) return;
     const id = b.dataset.dev, p = new Set(cfg.power || []);
@@ -566,7 +627,7 @@ async function soundSettings() {
   });
   const read = () => ({
     sound: cfg.sound || "browser", player: q("[data-player]").value, device: q("[data-device]").value.trim() || null,
-    latencyMs: Math.round(+q("[data-lat]").value || 0), power: (cfg.power || []).filter(id => devices.some(x => x.id === id)),
+    latencyMs: Math.round(+q("[data-lat]").value || 0), delays: cfg.delays || {}, power: (cfg.power || []).filter(id => devices.some(x => x.id === id)),
     powerOffSec: q("[data-off]") ? Math.max(0, Math.round(+q("[data-off]").value || 0)) : (cfg.powerOffSec ?? 60),
     station: q("[data-station]").value.trim() || null,
   });
@@ -578,6 +639,23 @@ async function soundSettings() {
       else toast(`Sound test: ${r.error}`, { kind: "error" });
     } catch (e) { toast(e.message, { kind: "error" }); }
   })());
+  // the sync check: what's set here is saved first (the sound delay counts from the start, so a change starts it again)
+  const startSync = () => {
+    // browsers only start sound from a click: before anything is awaited
+    const here = cfg.sound !== "server";
+    if (here) clicks.unlock(clickUrl({ beatMs: 60000 / SYNC_BPM, leadMs: SYNC_LEAD_MS }, SYNC_SECONDS * 1000));
+    return startSyncNow(here);
+  };
+  const startSyncNow = async here => {
+    try {
+      settings = await api.settings.put({ shows: read() });
+      syncHere = here;
+      setPlayer(await api.player.syncTest({ seconds: SYNC_SECONDS, bpm: SYNC_BPM }));
+    } catch (e) { syncHere = false; toast(e.message, { kind: "error" }); }
+  };
+  q("[data-sync-start]").onclick = ev => withBusy(ev.currentTarget, startSync());
+  q("[data-sync-stop]").onclick = ev => withBusy(ev.currentTarget, stop());
+  q("[data-lat]").onchange = () => { if (player.state !== "idle" && player.mode === "sync") startSync(); };
   q("[data-save]").onclick = ev => withBusy(ev.currentTarget, api.settings.put({ shows: read() })
     .then(r => { settings = r; d.close(); toast("Saved", { kind: "success" }); })
     .catch(e => { err.textContent = e.message; err.hidden = false; }));
@@ -586,6 +664,53 @@ async function soundSettings() {
   api.player.sound().then(r => { info = r; if (d.isConnected) sync(); }).catch(() => { if (d.isConnected) q("[data-found]").textContent = ""; });
 }
 soundBtn.onclick = soundSettings;
+
+// one controller's delay: a slider, −/+ 10 ms and the number
+function delayRow(c, v) {
+  const n = esc(c.name), leds = ledsOf(c.id);
+  return `<li class="list-item" data-delay-row="${esc(c.id)}">
+    <div class="list-item-main"><span class="list-item-title">${n}</span>${leds ? "" : `<span class="list-item-sub">No LED count yet: it won't flash</span>`}</div>
+    <div class="list-item-end">
+      <input type="range" class="slider" style="width:120px" min="0" max="500" step="10" value="${v}" data-d-range aria-label="${n}: delay">
+      <button type="button" class="icon-btn icon-btn-sm" data-d-step="-10" aria-label="${n}: 10 ms less">${icon("minus")}</button>
+      <div class="input-group" style="width:104px"><input type="number" class="input" min="0" max="500" step="10" value="${v}" data-d-num aria-label="${n}: delay in milliseconds"><span class="input-addon">ms</span></div>
+      <button type="button" class="icon-btn icon-btn-sm" data-d-step="10" aria-label="${n}: 10 ms more">${icon("plus")}</button>
+    </div></li>`;
+}
+
+// ------------------------------------------------------------------ the sync check's clicks in this browser
+// When the song plays in a browser, the browser that started the check clicks on
+// the beats: a click track made here, played by a SongFollower like a song, so
+// it follows the server's clock (and this browser's song delay) the same way.
+const SYNC_SECONDS = 60, SYNC_BPM = 100, SYNC_LEAD_MS = 1000;
+let syncHere = false, syncTimingUi = null, clickCache = null;
+function clickUrl(sy, durationMs) {
+  const key = `${sy.beatMs}/${sy.leadMs}/${durationMs}`;
+  if (clickCache?.key === key) return clickCache.url;
+  if (clickCache) URL.revokeObjectURL(clickCache.url);
+  const rate = 22050, n = Math.ceil(durationMs / 1000 * rate), pcm = new Int16Array(n);
+  for (let t = sy.leadMs; t < durationMs; t += sy.beatMs) {   // a 2 kHz tick, gone in ~15 ms
+    const i0 = Math.round(t / 1000 * rate);
+    for (let j = 0; j < rate * 0.02 && i0 + j < n; j++) pcm[i0 + j] = Math.round(20000 * Math.exp(-j / (rate * 0.004)) * Math.sin(2 * Math.PI * 2000 * j / rate));
+  }
+  const head = new DataView(new ArrayBuffer(44)), str = (at, s) => [...s].forEach((ch, i) => head.setUint8(at + i, ch.charCodeAt(0)));
+  str(0, "RIFF"); head.setUint32(4, 36 + n * 2, true); str(8, "WAVEfmt "); head.setUint32(16, 16, true);
+  head.setUint16(20, 1, true); head.setUint16(22, 1, true); head.setUint32(24, rate, true); head.setUint32(28, rate * 2, true);
+  head.setUint16(32, 2, true); head.setUint16(34, 16, true); str(36, "data"); head.setUint32(40, n * 2, true);
+  clickCache = { key, url: URL.createObjectURL(new Blob([head, pcm], { type: "audio/wav" })) };
+  return clickCache.url;
+}
+const syncing = () => player.state === "playing" && player.mode === "sync" && !!player.sync;
+const clicks = new SongFollower({
+  position: () => syncHere && syncing() ? position() : null,
+  url: () => syncHere && syncing() ? clickUrl(player.sync, player.durationMs) : null,
+  delayMs,
+});
+setInterval(() => {
+  if (syncHere && player.state === "idle") syncHere = false;
+  clicks.sync();
+  syncTimingUi?.();
+}, 250);
 
 // ------------------------------------------------------------------ live updates
 subscribe("player", setPlayer);
