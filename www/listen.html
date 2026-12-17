@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<link rel="icon" type="image/svg+xml" href="favicon.svg?v=3">
+<link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png?v=3">
+<link rel="apple-touch-icon" href="apple-touch-icon.png?v=3">
+<meta name="theme-color" content="#14110e">
+<script>/* theme before first paint (see js/theme.js) */(function(d){var t;try{t=localStorage.getItem("glowsmith:theme")}catch(e){}var c={midnight:"#0f121a",graphite:"#0f0f10",aurora:"#0b1518",ember:"#14110e",daylight:"#eceef2"};if(!c[t])t="ember";d.dataset.theme=t})(document.documentElement)</script>
+<title>Listen to the show</title>
+<link rel="stylesheet" href="css/tokens.css">
+<link rel="stylesheet" href="css/base.css">
+<link rel="stylesheet" href="css/components.css">
+<link rel="stylesheet" href="css/pages.css">
+</head>
+<body class="listen-page">
+<main id="main" class="listen" aria-live="polite">
+  <img class="listen-mark" src="anvil.svg" alt="" width="72" height="48">
+  <h1>Listen to the show</h1>
+  <p class="listen-station" data-station hidden></p>
+  <div class="card listen-card">
+    <div class="card-body stack gap-4">
+      <div class="listen-now"><span class="show-eq" aria-hidden="true"><i></i><i></i><i></i></span><div><b data-name>Connecting…</b><div class="small dim" data-sub></div></div></div>
+      <div class="progress listen-progress" hidden><i></i></div>
+      <p class="small dim listen-credit" data-credit hidden></p>
+      <button class="btn btn-primary btn-lg listen-btn" type="button" data-listen disabled>Listen here</button>
+      <details class="small listen-more"><summary>Sound early or late?</summary>
+        <div class="row wrap" style="margin-top:8px"><button class="btn btn-sm" type="button" data-nudge="-50">− 50 ms</button><span class="mono" data-delay>0 ms</span><button class="btn btn-sm" type="button" data-nudge="50">+ 50 ms</button></div>
+        <p class="dim">More: the song plays later. Bluetooth speakers and headphones usually need about +150 ms.</p></details>
+    </div>
+  </div>
+  <p class="small dim listen-foot">The music plays in step with the lights. Keep this page open; turn up the volume.</p>
+</main>
+<script type="module" src="js/listen.js"></script>
+</body>
+</html>

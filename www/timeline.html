@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<link rel="icon" type="image/svg+xml" href="favicon.svg?v=3">
+<link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png?v=3">
+<link rel="apple-touch-icon" href="apple-touch-icon.png?v=3">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Glowsmith">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#14110e">
+<script>/* keys from before the rename to Glowsmith (wledStudio…, wled-studio.layout.…) move to glowsmith… once */try{for(var i=localStorage.length-1;i>=0;i--){var k=localStorage.key(i),n=k&&k.replace(/^wledStudio(?=[:UC])/,"glowsmith").replace(/^wled-studio\.layout\./,"glowsmith.layout.");if(n&&n!==k){if(localStorage.getItem(n)===null)localStorage.setItem(n,localStorage.getItem(k));localStorage.removeItem(k)}}}catch(e){}</script>
+<script>/* theme + sidebar state before first paint (see js/theme.js) */(function(d){var t,b;try{t=localStorage.getItem("glowsmith:theme");b=localStorage.getItem("glowsmith:sidebar")}catch(e){}var c={midnight:"#0f121a",graphite:"#0f0f10",aurora:"#0b1518",ember:"#14110e",daylight:"#eceef2"};if(!c[t])t="ember";d.dataset.theme=t;d.dataset.sidebar=b=="collapsed"||b=="expanded"?b:innerWidth<1100?"collapsed":"expanded";var m=document.querySelector('meta[name="theme-color"]');if(m)m.content=c[t]})(document.documentElement)</script>
+<title>Timeline · Glowsmith</title>
+<link rel="preload" href="fonts/silkscreen-400.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="css/tokens.css">
+<link rel="stylesheet" href="css/base.css">
+<link rel="stylesheet" href="css/components.css">
+<link rel="stylesheet" href="css/pages.css">
+<!-- the module graph, fetched in parallel instead of one import level at a time -->
+<link rel="modulepreload" href="js/shell.js">
+<link rel="modulepreload" href="js/ui.js">
+<link rel="modulepreload" href="js/sse.js">
+<link rel="modulepreload" href="js/api.js">
+<link rel="modulepreload" href="js/theme.js">
+<link rel="modulepreload" href="js/show-timeline.js">
+<link rel="modulepreload" href="js/show-autobuild.js">
+<link rel="modulepreload" href="js/timeline-fxpicker.js">
+<link rel="modulepreload" href="js/beats.js">
+<link rel="modulepreload" href="engine/wled-engine.js">
+</head>
+<body>
+<script type="module" src="js/timeline.js"></script>
+</body>
+</html>

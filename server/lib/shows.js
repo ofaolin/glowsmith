@@ -1,0 +1,436 @@
+// Shows: a sequence (.fseq from xLights) + its song, and where the
+// sequence's channels go (which controller, from which channel). Stored in
+// DATA_DIR/shows.json; the files in DATA_DIR/shows/<id>.fseq and <id>.audio.
+// See docs/ARCHITECTURE.md "Shows".
+import crypto from "node:crypto";
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import path from "node:path";
+import { pipeline } from "node:stream/promises";
+import { Transform } from "node:stream";
+import { HttpError } from "./http-util.js";
+import { FseqReader, FseqError, mediaName } from "./fseq.js";
+import { TL_LIMITS, BEAT_LOOKS, BEAT_ON, REACT_TO, ALL_LANE, STEM_NAMES } from "../../www/js/show-timeline.js";
+
+export const MAX_SHOWS = 200, MAX_OUTPUTS = 100;
+export const MAX_SEQUENCE_BYTES = 1024 * 1024 * 1024, MAX_AUDIO_BYTES = 200 * 1024 * 1024;
+export const MAX_LEDS = 16384, MAX_CHANNEL = 16777215;
+const ID_RE = /^[A-Za-z0-9_-]{1,40}$/;
+const AUDIO_TYPES = new Map([
+  ["audio/mpeg", "mp3"], ["audio/mp3", "mp3"], ["audio/ogg", "ogg"], ["audio/wav", "wav"], ["audio/x-wav", "wav"],
+  ["audio/wave", "wav"], ["audio/mp4", "m4a"], ["audio/x-m4a", "m4a"], ["audio/aac", "aac"], ["audio/flac", "flac"],
+  ["audio/x-flac", "flac"], ["audio/webm", "webm"], ["audio/opus", "opus"],
+]);
+const EXT_TYPES = { mp3: "audio/mpeg", ogg: "audio/ogg", wav: "audio/wav", m4a: "audio/mp4", aac: "audio/aac", flac: "audio/flac", webm: "audio/webm", opus: "audio/ogg" };
+
+const bad = msg => { throw new HttpError(400, msg); };
+const isObj = v => v && typeof v === "object" && !Array.isArray(v);
+
+/**
+ * outputs: [{ controllerId, channel, leds }] — the controller's LEDs 0..leds-1
+ * get the sequence's channels from `channel` (1-based, as xLights numbers
+ * them; 3 channels per LED). Timeline shows use only controllerId and leds.
+ */
+export function validateOutputs(list, { controllerIds } = {}) {
+  if (!Array.isArray(list)) bad("outputs must be a list");
+  if (list.length > MAX_OUTPUTS) bad(`too many outputs (max ${MAX_OUTPUTS})`);
+  const seen = new Set();
+  return list.map((o, i) => {
+    const at = `outputs[${i}]`;
+    if (!isObj(o)) bad(`${at} must be an object`);
+    if (typeof o.controllerId !== "string" || !ID_RE.test(o.controllerId)) bad(`${at}.controllerId must be a controller id`);
+    if (controllerIds && !controllerIds.has(o.controllerId)) bad(`${at}: no such controller ${o.controllerId}`);
+    if (seen.has(o.controllerId)) bad(`${at}: ${o.controllerId} is listed twice`);
+    seen.add(o.controllerId);
+    if (!Number.isInteger(o.channel) || o.channel < 1 || o.channel > MAX_CHANNEL) bad(`${at}.channel must be a whole number 1-${MAX_CHANNEL}`);
+    if (!Number.isInteger(o.leds) || o.leds < 1 || o.leds > MAX_LEDS) bad(`${at}.leds must be a whole number 1-${MAX_LEDS}`);
+    return { controllerId: o.controllerId, channel: o.channel, leds: o.leds };
+  });
+}
+
+/** Back-to-back outputs for controllers in order: [{ id, leds }] → outputs from channel 1. */
+export function autoOutputs(ctls) {
+  let ch = 1;
+  return ctls.filter(c => Number.isInteger(c.leds) && c.leds > 0).map(c => {
+    const o = { controllerId: c.id, channel: ch, leds: Math.min(c.leds, MAX_LEDS) };
+    ch += o.leds * 3;
+    return o;
+  });
+}
+
+const CUE_ID_RE = /^q_[A-Za-z0-9]{1,16}$/;
+const isInt = (v, a, b) => Number.isInteger(v) && v >= a && v <= b;
+// WLED segment keys a cue may set (the engine applies them with WLED's own deserializeState)
+const SEG_KEYS = new Set(["id", "start", "stop", "grp", "spc", "of", "on", "bri", "cct", "fx", "sx", "ix", "c1", "c2", "c3", "o1", "o2", "o3", "pal", "col", "rev", "mi", "rY", "mY", "tp", "si", "m12", "set", "n", "i", "startY", "stopY", "frz"]);
+
+export function newTimeline(durationMs = 60000) { return { durationMs, bpm: null, beatOffsetMs: 0, downbeat: 0, groups: [], sections: [], energy: null, hits: null, cues: [] }; }
+const GROUP_ID_RE = /^g_[A-Za-z0-9]{1,16}$/, SECTION_ID_RE = /^s_[A-Za-z0-9]{1,16}$/, B64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
+const rgbOk = v => Array.isArray(v) && v.length === 3 && v.every(x => isInt(x, 0, 255));
+
+/** timeline: { durationMs, bpm, beatOffsetMs, cues: [Cue] } (see show-timeline.js) */
+export function validateTimeline(tl) {
+  if (!isObj(tl)) bad("timeline must be an object");
+  const out = {};
+  if (!isInt(tl.durationMs, 1000, TL_LIMITS.maxDurationMs)) bad(`timeline.durationMs must be 1000-${TL_LIMITS.maxDurationMs}`);
+  out.durationMs = tl.durationMs;
+  if (tl.bpm === null || tl.bpm === undefined) out.bpm = null;
+  else if (typeof tl.bpm !== "number" || !(tl.bpm >= 30 && tl.bpm <= 300)) bad("timeline.bpm must be 30-300 or null");
+  else out.bpm = Math.round(tl.bpm * 1000) / 1000;
+  const off = tl.beatOffsetMs ?? 0;
+  if (typeof off !== "number" || !(off >= 0 && off <= 60000)) bad("timeline.beatOffsetMs must be 0-60000");
+  out.beatOffsetMs = Math.round(off * 10) / 10;
+  const db = tl.downbeat ?? 0;
+  if (!isInt(db, 0, 3)) bad("timeline.downbeat must be 0-3 (which beat starts a bar)");
+  out.downbeat = db;
+  // lane groups: cues on a group's lane play on every controller in it ("all": every controller of the show)
+  const groups = tl.groups ?? [];
+  if (!Array.isArray(groups) || groups.length > TL_LIMITS.groups) bad(`timeline.groups must list up to ${TL_LIMITS.groups} groups`);
+  const gids = new Set();
+  out.groups = groups.map((g, i) => {
+    if (!isObj(g) || typeof g.id !== "string" || !GROUP_ID_RE.test(g.id) || gids.has(g.id)) bad(`groups[${i}].id must look like g_abc123 (once)`);
+    gids.add(g.id);
+    if (typeof g.name !== "string" || !g.name.trim()) bad(`groups[${i}].name is required`);
+    if (!Array.isArray(g.controllerIds) || !g.controllerIds.length || g.controllerIds.length > 100 || !g.controllerIds.every(x => typeof x === "string" && ID_RE.test(x))) bad(`groups[${i}].controllerIds must list 1-100 controller ids`);
+    return { id: g.id, name: g.name.trim().slice(0, 40), controllerIds: [...new Set(g.controllerIds)] };
+  });
+  // song sections: markers (a section runs to the next one)
+  const sections = tl.sections ?? [];
+  if (!Array.isArray(sections) || sections.length > TL_LIMITS.sections) bad(`timeline.sections must list up to ${TL_LIMITS.sections} sections`);
+  const sids = new Set();
+  out.sections = sections.map((x, i) => {
+    if (!isObj(x) || typeof x.id !== "string" || !SECTION_ID_RE.test(x.id) || sids.has(x.id)) bad(`sections[${i}].id must look like s_abc123 (once)`);
+    sids.add(x.id);
+    if (!isInt(x.at, 0, out.durationMs - 1)) bad(`sections[${i}].at must be a whole number of ms inside the show`);
+    if (typeof x.name !== "string") bad(`sections[${i}].name must be text`);
+    return { id: x.id, at: x.at, name: x.name.trim().slice(0, 30) };
+  }).sort((a, b) => a.at - b.at);
+  // the song's loudness and bass, one byte per step (made by the editor from the song; "follow the music" reads it)
+  if (tl.energy === undefined || tl.energy === null) out.energy = null;
+  else {
+    const e = tl.energy;
+    if (!isObj(e) || !isInt(e.stepMs, 10, 1000)) bad("timeline.energy must be { stepMs, level, bass } or null");
+    const max = Math.ceil(TL_LIMITS.maxDurationMs / e.stepMs) + 64;   // the song's, which may be longer than the show
+    for (const k of ["level", "bass"]) if (typeof e[k] !== "string" || !B64_RE.test(e[k]) || e[k].length > Math.ceil(max / 3) * 4) bad(`timeline.energy.${k} must be base64 bytes, one per step`);
+    if (e.high !== undefined && (typeof e.high !== "string" || !B64_RE.test(e.high) || e.high.length > Math.ceil(max / 3) * 4)) bad("timeline.energy.high must be base64 bytes, one per step");
+    out.energy = { stepMs: e.stepMs, level: e.level, bass: e.bass, ...(e.high ? { high: e.high } : {}), ...(typeof e.song === "string" ? { song: e.song.slice(0, 60) } : {}) };
+  }
+  // the song's hits (made by the editor): kick / snare / hat / accent → ms, rising; what beat looks can follow
+  if (tl.hits === undefined || tl.hits === null) out.hits = null;
+  else {
+    if (!isObj(tl.hits)) bad("timeline.hits must be { kick, snare, hat, accent } or null");
+    out.hits = {};
+    for (const k of ["kick", "snare", "hat", "accent", "vocal", "bassnote", "guitar", "piano", "other"]) {
+      if (tl.hits[k] === undefined && !["kick", "snare", "hat", "accent"].includes(k)) continue;
+      const a = tl.hits[k] ?? [];
+      if (!Array.isArray(a) || a.length > 8000 || a.some((v, i) => !isInt(v, 0, TL_LIMITS.maxDurationMs) || (i && v < a[i - 1]))) bad(`timeline.hits.${k} must be rising whole ms (≤ 8000)`);
+      out.hits[k] = a.slice();
+    }
+    if (typeof tl.hits.song === "string") out.hits.song = tl.hits.song.slice(0, 60);
+    if (tl.hits.source === "stems") out.hits.source = "stems";
+  }
+  // the separated instruments' loudness and the singer's notes (made by the editor; the audio itself isn't kept)
+  if (tl.stems === undefined || tl.stems === null) out.stems = null;
+  else {
+    const st = tl.stems;
+    if (!isObj(st) || !isInt(st.stepMs, 10, 1000) || !isObj(st.level)) bad("timeline.stems must be { stepMs, level: { vocals, … }, pitch, pitchRange } or null");
+    const max = Math.ceil(Math.ceil(TL_LIMITS.maxDurationMs / st.stepMs + 64) / 3) * 4;
+    const level = {};
+    for (const [k, v] of Object.entries(st.level)) {
+      if (!STEM_NAMES.includes(k)) bad(`timeline.stems.level.${k}: the instruments are ${STEM_NAMES.join(", ")}`);
+      if (typeof v !== "string" || !B64_RE.test(v) || v.length > max) bad(`timeline.stems.level.${k} must be base64 bytes, one per step`);
+      level[k] = v;
+    }
+    out.stems = { stepMs: st.stepMs, level };
+    if (st.pitch !== undefined && st.pitch !== null) {
+      if (typeof st.pitch !== "string" || !B64_RE.test(st.pitch) || st.pitch.length > max) bad("timeline.stems.pitch must be base64 bytes (MIDI notes), one per step");
+      out.stems.pitch = st.pitch;
+    }
+    if (st.pitchRange !== undefined) {
+      if (!Array.isArray(st.pitchRange) || st.pitchRange.length !== 2 || !st.pitchRange.every(v => isInt(v, 0, 127))) bad("timeline.stems.pitchRange must be [lo, hi] MIDI notes");
+      out.stems.pitchRange = st.pitchRange.slice();
+    }
+    for (const k of ["model", "song"]) if (typeof st[k] === "string") out.stems[k] = st[k].slice(0, 60);
+  }
+  if (!Array.isArray(tl.cues)) bad("timeline.cues must be a list");
+  if (tl.cues.length > TL_LIMITS.cues) bad(`too many cues (max ${TL_LIMITS.cues})`);
+  const ids = new Set();
+  out.cues = tl.cues.map((c, i) => {
+    const at = `cues[${i}]`;
+    if (!isObj(c)) bad(`${at} must be an object`);
+    if (typeof c.id !== "string" || !CUE_ID_RE.test(c.id)) bad(`${at}.id must look like q_abc123`);
+    if (ids.has(c.id)) bad(`${at}: id ${c.id} is used twice`);
+    ids.add(c.id);
+    if (typeof c.controllerId !== "string" || !ID_RE.test(c.controllerId)) bad(`${at}.controllerId must be a controller id, a group id or "all"`);
+    if (GROUP_ID_RE.test(c.controllerId) && !gids.has(c.controllerId)) bad(`${at}.controllerId: no group ${c.controllerId}`);
+    if (!isInt(c.at, 0, out.durationMs - 1)) bad(`${at}.at must be a whole number of ms inside the show`);
+    if (!isInt(c.dur, TL_LIMITS.minDurMs, TL_LIMITS.maxDurationMs)) bad(`${at}.dur must be ${TL_LIMITS.minDurMs} ms or more`);
+    const q = { id: c.id, controllerId: c.controllerId, at: c.at, dur: Math.min(c.dur, out.durationMs - c.at) };
+    if (c.name !== undefined && c.name !== null && c.name !== "") {
+      if (typeof c.name !== "string") bad(`${at}.name must be text`);
+      q.name = c.name.trim().slice(0, 60);
+    }
+    if (!isObj(c.state) || !Array.isArray(c.state.seg) || !c.state.seg.length) bad(`${at}.state must be { seg: [segment, ...] }`);
+    if (c.state.seg.length > TL_LIMITS.segs) bad(`${at}: at most ${TL_LIMITS.segs} segments`);
+    const seg = c.state.seg.map((x, j) => {
+      if (!isObj(x)) bad(`${at}.state.seg[${j}] must be an object`);
+      const o = {};
+      for (const [k, v] of Object.entries(x)) if (SEG_KEYS.has(k)) o[k] = v;
+      return o;
+    });
+    q.state = { seg };
+    if (c.state.bri !== undefined) { if (!isInt(c.state.bri, 1, 255)) bad(`${at}.state.bri must be 1-255`); q.state.bri = c.state.bri; }
+    if (JSON.stringify(q.state).length > TL_LIMITS.stateBytes) bad(`${at}.state is too large`);
+    if (c.source !== undefined && c.source !== null) {
+      if (!isObj(c.source) || typeof c.source.name !== "string") bad(`${at}.source must be { kind, name }`);
+      q.source = { kind: c.source.kind === "scene" ? "scene" : "effect", name: c.source.name.slice(0, 80) };
+    }
+    q.bri = c.bri === undefined ? 255 : c.bri;
+    if (!isInt(q.bri, 0, 255)) bad(`${at}.bri must be 0-255`);
+    q.beat = c.beat ?? null;
+    if (q.beat !== null && !BEAT_LOOKS.includes(q.beat)) bad(`${at}.beat must be ${BEAT_LOOKS.map(b => `"${b}"`).join(" or ")} or null`);
+    if (c.beatOn !== undefined && c.beatOn !== null && c.beatOn !== "beat") {
+      if (!BEAT_ON.includes(c.beatOn)) bad(`${at}.beatOn must be ${BEAT_ON.map(b => `"${b}"`).join(", ")}`);
+      q.beatOn = c.beatOn;
+    }
+    for (const k of ["fadeIn", "fadeOut"]) {
+      const v = c[k] ?? 0;
+      if (!isInt(v, 0, q.dur)) bad(`${at}.${k} must be 0 to the cue's length (ms)`);
+      q[k] = v;
+    }
+    // follow the music: brightness / speed / intensity follow the song's loudness or bass (amounts in %)
+    if (c.react !== undefined && c.react !== null) {
+      const r = c.react;
+      if (!isObj(r) || !REACT_TO.includes(r.to)) bad(`${at}.react.to must be ${REACT_TO.map(x => `"${x}"`).join(" or ")}`);
+      const o = { to: r.to };
+      for (const k of ["bri", "sx", "ix"]) { const v = r[k] ?? 0; if (!isInt(v, 0, 100)) bad(`${at}.react.${k} must be 0-100`); o[k] = v; }
+      if (r.hue !== undefined && r.hue !== 0) { if (!isInt(r.hue, 0, 100)) bad(`${at}.react.hue must be 0-100`); o.hue = r.hue; }
+      if (o.bri || o.sx || o.ix || o.hue) q.react = o;
+    }
+    // keyframes: values that change over the cue ([ms into the cue, value], by time)
+    if (c.keys !== undefined && c.keys !== null) {
+      if (!isObj(c.keys)) bad(`${at}.keys must be an object`);
+      const keys = {};
+      for (const [k, list] of Object.entries(c.keys)) {
+        if (!["bri", "sx", "ix", "col"].includes(k)) bad(`${at}.keys.${k}: only bri, sx, ix and col change over a cue`);
+        if (!Array.isArray(list) || list.length > TL_LIMITS.keys) bad(`${at}.keys.${k} must list up to ${TL_LIMITS.keys} keys`);
+        const ks = list.map((p, j) => {
+          if (!Array.isArray(p) || p.length !== 2 || !isInt(p[0], 0, q.dur)) bad(`${at}.keys.${k}[${j}] must be [ms into the cue, value]`);
+          if (k === "col" ? !rgbOk(p[1]) : !isInt(p[1], 0, 255)) bad(`${at}.keys.${k}[${j}]: the value must be ${k === "col" ? "[r, g, b]" : "0-255"}`);
+          return [p[0], k === "col" ? p[1].slice() : p[1]];
+        }).sort((a, b) => a[0] - b[0]);
+        if (ks.length) keys[k] = ks;
+      }
+      if (Object.keys(keys).length) q.keys = keys;
+    }
+    return q;
+  });
+  if (JSON.stringify(out).length > 4 * 1024 * 1024) bad("the timeline is too large");
+  return out;
+}
+
+function validateName(n) {
+  if (typeof n !== "string" || !n.trim()) bad("name is required");
+  return n.trim().slice(0, 80);
+}
+
+// An .m4a can hold Apple Lossless (ALAC): only Safari plays it, not Chrome, Edge, Firefox or the server's sound player.
+// Its sample description sits in the file's "moov" box, at the start or the end of the file.
+async function refuseUnplayable(file, size) {
+  const fh = await fsp.open(file, "r");
+  try {
+    const span = Math.min(size, 4 * 1024 * 1024), parts = [];
+    for (const at of size > span ? [0, size - span] : [0]) { const b = Buffer.alloc(span); await fh.read(b, 0, span, at); parts.push(b); }
+    for (const b of parts) {
+      for (let i = b.indexOf("stsd"); i >= 0; i = b.indexOf("stsd", i + 4)) {
+        if (b.subarray(i, i + 40).includes("alac")) throw new HttpError(415, "this .m4a is Apple Lossless (ALAC), which browsers other than Safari and the server can't play: make an AAC or MP3 copy first (in Apple Music: select it → File → Convert → Create AAC Version), or add it from your Plex (Glowsmith gets an MP3 from Plex)");
+      }
+    }
+  } finally { await fh.close(); }
+}
+
+const cleanFileName = s => String(s || "").replace(/[\x00-\x1f\\/:*?"<>|]+/g, "_").trim().slice(0, 120) || null;
+
+function nextStamp(prev) {
+  let t = Date.now();
+  const p = prev ? Date.parse(prev) : NaN;
+  if (Number.isFinite(p) && t <= p) t = p + 1;
+  return new Date(t).toISOString();
+}
+
+export class Shows {
+  // store: JsonFile { shows: [] }; dir: where the files go
+  constructor({ store, dir, emit }) {
+    this.store = store;
+    this.dir = dir;
+    this.emit = emit || (() => {});
+    fs.mkdirSync(dir, { recursive: true });
+    for (const f of fs.readdirSync(dir)) if (f.includes(".tmp-")) fs.rmSync(path.join(dir, f), { force: true });
+  }
+
+  list() { return this.store.get().shows; }
+  get(id) {
+    const s = this.store.get().shows.find(x => x.id === id);
+    if (!s) throw new HttpError(404, "no such show");
+    return s;
+  }
+  sequencePath(id) { return path.join(this.dir, `${id}.fseq`); }
+  audioPath(id) { return path.join(this.dir, `${id}.audio`); }
+
+  async create(body, { controllerIds, defaultOutputs = [] } = {}) {
+    if (!isObj(body)) bad("body must be an object");
+    const name = validateName(body.name);
+    const outputs = body.outputs === undefined ? defaultOutputs : validateOutputs(body.outputs, { controllerIds });
+    const kind = body.kind ?? "sequence";
+    if (kind !== "sequence" && kind !== "timeline") bad('kind must be "sequence" or "timeline"');
+    const timeline = kind === "timeline" ? (body.timeline === undefined ? newTimeline() : validateTimeline(body.timeline)) : null;
+    const s = await this.store.update(d => {
+      if (d.shows.length >= MAX_SHOWS) throw new HttpError(400, `too many shows (max ${MAX_SHOWS})`);
+      const taken = new Set(d.shows.map(x => x.id));
+      let id;
+      do id = "sh_" + crypto.randomBytes(3).toString("hex"); while (taken.has(id));
+      const s = { id, name, kind, outputs, sequence: null, audio: null, updatedAt: nextStamp(null) };
+      if (timeline) s.timeline = timeline;
+      d.shows.push(s);
+      return s;
+    });
+    this.emit("shows", { id: s.id });
+    return s;
+  }
+
+  async patch(id, body, { controllerIds } = {}) {
+    if (!isObj(body)) bad("body must be an object");
+    const name = body.name === undefined ? undefined : validateName(body.name);
+    const outputs = body.outputs === undefined ? undefined : validateOutputs(body.outputs, { controllerIds });
+    return this.#change(id, s => {
+      if (name !== undefined) s.name = name;
+      if (outputs !== undefined) s.outputs = outputs;
+    });
+  }
+
+  /** Replaces a timeline show's timeline. ifMatch: the updatedAt it was based on (409 when it changed since). */
+  async putTimeline(id, body, { ifMatch } = {}) {
+    const cur = this.get(id);
+    if (cur.kind !== "timeline") throw new HttpError(409, "this show plays an xLights sequence: it has no timeline");
+    const tl = validateTimeline(body);
+    if (ifMatch && ifMatch !== cur.updatedAt) throw new HttpError(409, "the timeline was changed somewhere else", { updatedAt: cur.updatedAt });
+    return this.#change(id, s => { s.timeline = tl; });
+  }
+
+  async #change(id, fn) {
+    const s = await this.store.update(d => {
+      const i = d.shows.findIndex(x => x.id === id);
+      if (i < 0) throw new HttpError(404, "no such show");
+      const s = { ...d.shows[i] };
+      fn(s);
+      s.updatedAt = nextStamp(s.updatedAt);
+      d.shows[i] = s;
+      return s;
+    });
+    this.emit("shows", { id });
+    return s;
+  }
+
+  async remove(id) {
+    await this.store.update(d => {
+      const i = d.shows.findIndex(x => x.id === id);
+      if (i < 0) throw new HttpError(404, "no such show");
+      d.shows.splice(i, 1);
+    });
+    await Promise.all([fsp.rm(this.sequencePath(id), { force: true }), fsp.rm(this.audioPath(id), { force: true })]);
+    this.emit("shows", { id, deleted: true });
+  }
+
+  // A controller was removed: drop its outputs.
+  async removeController(cid) {
+    const hit = this.list().filter(s => s.outputs.some(o => o.controllerId === cid)).map(s => s.id);
+    for (const id of hit) await this.#change(id, s => { s.outputs = s.outputs.filter(o => o.controllerId !== cid); });
+  }
+
+  // Streams the request body to `final` through a temp file; `check(tmp)` may throw to reject it.
+  // src: the stream to read (default: the request itself)
+  async #receive(req, final, limit, check, src = req) {
+    const declared = Number(req.headers["content-length"]);
+    if (Number.isFinite(declared) && declared > limit) { req.closeAfterResponse = true; throw new HttpError(413, `the file is too large (max ${Math.round(limit / 1048576)} MB)`); }
+    const tmp = `${final}.tmp-${crypto.randomBytes(4).toString("hex")}`;
+    let n = 0;
+    const counter = new Transform({
+      transform(chunk, _enc, cb) {
+        n += chunk.length;
+        if (n > limit) return cb(new HttpError(413, `the file is too large (max ${Math.round(limit / 1048576)} MB)`));
+        cb(null, chunk);
+      },
+    });
+    try {
+      await pipeline(src, counter, fs.createWriteStream(tmp));
+      if (!n) bad("the file is empty");
+      const info = await check(tmp, n);
+      await fsp.rename(tmp, final);
+      return info;
+    } catch (e) {
+      await fsp.rm(tmp, { force: true });
+      if (e?.status === 413) req.closeAfterResponse = true;
+      throw e;
+    }
+  }
+
+  async putSequence(id, req) {
+    if (this.get(id).kind === "timeline") throw new HttpError(409, "this show is made on its timeline: it has no sequence file");
+    const seq = await this.#receive(req, this.sequencePath(id), MAX_SEQUENCE_BYTES, (tmp, size) => {
+      let r;
+      try { r = FseqReader.open(tmp); } catch (e) { if (e instanceof FseqError) bad(e.message); throw e; }
+      try {
+        if (!r.frames) bad("the sequence has no frames");
+        return { size, version: r.h.version, frames: r.frames, stepMs: r.stepMs, channels: r.h.channels, durationMs: r.durationMs,
+          compression: r.h.compression, sparse: !!r.ranges, media: mediaName(r.h), truncated: !!r.truncated, uploadedAt: new Date().toISOString() };
+      } finally { r.close(); }
+    });
+    const name = cleanFileName(req.headers["x-filename"] && decodeURIComponent(String(req.headers["x-filename"])));
+    return this.#change(id, s => { s.sequence = { ...seq, name }; });
+  }
+
+  async putAudio(id, req) {
+    this.get(id);
+    let name = null;
+    try { name = cleanFileName(req.headers["x-filename"] && decodeURIComponent(String(req.headers["x-filename"]))); } catch {}
+    let type = String(req.headers["content-type"] || "").split(";")[0].trim().toLowerCase();
+    if (!AUDIO_TYPES.has(type)) {
+      const ext = (name || "").split(".").pop().toLowerCase();
+      type = EXT_TYPES[ext] || type;
+    }
+    if (!AUDIO_TYPES.has(type)) { req.closeAfterResponse = true; throw new HttpError(415, "the song must be an audio file (MP3, M4A, OGG, WAV or FLAC)"); }
+    const audio = await this.#receive(req, this.audioPath(id), MAX_AUDIO_BYTES, async (tmp, size) => {
+      if (type === "audio/mp4" || type === "audio/x-m4a" || type === "audio/aac") await refuseUnplayable(tmp, size);
+      return { name, type, size, uploadedAt: new Date().toISOString() };
+    });
+    return this.#change(id, s => { s.audio = audio; });
+  }
+
+  /** A song from the music catalog (lib/music.js): stream = its file; credit = who made it and its license. */
+  async putAudioFrom(id, stream, { name, type, size = null, credit = null }) {
+    this.get(id);
+    if (!AUDIO_TYPES.has(type)) bad("the catalog track isn't an audio file this app plays");
+    const headers = size ? { "content-length": String(size) } : {};
+    const audio = await this.#receive({ headers }, this.audioPath(id), MAX_AUDIO_BYTES,
+      (_tmp, n) => ({ name: cleanFileName(name), type, size: n, uploadedAt: new Date().toISOString(), ...(credit ? { credit } : {}) }), stream);
+    return this.#change(id, s => { s.audio = audio; });
+  }
+
+  /** The order shows are listed (and played by "Play all"): ids = every show's id, in the new order. */
+  async reorder(ids) {
+    if (!Array.isArray(ids) || !ids.every(x => typeof x === "string")) bad("ids must list show ids");
+    await this.store.update(d => {
+      const have = new Set(d.shows.map(x => x.id));
+      if (ids.length !== have.size || new Set(ids).size !== ids.length || !ids.every(x => have.has(x))) throw new HttpError(409, "the list of shows changed: reload and try again");
+      const by = new Map(d.shows.map(x => [x.id, x]));
+      d.shows = ids.map(x => by.get(x));
+    });
+    this.emit("shows", { order: ids });
+    return this.list();
+  }
+
+  async removeAudio(id) {
+    this.get(id);
+    await fsp.rm(this.audioPath(id), { force: true });
+    return this.#change(id, s => { s.audio = null; });
+  }
+}
