@@ -2,6 +2,7 @@
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
+import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { JsonFile, cleanTmp } from "./store.js";
 import { createLogger } from "./logger.js";
@@ -122,6 +123,8 @@ export function createApp(opts = {}) {
     autostart: opts.autostart ?? true,    // pollers + scheduler
     // the program that plays a show's song from the server ("prog args {file} {start}"); only from the environment
     audioCommand: opts.audioCommand ?? (process.env.GLOWSMITH_AUDIO_CMD || null),
+    // the listen page alone on its own port (for a tunnel or proxy to publish; nothing else is served there)
+    listenPort: opts.listenPort ?? (Number((opts.env || process.env).LISTEN_PORT) || null),
     audioPlayers: opts.audioPlayers || null,   // tests: { ffplay: path, ... } instead of looking on PATH
     soundDevice: opts.soundDevice || null,     // tests: () => null | "why there's no sound card" (default: lib/audio-out.js soundDeviceProblem)
     musicFetch: opts.musicFetch || null,       // tests: a fake fetch for the music catalog (lib/music.js)
@@ -979,13 +982,64 @@ export function createApp(opts = {}) {
     }
   });
 
+  // ---- the listen page alone, on its own port (o.listenPort, env LISTEN_PORT): what a tunnel (Cloudflare Tunnel,
+  // Tailscale Funnel) or a reverse proxy publishes to the internet. Only the page, its files and GET /api/listen,
+  // /api/listen/audio/:show are there: the rest of the app (no password) isn't reachable through it at all.
+  const LISTEN_FILES = new Set(["/listen.html", "/js/listen.js", "/js/show-sync.js", "/css/tokens.css", "/css/base.css", "/css/components.css", "/css/pages.css",
+    "/anvil.svg", "/favicon.svg", "/favicon-32.png", "/apple-touch-icon.png", "/fonts/silkscreen-400.woff2", "/fonts/silkscreen-700.woff2"]);
+  const LISTEN_API_RE = /^\/api\/listen(\/audio\/[A-Za-z0-9_-]{1,40})?$/;
+  const LISTEN_MAX_STREAMS = 64;      // songs being downloaded at once (each visitor's phone fetches its song once)
+  let listenStreams = 0;
+  // inline scripts of listen.html (the theme, before first paint) by hash, so the page needs no 'unsafe-inline' for scripts
+  const listenScriptHashes = (() => {
+    try {
+      const html = fs.readFileSync(path.join(o.wwwDir, "listen.html"), "utf8");
+      return [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => `'sha256-${crypto.createHash("sha256").update(m[1]).digest("base64")}'`).join(" ");
+    } catch { return ""; }
+  })();
+  const LISTEN_HEADERS = {
+    "Content-Security-Policy": `default-src 'self'; script-src 'self' ${listenScriptHashes}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`,
+    "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer", "Cross-Origin-Opener-Policy": "same-origin",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+  };
+  async function handleListen(req, res) {
+    for (const [k, v] of Object.entries(LISTEN_HEADERS)) res.setHeader(k, v);
+    let url;
+    try { url = new URL(req.url, "http://x"); } catch { return sendJson(res, 400, { error: "bad URL" }); }
+    try {
+      if (req.method !== "GET" && req.method !== "HEAD") throw new HttpError(405, "method not allowed");
+      const p = url.pathname === "/" ? "/listen.html" : url.pathname;
+      if (LISTEN_FILES.has(p)) { if (await serveStatic(req, res, p)) return; }
+      else if (LISTEN_API_RE.test(p)) {
+        if (!p.includes("/audio/")) return await api(req, res, url);
+        if (listenStreams >= LISTEN_MAX_STREAMS) throw new HttpError(503, "too many listeners right now: try again in a minute");
+        listenStreams++;
+        res.once("close", () => { listenStreams--; });
+        return await api(req, res, url);
+      }
+      res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+      res.end("not found");
+    } catch (e) {
+      if (!req.complete) res.setHeader?.("Connection", "close");
+      sendError(res, e, log);
+    }
+  }
+  const listenServer = o.listenPort != null ? http.createServer({ requestTimeout: 120000, headersTimeout: 20000, keepAliveTimeout: 5000 }, (req, res) => {
+    handleListen(req, res).catch(e => { log.error("listen page:", e); try { sendError(res, e, log); } catch {} });
+  }) : null;
+  listenServer?.on("clientError", (err, socket) => socket.destroy());
+
   let closing = null;
   const app = {
-    server, stores, controllers, devices, live, scheduler, sse, events, layouts, views, effects, shows, player, ddp, version, seeding, options: o,
+    server, listenServer, stores, controllers, devices, live, scheduler, sse, events, layouts, views, effects, shows, player, ddp, version, seeding, options: o,
     get ha() { return haClient; },
     async listen(port = 8080, host) {
       await seeding;
       await new Promise((resolve, reject) => { server.once("error", reject); server.listen(port, host, () => { server.off("error", reject); resolve(); }); });
+      if (listenServer) {
+        await new Promise((resolve, reject) => { listenServer.once("error", reject); listenServer.listen(o.listenPort, host, () => { listenServer.off("error", reject); resolve(); }); });
+        log.info(`the listen page alone on port ${listenServer.address().port} (publish this one: see README "The listen page from outside")`);
+      }
       if (o.autostart) { controllers.start(); scheduler.start(); }
       if (o.haLive) live.start();
       return server.address().port;
@@ -1003,6 +1057,7 @@ export function createApp(opts = {}) {
         live.stop();
         sse.close();
         for (const s of upgradeSockets) s.destroy();
+        if (listenServer?.listening) { listenServer.closeAllConnections?.(); listenServer.close(); }
         await new Promise(resolve => {
           if (!server.listening) return resolve();
           const t = setTimeout(() => { server.closeAllConnections?.(); }, graceMs);

@@ -533,7 +533,8 @@ async function soundSettings() {
       </div>
       <div class="field"><label class="field-label" for="ss-st">FM station</label>
         <input id="ss-st" class="input" style="max-width:220px" data-station maxlength="40" placeholder="88.1 FM" value="${esc(cfg.station || "")}">
-        <div class="field-hint">Shown on the listen page for visitors: <a href="${esc(listenUrl)}" target="_blank" rel="noopener">${esc(listenUrl)}</a></div></div>
+        <div class="field-hint">Shown on the listen page for visitors: <a href="${esc(listenUrl)}" target="_blank" rel="noopener">${esc(listenUrl)}</a>.
+          For visitors outside your Wi-Fi, publish just the listen page (without opening a port): <a href="https://github.com/ofaolin/glowsmith#the-listen-page-from-outside" target="_blank" rel="noopener">how</a>.</div></div>
       <p class="field-error" data-err role="alert" hidden></p>
     </div>
     <div class="dialog-foot"><button class="btn btn-subtle" type="button" data-close>Cancel</button><button class="btn btn-primary" type="button" data-save>Save</button></div>`;

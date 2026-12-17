@@ -1235,6 +1235,17 @@ Between shows it says when the next scheduled one starts (`upcoming`: the next
 occurrence of an enabled schedule that plays shows, in the visitor's words:
 "in 12 minutes", "tonight at 6:00 PM", "Friday at 5:30 PM"), or that none is
 scheduled; while a list plays, what's next and until when.
+
+**The listen port** (`LISTEN_PORT` / `createApp({ listenPort })`, `handleListen`
+in `lib/app.js`): a second HTTP server with the listen page alone, for a tunnel
+(Cloudflare Tunnel, Tailscale Funnel: `docker-compose.yml` profiles `cloudflare` /
+`tailscale`) or a proxy to publish. An allow-list: `/` and `/listen.html`, the
+files it loads (`js/listen.js`, `js/show-sync.js`, four CSS files, fonts, icons),
+`GET`/`HEAD /api/listen` and `/api/listen/audio/:show`; everything else 404, other
+methods 405 (paths are matched after URL parsing, so `..` and encodings can't
+reach other files). Headers: a strict CSP (`default-src 'self'`, the inline
+theme script by its SHA-256, `frame-ancestors 'none'`), `nosniff`,
+`no-referrer`. At most 64 songs downloading at once (503 after).
 Shows the FM station if set, and the song's credit (catalog songs). To open it to visitors outside your network,
 put a reverse proxy in front that passes only `/listen.html`, `/js/listen.js`,
 `/js/show-sync.js`, `/css/`, `/anvil.svg`, `/favicon*` and `/api/listen` (GET);

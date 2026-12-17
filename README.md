@@ -231,6 +231,7 @@ Scenes, playlists and custom effects you save in the Forge live **on each contro
 | `WLED_HOST` | none | optional, v1 compatibility: on first start with no controllers, adds one named "WLED" at this address |
 | `HA_URL`, `HA_TOKEN` | none | optional: Home Assistant URL and long-lived token, used when no Home Assistant settings are saved yet |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` |
+| `LISTEN_PORT` | none | optional: the listen page alone on this port (and nothing else of Glowsmith), for a tunnel to publish: see [The listen page from outside](#the-listen-page-from-outside) |
 
 ### Troubleshooting
 
@@ -264,8 +265,8 @@ Scenes, playlists and custom effects you save in the Forge live **on each contro
 - **Your Plex.** Settings → Music: the server's address on your network (`http://<ip>:32400`) and your Plex token
   (in Plex Web, open a song → ⋯ → Get Info → View XML: the address ends with `X-Plex-Token=…`). Glowsmith's server
   talks to Plex; browsers never see the token. *Test connection* lists your music libraries.
-- **Visitors on the listen page.** It needs to be reachable from their phones: a guest Wi-Fi, or a reverse proxy
-  that opens only `/listen.html`, `/js/listen.js`, `/js/show-sync.js`, `/css/`, `/anvil.svg` and `/api/listen`.
+- **Visitors on the listen page.** It needs to be reachable from their phones: your guest Wi-Fi, or from the
+  internet through a tunnel to the listen port: see [The listen page from outside](#the-listen-page-from-outside).
   Don't open the rest of Glowsmith to the internet: it has no login.
 - **"This sequence is zstd-compressed".** Without Docker, zstd needs Node 22.15 or newer. Or in xLights'
   preferences, change the FSEQ version to one without zstd (V2 zlib, V2 uncompressed or V1) and save the
@@ -387,6 +388,32 @@ Forge writes (scenes, playlists, custom effects, favorites) take a short lock on
 (`/glowsmith.lock`), re-read the latest file and write it back in one upload, so two people saving at once take
 turns instead of undoing each other. A copy of the previous `presets.json` is kept as
 `/glowsmith-presets-backup.json`.
+
+### The listen page from outside
+
+Visitors on the street, on their phone's mobile data, can hear the show on the listen page if it's on the
+internet. Glowsmith has no login, so never publish the app itself: set `LISTEN_PORT` (e.g. `8081`) and Glowsmith
+also serves **the listen page alone** on that port: the page, its files and the two read-only calls it makes
+(what's playing, and that song). Nothing else answers there, not the dashboard, not the API, not your controllers.
+Then let a tunnel publish that port. A tunnel connects *out* from your house, so **no port is opened on your
+router** and your home address isn't shown. Both of these are free:
+
+- **Cloudflare Tunnel** (needs a domain on Cloudflare): your own address like `https://listen.example.com`. In the
+  Cloudflare dashboard, *Zero Trust → Networks → Tunnels → Create a tunnel* (Cloudflared), copy its token, and add a
+  public hostname for the service `http://glowsmith:8081`. Put `CLOUDFLARE_TUNNEL_TOKEN=…` in a `.env` file next to
+  `docker-compose.yml` and run `docker compose --profile cloudflare up -d`. Just trying it without a domain:
+  `docker run --rm --network glowsmith_default cloudflare/cloudflared tunnel --url http://glowsmith:8081` prints a
+  temporary `https://….trycloudflare.com` address (a new one every time).
+- **Tailscale Funnel** (a free Tailscale account): `https://glowsmith-listen.<your tailnet>.ts.net`. In the Tailscale
+  admin console, allow Funnel in the access controls (the `funnel` node attribute) and make an auth key
+  (*Settings → Keys*). Put `TS_AUTHKEY=tskey-…` in a `.env` file next to `docker-compose.yml` and run
+  `docker compose --profile tailscale up -d`. Funnel publishes only the listen port; your tailnet stays private.
+  (Tailscale without Funnel only reaches your own devices, not visitors.)
+
+Without Docker, run `cloudflared` or `tailscale funnel` on the same machine against `http://localhost:8081`. With
+`network_mode: host`, use `http://localhost:8081` (or the host's address) instead of `http://glowsmith:8081`. Put the
+address on a sign or a QR code by the road. Streaming a song over the internet needs the rights to it (see
+[About music](#about-music)).
 
 ## About music
 

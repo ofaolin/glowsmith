@@ -10,6 +10,7 @@ services:
       # WLED_HOST: 192.168.1.50       # optional: adds this controller on first start
       # HA_URL: http://homeassistant.local:8123   # optional: Home Assistant for smart outlets
       # HA_TOKEN: <long-lived access token>
+      # LISTEN_PORT: 8081            # the listen page alone on its own port, for a tunnel to publish (below)
     ports:
       - "8080:80"                     # then open http://<this machine>:8080/
     volumes:
@@ -23,5 +24,45 @@ services:
     # mDNS discovery of controllers ("Find controllers") needs the host network:
     # network_mode: host              # then set PORT (e.g. PORT: 8080) and drop "ports"
 
+  # The listen page on the internet without opening any port on your router: set LISTEN_PORT above,
+  # then run ONE of these (README → "The listen page from outside"). They connect out to Cloudflare /
+  # Tailscale and pass visitors to http://glowsmith:8081, where only the listen page is served.
+
+  # Cloudflare Tunnel: your own address (listen.example.com). docker compose --profile cloudflare up -d
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    profiles: ["cloudflare"]
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}   # the tunnel's token (put it in a .env file next to this one)
+    depends_on: [glowsmith]
+
+  # Tailscale Funnel: https://glowsmith-listen.<your tailnet>.ts.net. docker compose --profile tailscale up -d
+  tailscale:
+    image: tailscale/tailscale:latest
+    profiles: ["tailscale"]
+    hostname: glowsmith-listen
+    restart: unless-stopped
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY:-}                  # an auth key (in a .env file next to this one)
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_USERSPACE: "true"
+      TS_SERVE_CONFIG: /config/funnel.json
+    configs:
+      - source: funnel
+        target: /config/funnel.json
+    volumes:
+      - tailscale-state:/var/lib/tailscale
+    depends_on: [glowsmith]
+
+configs:
+  funnel:   # Funnel on 443 → the listen port (only), $${TS_CERT_DOMAIN} is filled in by Tailscale
+    content: |
+      {"TCP": {"443": {"HTTPS": true}},
+       "Web": {"$${TS_CERT_DOMAIN}:443": {"Handlers": {"/": {"Proxy": "http://glowsmith:8081"}}}},
+       "AllowFunnel": {"$${TS_CERT_DOMAIN}:443": true}}
+
 volumes:
   glowsmith-data:
+  tailscale-state:
