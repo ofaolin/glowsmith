@@ -16,6 +16,11 @@
 // they are sent {"live": false} so they go back to their own effect at once
 // (otherwise WLED waits ~2.5 s).
 // The song can play from this server's sound output (lib/audio-out.js).
+// Starting takes a moment (engines, DNS, power): every play / test / sync check
+// / stop takes a ticket (this.req) first, and a start whose ticket is no longer
+// the latest when it resumes drops what it made and returns the status with
+// replaced: true. The old run is detached at once when the new one starts; its
+// controllers are handed back in the background.
 // See docs/ARCHITECTURE.md "Shows".
 import dns from "node:dns/promises";
 import net from "node:net";
@@ -53,7 +58,7 @@ export class Player {
     this.activity = activity || (() => {});
     this.onBusy = onBusy || (() => {});
     this.onIdle = onIdle || (() => {});
-    this.gen = 0;
+    this.req = 0;        // the latest play / test / sync check / stop: earlier starts still on their way give up
     this.cur = null;     // the run in progress
     this.last = null;    // { showId, name, endedAt, reason } of the last run
     this.list = null;    // { ids, index, loop, untilAt, label } a list of shows playing one after another
@@ -93,8 +98,11 @@ export class Player {
   async play(showId, opts = {}) {
     this.#prepare(showId, opts).reader?.close();   // check first: a show that can't play leaves the list alone
     this.#clearList();
-    return this.#playShow(showId, opts);
+    return this.#playShow(showId, opts, ++this.req);
   }
+
+  // a start that was overtaken by a later play / stop while it waited
+  #replaced() { return { ...this.status(), replaced: true }; }
 
   // what a show needs to play, or why it can't
   #prepare(showId, { startMs = 0 } = {}) {
@@ -115,7 +123,7 @@ export class Player {
     return { show, reader, durationMs: reader.durationMs, stepMs: reader.stepMs, frames: reader.frames };
   }
 
-  async #playShow(showId, { startMs = 0, loop = false } = {}) {
+  async #playShow(showId, { startMs = 0, loop = false } = {}, req) {
     const p = this.#prepare(showId, { startMs });
     const { show } = p;
     let lanes = null;
@@ -124,10 +132,15 @@ export class Player {
       let pos = null;
       try { pos = this.positions?.(show.outputs) || null; } catch (e) { this.log?.warn?.(`house positions: ${e.message}`); }
       try {
-        for (const o of show.outputs) lanes.set(o.controllerId, await LaneRenderer.create({ createEngine: this.createEngine, leds: o.leds, timeline: show.timeline, controllerId: o.controllerId, order: show.outputs.map(x => x.controllerId), positions: pos?.get(o.controllerId) || null }));
-      } catch (e) { for (const l of lanes.values()) l.destroy(); throw e; }
+        for (const o of show.outputs) {
+          const lane = await LaneRenderer.create({ createEngine: this.createEngine, leds: o.leds, timeline: show.timeline, controllerId: o.controllerId, order: show.outputs.map(x => x.controllerId), positions: pos?.get(o.controllerId) || null, at: startMs });
+          lanes.set(o.controllerId, lane);
+          if (req !== this.req) { for (const l of lanes.values()) l.destroy(); p.reader?.close(); return this.#replaced(); }
+        }
+      } catch (e) { for (const l of lanes.values()) l.destroy(); p.reader?.close(); throw e; }
     }
-    return this.#start({
+    if (req !== this.req) { p.reader?.close(); return this.#replaced(); }
+    return this.#start(req, {
       mode: "show", showId, name: show.name, loop: !!loop, startMs, outputs: show.outputs,
       stepMs: p.stepMs, frames: p.frames, durationMs: p.durationMs, reader: p.reader, lanes,
       song: show.audio ? { file: this.shows.audioPath(showId), type: show.audio.type } : null,
@@ -157,7 +170,7 @@ export class Player {
     const l = this.list;
     if (!l) return this.status();
     l.index = i;
-    try { return await this.#playShow(l.ids[i]); }
+    try { return await this.#playShow(l.ids[i], {}, ++this.req); }
     catch (e) {
       if (this.list !== l) throw e;
       this.activity({ kind: "show", ok: false, msg: `Skipped "${this.#name(l.ids[i])}": ${e.message}` });
@@ -181,7 +194,7 @@ export class Player {
     l.index = next;
     this.listTimer = setTimeout(() => {
       this.listTimer = null;
-      if (this.list === l) this.#listPlay(next).catch(e => this.log?.warn(`show list: ${e.message}`));
+      if (this.list === l) this.#listPlay(next).catch(e => this.log?.warn?.(`show list: ${e.message}`));
     }, this.gapMs);
     this.listTimer.unref?.();
     return true;
@@ -193,12 +206,14 @@ export class Player {
     if (!show.outputs.length) throw new HttpError(409, "this show has no outputs: say which controller gets which channels");
     if (!Number.isFinite(seconds) || seconds < 1 || seconds > 120) throw new HttpError(400, "seconds must be 1-120");
     this.#clearList();
+    const req = ++this.req;
     const outputs = [...show.outputs].sort((a, b) => a.channel - b.channel);
     const total = Math.min(MAX_TEST_LEDS, outputs.reduce((s, o) => s + o.leds, 0));
     const eng = await this.createEngine({ ledCount: total, seed: 1 });
+    if (req !== this.req) { eng.destroy(); return this.#replaced(); }
     eng.setState({ on: true, bri: 255, transition: 0, seg: [{ id: 0, start: 0, stop: total, fx, sx: 160, ix: 128, pal: 0 }] });
     const durationMs = Math.round(seconds * 1000);
-    return this.#start({
+    return this.#start(req, {
       mode: "test", showId, name: show.name, loop: false, startMs: 0, outputs,
       stepMs: TEST_STEP_MS, frames: Math.ceil(durationMs / TEST_STEP_MS), durationMs, engine: eng,
     });
@@ -216,7 +231,7 @@ export class Player {
     if (!outputs.length) throw new HttpError(409, "no controller to flash: none has reported its LED count yet");
     this.#clearList();
     const durationMs = Math.round(seconds * 1000);
-    return this.#start({
+    return this.#start(++this.req, {
       mode: "sync", showId: null, name: "Sync check", loop: false, startMs: 0, outputs, song,
       stepMs: SYNC_STEP_MS, frames: Math.ceil(durationMs / SYNC_STEP_MS), durationMs,
       sync: { bpm, beatMs: 60000 / bpm, flashMs: SYNC_FLASH_MS, leadMs: SYNC_LEAD_MS },
@@ -231,19 +246,28 @@ export class Player {
     if (show.timeline.durationMs !== c.durationMs) { c.durationMs = show.timeline.durationMs; c.frames = Math.ceil(c.durationMs / c.stepMs); this.#emit(); }
   }
 
-  async #start(run) {
-    await this.#halt("replaced");
-    const gen = ++this.gen;
-    const c = this.cur = { ...run, gen, state: "starting", dropped: 0, lastFrame: -1, laps: 0, timer: null, statusTimer: null, audioTimer: null, targets: [], audio: null };
+  async #start(req, run) {
+    // the run playing now stops at once (not after its controllers have been handed back,
+    // which can take seconds): those this run takes over get its frames instead
+    if (this.cur) {
+      const taking = new Set(run.outputs.map(o => o.controllerId));
+      this.#end("replaced", { keepList: true, keep: taking }).catch(e => this.log?.warn?.(`player: ${e.message}`));
+    }
+    const c = this.cur = { ...run, state: "starting", dropped: 0, lastFrame: -1, laps: 0, timer: null, statusTimer: null, audioTimer: null, targets: [], audio: null };
     this.#emit();
     try {
       const busy = Promise.resolve().then(() => this.onBusy()).catch(e => this.log?.warn(`show power: ${e.message}`));
-      c.targets = await this.#targets(run.outputs);
+      const targets = await this.#targets(run.outputs);
       await busy;
-      if (gen !== this.gen) return this.status();
+      if (this.cur !== c || req !== this.req) {   // stopped, or another start came after this one
+        if (this.cur === c) await this.#end("replaced", { quiet: true, keepList: true, handBack: false });
+        else this.#release(c);   // already released when it was ended: harmless again
+        return this.#replaced();
+      }
+      c.targets = targets;
       if (!c.targets.some(t => !t.error)) throw new HttpError(502, `no controller can be reached: ${c.targets.map(t => `${t.name}: ${t.error}`).join("; ")}`);
     } catch (e) {
-      if (gen === this.gen) await this.#end("failed: " + e.message, { quiet: true, keepList: true });
+      if (this.cur === c) await this.#end("failed: " + e.message, { quiet: true, keepList: true });
       throw e;
     }
     c.state = "playing";
@@ -289,6 +313,9 @@ export class Player {
     }
     c.t0 = this.now() - startMs + wait;
     c.from = startMs;   // nothing before this: the lights wait while the sound comes through
+    // WLED's effects run on a clock that only goes forward for the whole run: laps, a song
+    // starting over and a timeline made shorter while it plays don't move it back
+    if (c.clock0 === undefined) c.clock0 = c.t0;
   }
 
   // Resolve each output's controller to an IP once (a .local name would be
@@ -310,7 +337,7 @@ export class Player {
   }
 
   #tick(c) {
-    if (c.gen !== this.gen || c.state !== "playing") return;
+    if (this.cur !== c || c.state !== "playing") return;
     const pos = this.now() - c.t0;
     if (pos < c.from) {   // waiting for the song to come out of the speakers
       c.timer = setTimeout(() => this.#tick(c), Math.max(1, c.from - pos));
@@ -360,13 +387,13 @@ export class Player {
   // Where a controller `d` ms late is in the show at frame n: d ahead. Past the
   // end it's in the next lap when the show loops on its own clock, otherwise it
   // holds the last frame (a loop with the song from the server waits for the
-  // song to start again). → { k: frame (fractional when d isn't whole frames), lap }
+  // song to start again). → { k: frame (fractional when d isn't whole frames) }
   #ahead(c, n, d) {
-    let k = n + d / c.stepMs, lap = c.laps;
+    let k = n + d / c.stepMs;
     if (k > c.frames - 1) {
-      if (c.loop && !c.audio?.name) { lap += Math.floor(k / c.frames); k %= c.frames; } else k = c.frames - 1;
+      if (c.loop && !c.audio?.name) k %= c.frames; else k = c.frames - 1;
     }
-    return { k: Math.max(0, k), lap };
+    return { k: Math.max(0, k) };
   }
 
   #send(c, n, pos, delays) {
@@ -387,9 +414,9 @@ export class Player {
     } else if (c.lanes) {
       for (const t of c.targets) {
         if (t.error) continue;
-        const { k, lap } = this.#ahead(c, n, dOf(t));
+        const { k } = this.#ahead(c, n, dOf(t));
         const at = k * c.stepMs, lane = c.lanes.get(t.controllerId);
-        if (lane) t.buf.set(lane.render(at, lap * c.durationMs + at).subarray(0, t.buf.length)); else t.buf.fill(0);
+        if (lane) t.buf.set(lane.render(at, this.now() - c.clock0 + dOf(t)).subarray(0, t.buf.length)); else t.buf.fill(0);
         this.sender.send(t.ip, t.port, t.buf);
       }
     } else if (c.sync) {
@@ -416,6 +443,8 @@ export class Player {
 
   #release(c) {
     clearTimeout(c.timer); clearInterval(c.statusTimer); clearTimeout(c.audioTimer);
+    if (c.released) return;
+    c.released = true;
     c.reader?.close();
     c.engine?.destroy();
     if (c.lanes) for (const l of c.lanes.values()) l.destroy();
@@ -423,8 +452,8 @@ export class Player {
   }
 
   // handBack: send {"live": false} (not when the next show of a list follows);
-  // keepList: a list goes on after this
-  async #end(reason, { quiet = false, handBack = true, keepList = false } = {}) {
+  // keepList: a list goes on after this; keep: controller ids the next run takes over (not handed back)
+  async #end(reason, { quiet = false, handBack = true, keepList = false, keep = null } = {}) {
     const c = this.cur;
     if (!c) return;
     this.cur = null;
@@ -436,7 +465,7 @@ export class Player {
     this.#idleIfDone();
     if (!handBack) return;
     // hand the controllers back to their own effects now, not after WLED's timeout
-    const back = c.targets.filter(t => !t.error && !this.streaming(t.controllerId));
+    const back = c.targets.filter(t => !t.error && !keep?.has(t.controllerId) && !this.streaming(t.controllerId));
     await Promise.all(back.map(t =>
       this.controllers.link(t.controllerId)?.json("/json/state", { live: false }, { timeoutMs: 3000, waitMs: 5000 }).catch(() => {})));
     this.#repoll(back);
@@ -453,23 +482,18 @@ export class Player {
     t.unref?.();
   }
 
-  async #halt(reason, opts) {
-    this.gen++;
-    await this.#end(reason, { ...opts, keepList: true });
-  }
-
   /** Stop what is playing (if anything), and the list it belongs to. */
   async stop(reason = "stopped") {
     const hadList = !!this.list;
     this.#clearList();
-    this.gen++;
+    this.req++;   // a start still on its way gives up
     if (this.cur) await this.#end(reason);
     else if (hadList) { this.#emit(); this.#idleIfDone(); }
     return this.status();
   }
 
   close() {
-    this.gen++;
+    this.req++;
     this.#clearList();
     const c = this.cur;
     this.cur = null;

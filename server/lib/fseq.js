@@ -17,13 +17,25 @@ export const hasZstd = typeof zlib.zstdDecompressSync === "function";   // Node 
 
 export class FseqError extends Error {}
 const fail = msg => { throw new FseqError(msg); };
+const tooBig = why => fail(`this sequence is damaged or too large (${why})`);
+
+// Limits: the header's numbers size what is allocated and decompressed, so a
+// damaged (or hostile) file mustn't be able to ask for gigabytes.
+//  - channels stored per frame: 200,000 is ~66,000 RGB pixels, far beyond what a
+//    house of WLED controllers drives (each tops out at a few thousand LEDs);
+//    xLights shows bigger than that store only some channels (sparse ranges)
+//  - a compression block: (its frames) × (stored channels); xLights writes a
+//    few MB each, 256 MB leaves room for long shows with few blocks
+export const MAX_FRAME_CHANNELS = 200000;
+export const MAX_BLOCK_BYTES = 256 * 1024 * 1024;
 
 /**
  * Parse the headers from the first bytes of a file (`buf`, at least the
  * channel data offset long; 64 KB is plenty). Returns the header and how to
  * find the frames: { version, dataOffset, channels, frames, stepMs,
- * compression, blocks: [{ frame, offset, length }], ranges: [[start, count]],
- * vars: { mf, sp, ... } }. Channels are 0-based here.
+ * compression, blocks: [{ frame, offset, length, bytes }], ranges: [[start, count]],
+ * frameSize, vars: { mf, sp, ... } }. Channels are 0-based here; `bytes` is
+ * what a block decompresses to (its frames × frameSize).
  */
 export function parseFseqHeader(buf) {
   if (buf.length < 28) fail("not an FSEQ file (too short)");
@@ -57,6 +69,19 @@ export function parseFseqHeader(buf) {
     }
     for (let i = 0; i < nRanges; i++, p += 6) h.ranges.push([buf.readUIntLE(p, 3), buf.readUIntLE(p + 3, 3)]);
     if (h.compression !== "none" && !h.blocks.length) fail("the sequence is compressed but has no blocks");
+  }
+  // with sparse ranges a stored frame holds only the ranges' channels
+  h.frameSize = h.ranges.length ? h.ranges.reduce((s, r) => s + r[1], 0) : channels;
+  if (!h.frameSize) fail("the sequence has no channels");
+  if (h.frameSize > MAX_FRAME_CHANNELS) tooBig(`${h.frameSize} channels a frame; at most ${MAX_FRAME_CHANNELS}`);
+  if (h.compression !== "none") {
+    // blocks start at rising frames within the sequence; each decompresses to its frames, no more
+    h.blocks.forEach((b, i) => {
+      const next = i + 1 < h.blocks.length ? h.blocks[i + 1].frame : frames;
+      if (b.frame >= frames || next <= b.frame) tooBig(`block ${i} starts at frame ${b.frame}`);
+      b.bytes = (next - b.frame) * h.frameSize;
+      if (b.bytes > MAX_BLOCK_BYTES) tooBig(`block ${i} would be ${Math.round(b.bytes / 1048576)} MB`);
+    });
   }
 
   // variable headers: [uint16 length incl. these 4 bytes][2-char code][data]
@@ -92,9 +117,7 @@ export class FseqReader {
     this.fd = fd;
     this.size = size;
     this.h = h;
-    // with sparse ranges a stored frame holds only the ranges' channels
-    this.frameSize = h.ranges.length ? h.ranges.reduce((s, r) => s + r[1], 0) : h.channels;
-    if (!this.frameSize) fail("the sequence has no channels");
+    this.frameSize = h.frameSize;
     this.durationMs = h.frames * h.stepMs;
     this.cache = null;         // { block, data }
     this.frame = Buffer.alloc(this.frameSize);
@@ -131,8 +154,13 @@ export class FseqReader {
       const raw = Buffer.alloc(b.length);
       fs.readSync(this.fd, raw, 0, b.length, b.offset);
       let data;
-      try { data = h.compression === "zstd" ? zlib.zstdDecompressSync(raw) : zlib.inflateSync(raw); }
-      catch (e) { fail(`block ${bi} can't be decompressed (${e.message})`); }
+      // never more than the block's frames: a small block can inflate to gigabytes otherwise
+      const opts = { maxOutputLength: Math.max(1, b.bytes) };
+      try { data = h.compression === "zstd" ? zlib.zstdDecompressSync(raw, opts) : zlib.inflateSync(raw, opts); }
+      catch (e) {
+        if (e.code === "ERR_BUFFER_TOO_LARGE") tooBig(`block ${bi} holds more than its ${b.bytes} bytes`);
+        fail(`block ${bi} can't be decompressed (${e.message})`);
+      }
       this.cache = { block: bi, data };
     }
     const { data } = this.cache;

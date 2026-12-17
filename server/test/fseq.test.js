@@ -1,8 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import zlib from "node:zlib";
 import path from "node:path";
-import { FseqReader, parseFseqHeader, mediaName, hasZstd } from "../lib/fseq.js";
+import { FseqReader, parseFseqHeader, mediaName, hasZstd, MAX_FRAME_CHANNELS } from "../lib/fseq.js";
 import { ddpPackets, parseDdp, DDP_MAX_DATA } from "../lib/ddp.js";
 import { makeFseq, pattern } from "./fseq-helpers.js";
 import { tmpDir } from "./helpers.js";
@@ -95,4 +96,31 @@ test("DDP: a frame is split into 480-pixel packets, PUSH on the last", () => {
   assert.deepEqual(Buffer.concat(parsed.map(p => p.data)), rgb);
   assert.equal(ps[0][0], 0x40);
   assert.equal(ps[2][0], 0x41);
+});
+
+test("a damaged or oversized sequence is refused, not allocated or inflated", () => {
+  // a block that inflates far past its frames (a "zip bomb"): stopped at the block's size
+  const frames = 4, channels = 30;
+  const bomb = zlib.deflateSync(Buffer.alloc(64 * 1024 * 1024));
+  const buf = makeFseq(pattern(frames, channels), { compression: "zlib", framesPerBlock: frames });
+  const h = parseFseqHeader(buf), head = buf.subarray(0, h.dataOffset);
+  head.writeUInt32LE(bomb.length, 36);   // block 0's length
+  const r = FseqReader.open(write(Buffer.concat([head, bomb])));
+  const rss = process.memoryUsage().rss;
+  assert.throws(() => r.read(0), /damaged or too large/);
+  assert.ok(process.memoryUsage().rss - rss < 32 * 1024 * 1024, "not inflated to its 64 MB");
+  r.close();
+  // channels a frame from the header: never allocated past the limit
+  const huge = makeFseq(pattern(1, 3)); huge.writeUInt32LE(0xffffffff, 10);
+  assert.throws(() => parseFseqHeader(huge), /damaged or too large/);
+  assert.throws(() => parseFseqHeader(makeFseq(pattern(1, 3), { ranges: [[0, MAX_FRAME_CHANNELS], [MAX_FRAME_CHANNELS, 3]], channels: 300000 })), /damaged or too large/);
+  // block frames must rise, within the sequence
+  const two = makeFseq(pattern(6, 3), { compression: "zlib", framesPerBlock: 3 });
+  const swapped = Buffer.from(two); swapped.writeUInt32LE(5, 32); swapped.writeUInt32LE(3, 40);
+  assert.throws(() => parseFseqHeader(swapped), /damaged or too large/);
+  const past = Buffer.from(two); past.writeUInt32LE(9, 40);
+  assert.throws(() => parseFseqHeader(past), /damaged or too large/);
+  // a block's frames × channels too big to hold
+  const many = makeFseq(pattern(1, 3000), { compression: "zlib" }); many.writeUInt32LE(100000, 14);
+  assert.throws(() => parseFseqHeader(many), /block 0 would be/);
 });

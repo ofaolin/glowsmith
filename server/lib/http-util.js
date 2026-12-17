@@ -1,6 +1,7 @@
 // Small HTTP helpers shared by the API, proxy and static server.
 import crypto from "node:crypto";
 import fs from "node:fs";
+import { pipeline } from "node:stream";
 import zlib from "node:zlib";
 
 export class HttpError extends Error {
@@ -153,15 +154,34 @@ export const sleep = (ms, signal) => new Promise((resolve) => {
   signal?.addEventListener("abort", done, { once: true });
 });
 
-// A file with Range support (audio players seek with Range requests).
-export async function sendFileRange(req, res, file, type, extraHeaders = {}) {
+// A file with Range support (audio players seek with Range requests), and
+// conditional GETs: an ETag (size + modified time) and Last-Modified, answered
+// 304 when the client's copy is current (If-None-Match, else If-Modified-Since).
+// immutable: the URL changes whenever the file does (e.g. ?v=), so it may be
+// kept for a year without asking again; otherwise "no-cache" (kept, but
+// revalidated every time). extraHeaders win over these.
+export async function sendFileRange(req, res, file, type, extraHeaders = {}, { immutable = false } = {}) {
   let st;
   try { st = await fs.promises.stat(file); } catch { throw new HttpError(404, "not found"); }
   const size = st.size;
-  const h = { "Content-Type": type, "Accept-Ranges": "bytes", "Cache-Control": "no-cache", "Last-Modified": st.mtime.toUTCString(), ...extraHeaders };
+  const etag = `"${size.toString(36)}-${Math.floor(st.mtimeMs).toString(36)}"`;
+  const lastModified = st.mtime.toUTCString();
+  const h = {
+    "Content-Type": type, "Accept-Ranges": "bytes",
+    "Cache-Control": immutable ? "max-age=31536000, immutable" : "no-cache",
+    "ETag": etag, "Last-Modified": lastModified, "X-Content-Type-Options": "nosniff",
+    ...extraHeaders,
+  };
+  if (notModified(req, etag, st.mtime)) {
+    const { "Content-Type": _, "Accept-Ranges": __, ...h304 } = h;
+    res.writeHead(304, h304);
+    return res.end();
+  }
   let start = 0, end = size - 1, status = 200;
   const m = /^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range || "").trim());
-  if (m && (m[1] || m[2])) {
+  // If-Range: a range of the copy the client has; when the file changed since, the whole file
+  const ifRange = req.headers["if-range"];
+  if (m && (m[1] || m[2]) && (!ifRange || ifRange === etag || ifRange === lastModified)) {
     if (m[1]) { start = +m[1]; if (m[2]) end = Math.min(+m[2], size - 1); }
     else start = Math.max(0, size - +m[2]);
     if (start > end || start >= size) {
@@ -174,7 +194,15 @@ export async function sendFileRange(req, res, file, type, extraHeaders = {}) {
   h["Content-Length"] = end - start + 1;
   res.writeHead(status, h);
   if (req.method === "HEAD" || !size) return res.end();
-  const s = fs.createReadStream(file, { start, end });
-  s.on("error", () => res.destroy());
-  s.pipe(res);
+  // pipeline: a download cut off part way (the player seeking, a closed tab) closes the
+  // file too (pipe() left it open: one file descriptor lost per aborted download)
+  pipeline(fs.createReadStream(file, { start, end }), res, () => {});
+}
+
+function notModified(req, etag, mtime) {
+  if (req.method !== "GET" && req.method !== "HEAD") return false;
+  const inm = req.headers["if-none-match"];
+  if (inm) return String(inm).split(/\s*,\s*/).some(t => t === "*" || t.replace(/^W\//, "") === etag);
+  const ims = Date.parse(String(req.headers["if-modified-since"] || ""));
+  return Number.isFinite(ims) && Math.floor(mtime.getTime() / 1000) * 1000 <= ims;
 }

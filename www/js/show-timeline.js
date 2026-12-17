@@ -22,7 +22,8 @@ export const STEM_NAMES = ["vocals", "drums", "bass", "guitar", "piano", "other"
 // "follow the music": the whole song (level, bass, treble) or one instrument ("bassline" is the bass track)
 export const REACT_TO = ["level", "bass", "treble", "vocals", "drums", "bassline", "guitar", "piano", "other"];
 const STEM_OF = { vocals: "vocals", drums: "drums", bassline: "bass", guitar: "guitar", piano: "piano", other: "other" };
-const HIT_KEYS = new Set(["kick", "snare", "hat", "vocal", "bassnote", "guitar", "piano", "other"]);
+// "accent" is a hit Glowsmith's own effects follow (music-fx.js); beat looks don't offer it (BEAT_ON)
+const HIT_KEYS = new Set(["kick", "snare", "hat", "accent", "vocal", "bassnote", "guitar", "piano", "other"]);
 export const KEY_PARAMS = ["bri", "sx", "ix", "col"];
 export const ALL_LANE = "all";
 
@@ -251,6 +252,41 @@ function cueAtSorted(cues, t, maxDur) {
   return null;
 }
 const maxDurOf = cues => cues.reduce((m, c) => Math.max(m, c.dur), 0);
+/** is a WLED look (not one of Glowsmith's own) due on these cues (sorted by start) in (from, to]? */
+function wledStartsIn(cues, from, to) {
+  let lo = 0, hi = cues.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (cues[mid].at <= from) lo = mid + 1; else hi = mid; }
+  for (let i = lo; i < cues.length && cues[i].at <= to; i++) if (!cues[i].state?.gs) return true;
+  return false;
+}
+
+// Props' WLED engines, shared by every lane on the page (or server). Each is a
+// wasm instance with its own memory, and browsers allow only so many per page
+// (Chromium ~124: past that new ones fail, the effect picker's included), so a
+// prop gets one only while a WLED look of its plays or is about to (aheadMs),
+// gives it back after idleMs without one, and in a browser at most `cap` live
+// at once (the least recently used idle one makes room; while none is free the
+// prop shows what's under it). The server keeps them lazy but uncapped.
+const wall = () => globalThis.performance?.now?.() ?? Date.now();
+export const PROP_ENGINES = {
+  cap: typeof document !== "undefined" ? 24 : Infinity,
+  aheadMs: 1500,    // made this long before a WLED look starts (making one takes a few ms to tens of ms)
+  idleMs: 4000,     // kept this long after its last use (scrubbing back and forth doesn't remake it)
+  busyMs: 250,      // used within this: in use, never taken for another prop
+  slots: new Set(), // props holding an engine or making one
+};
+function dropEngine(s) {
+  s.eng?.destroy();
+  s.eng = null; s.engP = null; s.cur = null;
+  PROP_ENGINES.slots.delete(s);
+}
+function evictIdle(now) {
+  let old = null;
+  for (const s of PROP_ENGINES.slots) if (s.eng && now - s.usedAt > PROP_ENGINES.busyMs && (!old || s.usedAt < old.usedAt)) old = s;
+  if (!old) return false;
+  dropEngine(old);
+  return true;
+}
 
 // A WLED look on an engine: `slot` is { eng, leds, cur, curSig, segs, dyn } (the controller itself, or a prop)
 function applyCue(slot, c) {
@@ -305,15 +341,17 @@ const stale = (tl, slot) => { if (!slot.cur) return; const now = (tl.cues || [])
  * Per LED the most specific cue wins: a section prop's > a run prop's > the controller's own > a group's > "all".
  * Props come from tl.props (show-props.js); a prop's look is drawn for its LEDs only, in order across its
  * ranges: Glowsmith's looks with the prop's LED count and positions, WLED's on an engine of the prop's
- * size (made the first time a WLED look is put on the prop; until it's ready the prop shows what's under it).
+ * size (made shortly before a WLED look of the prop plays and given back when idle: PROP_ENGINES; until
+ * it's ready the prop shows what's under it).
  * `ready`: a promise for the engines being made; `onEngine`: called when one is ready (the editor redraws).
+ * `at`: where playing starts: the props' engines needed there are made before create() resolves.
  */
 export class LaneRenderer {
   // positions: this controller's LEDs in the house (house-map.js), for Glowsmith's own effects that cross it
-  static async create({ createEngine, leds, timeline, controllerId, matrix = null, order = null, positions = null }) {
+  static async create({ createEngine, leds, timeline, controllerId, matrix = null, order = null, positions = null, at = 0 }) {
     const eng = await createEngine({ ledCount: leds, seed: 1, matrix: matrix || undefined });
     const r = new LaneRenderer(eng, leds, timeline, controllerId, order, positions, createEngine);
-    await r.ready;
+    await r.prime(at);
     return r;
   }
   constructor(eng, leds, timeline, controllerId, order = null, positions = null, createEngine = null) {
@@ -325,13 +363,16 @@ export class LaneRenderer {
     this.props = new Map();   // prop id → its state (see #prop)
     this.active = [];         // the props with cues, runs before sections (drawn in this order: the last wins)
     this.ready = Promise.resolve(); this.onEngine = null;
+    this.pending = new Set(); this.swept = 0;
     this.setTimeline(timeline);
   }
   setTimeline(tl) {
     this.tl = tl;
     this.own = laneCues(tl, this.controllerId);
     const groups = new Set(groupsOf(tl, this.controllerId));
-    this.groupCues = (tl.cues || []).filter(c => groups.has(c.controllerId)).sort(byStart);
+    // a group's cues beat "all"'s: the more specific lane wins
+    this.groupCues = (tl.cues || []).filter(c => c.controllerId !== ALL_LANE && groups.has(c.controllerId)).sort(byStart);
+    this.allCues = laneCues(tl, ALL_LANE);
     this.members = new Map();
     for (const g of groups) {
       const m = laneMembers(tl, g, this.order);
@@ -339,20 +380,21 @@ export class LaneRenderer {
     }
     stale(tl, this);
     this.#setProps(tl);
+    this.prime(Number.isFinite(this.lastT) ? this.lastT : 0);
   }
   // this controller's props: their LEDs, positions and cues (state kept for props that stay the same)
   #setProps(tl) {
     const mine = (tl.props || []).filter(p => p.controllerId === this.controllerId && Array.isArray(p.ranges));
-    const next = new Map(), pending = [];
+    const next = new Map();
     for (const p of mine) {
       const sig = JSON.stringify(p.ranges.map(([a, b]) => [Math.max(0, a), Math.min(this.leds, b)]).filter(([a, b]) => b > a));
       let s = this.props.get(p.id);
-      if (s && s.sig !== sig) { s.dead = true; s.eng?.destroy(); s = null; }
+      if (s && s.sig !== sig) { s.dead = true; dropEngine(s); s = null; }
       if (!s) s = this.#prop(p, sig);
       s.prop = p;
       next.set(p.id, s);
     }
-    for (const [id, s] of this.props) if (next.get(id) !== s) { s.dead = true; s.eng?.destroy(); }
+    for (const [id, s] of this.props) if (next.get(id) !== s) { s.dead = true; dropEngine(s); }
     this.props = next;
     const byLane = new Map();   // lane id → [state, …]: a prop's own lane and the groups it's in
     for (const s of next.values()) { s.own = []; s.grp = []; s.members = new Map(); if (s.n) byLane.set(s.prop.id, [s]); }
@@ -366,27 +408,58 @@ export class LaneRenderer {
     for (const c of tl.cues || []) for (const s of byLane.get(c.controllerId) || []) (c.controllerId === s.prop.id ? s.own : s.grp).push(c);
     this.active = [];
     for (const s of next.values()) {
-      if (!s.own.length && !s.grp.length) { s.cur = null; continue; }
+      if (!s.own.length && !s.grp.length) { dropEngine(s); continue; }
       s.own.sort(byStart); s.grp.sort(byStart);
       s.ownMax = maxDurOf(s.own); s.grpMax = maxDurOf(s.grp);
       stale(tl, s);
       this.active.push(s);
-      if (!s.eng && !s.engP && this.createEngine && [...s.own, ...s.grp].some(c => !c.state?.gs)) {   // a WLED look: an engine of the prop's size
-        s.engP = Promise.resolve(this.createEngine({ ledCount: s.n, seed: 1 })).then(e => {
-          if (s.dead) { e.destroy(); return; }
-          s.eng = e; this.onEngine?.();
-        }, () => {});
-        pending.push(s.engP);
-      }
     }
     this.active.sort((a, b) => (a.prop.kind === "section") - (b.prop.kind === "section"));   // stable: tl.props order within a kind
-    this.ready = pending.length ? Promise.all(pending) : Promise.resolve();
+  }
+  /** Makes the engines of props with a WLED look at or just after t; → this.ready (them being made). */
+  prime(t) {
+    const now = wall();
+    for (const s of this.active) if (this.#wledNear(s, t)) this.#want(s, now);
+    return this.ready;
+  }
+  // does prop `s` play a WLED look at t or start one within PROP_ENGINES.aheadMs (past the end: from the start, for loops)?
+  #wledNear(s, t) {
+    const c = cueAtSorted(s.own, t, s.ownMax || 0) || cueAtSorted(s.grp, t, s.grpMax || 0);
+    if (c) return !c.state?.gs;
+    const to = t + PROP_ENGINES.aheadMs, dur = this.tl.durationMs || Infinity;
+    if (wledStartsIn(s.own, t, to) || wledStartsIn(s.grp, t, to)) return true;
+    return to >= dur && (wledStartsIn(s.own, -1, to - dur) || wledStartsIn(s.grp, -1, to - dur));
+  }
+  // an engine for prop `s`, made in the background (never waited for by a frame)
+  #want(s, now) {
+    if (s.eng || s.engP || s.failed || s.dead || !this.createEngine) return;
+    if (PROP_ENGINES.slots.size >= PROP_ENGINES.cap && !evictIdle(now)) return;   // all in use: try again on a later frame
+    s.usedAt = now;
+    PROP_ENGINES.slots.add(s);
+    let made;
+    try { made = Promise.resolve(this.createEngine({ ledCount: s.n, seed: 1 })); } catch (e) { made = Promise.reject(e); }
+    const p = s.engP = made.then(e => {
+      if (s.dead || s.engP !== p) { e.destroy(); return; }
+      s.engP = null; s.eng = e; s.cur = null; s.usedAt = wall();
+      this.onEngine?.();
+    }, () => { if (s.engP === p) { s.engP = null; s.failed = true; PROP_ENGINES.slots.delete(s); } });
+    this.pending.add(p);
+    p.then(() => this.pending.delete(p));
+    this.ready = Promise.all([...this.pending]);
+  }
+  // engines of props with no WLED look near t, unused for idleMs, go back
+  #sweep(t, now) {
+    for (const s of this.props.values()) {
+      if (!s.eng) continue;
+      if (this.#wledNear(s, t)) s.usedAt = now;
+      else if (now - s.usedAt > PROP_ENGINES.idleMs) dropEngine(s);
+    }
   }
   #prop(p, sig) {
     const ranges = JSON.parse(sig), n = ranges.reduce((k, [a, b]) => k + b - a, 0), idx = new Uint32Array(n);
     let j = 0;
     for (const [a, b] of ranges) for (let i = a; i < b; i++) idx[j++] = i;
-    const s = { prop: p, sig, idx, n, leds: n, buf: new Uint8Array(n * 3), pos: null, fxCtx: null, eng: null, engP: null, cur: null, curSig: "", segs: null, dyn: "", dead: false };
+    const s = { prop: p, sig, idx, n, leds: n, buf: new Uint8Array(n * 3), pos: null, fxCtx: null, eng: null, engP: null, usedAt: 0, failed: false, cur: null, curSig: "", segs: null, dyn: "", dead: false };
     this.#propPos(s);
     return s;
   }
@@ -401,7 +474,7 @@ export class LaneRenderer {
   /** this controller's LEDs in the house (house-map.js), when they're known */
   setPositions(p) { this.positions = p || null; this.fxCtx = null; for (const s of this.props.values()) this.#propPos(s); }
   /** the cue playing on this controller as a whole at t (not its props') */
-  cueAt(t) { return cueAt(this.own, t) || cueAt(this.groupCues, t); }
+  cueAt(t) { return cueAt(this.own, t) || cueAt(this.groupCues, t) || cueAt(this.allCues, t); }
   /** the cue playing on a prop at t, or null */
   propCueAt(propId, t) { const s = this.props.get(propId); return s ? cueAtSorted(s.own, t, s.ownMax || 0) || cueAtSorted(s.grp, t, s.grpMax || 0) : null; }
   render(t, clock = t) {
@@ -434,13 +507,16 @@ export class LaneRenderer {
       else for (let i = 0; i < n; i++) { const v = rgb[i] * k; out[i] = v + (255 - v) * flash; }
       if (n < out.length) out.fill(0, n);
     }
-    for (const s of this.active) this.#renderProp(s, t, clock, back);
+    const now = wall();
+    for (const s of this.active) this.#renderProp(s, t, clock, back, now);
+    if (now - this.swept > 500) { this.swept = now; this.#sweep(t, now); }
     return out;
   }
   // a prop's cue drawn over the controller's pixels, on the prop's LEDs only
-  #renderProp(s, t, clock, back) {
+  #renderProp(s, t, clock, back, now) {
     if (back) s.cur = null;
     const c = cueAtSorted(s.own, t, s.ownMax) || cueAtSorted(s.grp, t, s.grpMax);
+    if (!s.eng && !s.engP && (c ? !c.state?.gs : this.#wledNear(s, t))) this.#want(s, now);   // a WLED look now or soon
     if (!c) { s.cur = null; return; }
     const member = c.controllerId === s.prop.id ? null : s.members.get(c.controllerId) || null;
     if (!c.state?.gs && !s.eng) return;   // its engine isn't ready yet: what's under it shows
@@ -455,6 +531,7 @@ export class LaneRenderer {
       if (s.cur !== c && s.cur?.id !== c.id) applyCue(s, c);
       else if (s.cur !== c) s.cur = c;
       dynamicPatch(s, c, lv);
+      s.usedAt = now;
       rgb = s.eng.render(clock);
     }
     const { k, flash } = lv, out = this.out, idx = s.idx, n = Math.min(s.n, (rgb.length / 3) | 0);
@@ -467,7 +544,7 @@ export class LaneRenderer {
   }
   destroy() {
     this.eng?.destroy(); this.eng = null;
-    for (const s of this.props.values()) { s.dead = true; s.eng?.destroy(); s.eng = null; }
+    for (const s of this.props.values()) { s.dead = true; dropEngine(s); }
     this.props.clear(); this.active = [];
   }
 }
