@@ -327,9 +327,12 @@ async function loadSettings() {
     initColorSets();
   } catch (e) { toast("Couldn't load settings: " + e.message, { kind: "error" }); }
 }
+// a saved token only goes to the address it was saved with: another address needs it again
+const sameUrl = (a, b) => String(a || "").trim().replace(/\/+$/, "") === String(b || "").trim().replace(/\/+$/, "");
+const tokenNeeded = (saved, url) => !saved?.tokenSet || !sameUrl(saved.url, url);
 function renderHaState() {
   const t = settings?.ha?.tokenSet;
-  $("#ha-token").placeholder = t ? "•••••••• saved (type to replace)" : "Paste the token";
+  $("#ha-token").placeholder = t && !tokenNeeded(settings.ha, $("#ha-url").value) ? "•••••••• saved (type to replace)" : t ? "Paste the token again for this address" : "Paste the token";
   $("#ha-state").innerHTML = !settings?.ha?.url ? "Not connected" : settings.ha.ok === false ? `<span class="bad">Last check failed</span>` : settings.ha.ok ? `<span class="good">Connected</span>` : "";
 }
 $("#ha-form").addEventListener("submit", async e => {
@@ -337,6 +340,7 @@ $("#ha-form").addEventListener("submit", async e => {
   const url = $("#ha-url").value.trim(), token = $("#ha-token").value.trim();
   if (url && !/^https?:\/\/\S+$/.test(url)) { $("#ha-url").setAttribute("aria-invalid", "true"); $("#ha-result").innerHTML = `<div class="callout callout-bad">${icon("warning")}<div>The URL should start with http:// or https://</div></div>`; return; }
   $("#ha-url").removeAttribute("aria-invalid");
+  if (url && !token && tokenNeeded(settings?.ha, url)) { $("#ha-token").focus(); $("#ha-result").innerHTML = `<div class="callout callout-bad">${icon("warning")}<div>Paste the token for this address.</div></div>`; return; }
   haSeq++; $("#ha-result").innerHTML = "";          // a result for the old URL no longer applies
   await withBusy(e.submitter || $("[data-ha-save]"), async () => {
     try {
@@ -349,7 +353,7 @@ $("#ha-form").addEventListener("submit", async e => {
   });
 });
 let haSeq = 0;
-$("#ha-url").addEventListener("input", () => { haSeq++; $("#ha-result").innerHTML = ""; });
+$("#ha-url").addEventListener("input", () => { haSeq++; $("#ha-result").innerHTML = ""; renderHaState(); });
 async function testHa() {
   const out = $("#ha-result"), b = $("[data-ha-test]"), seq = ++haSeq;
   out.innerHTML = `<div class="callout"><span class="spinner"></span><div>Testing the connection…</div></div>`;
@@ -366,7 +370,7 @@ $("[data-ha-test]").onclick = testHa;
 /* ------------------------------------------- settings: music (your Plex server) */
 function renderPlexState() {
   const p = settings?.music?.plex;
-  $("#plex-token").placeholder = p?.tokenSet ? "•••••••• saved (type to replace)" : "Paste the token";
+  $("#plex-token").placeholder = p?.tokenSet && !tokenNeeded(p, $("#plex-url").value) ? "•••••••• saved (type to replace)" : p?.tokenSet ? "Paste the token again for this address" : "Paste the token";
   $("[data-plex-off]").hidden = !p;
   $("#plex-state").innerHTML = !p ? "Not connected" : plexOk === false ? `<span class="bad">Last check failed</span>` : plexOk ? `<span class="good">Connected</span>` : "";
 }
@@ -376,6 +380,7 @@ $("#plex-form").addEventListener("submit", async e => {
   const url = $("#plex-url").value.trim(), token = $("#plex-token").value.trim();
   if (!/^https?:\/\/\S+$/.test(url)) { $("#plex-url").setAttribute("aria-invalid", "true"); $("#plex-result").innerHTML = `<div class="callout callout-bad">${icon("warning")}<div>The URL should start with http:// or https://, like http://192.168.1.20:32400</div></div>`; return; }
   $("#plex-url").removeAttribute("aria-invalid");
+  if (!token && tokenNeeded(settings?.music?.plex, url)) { $("#plex-token").focus(); $("#plex-result").innerHTML = `<div class="callout callout-bad">${icon("warning")}<div>Paste the token for this address.</div></div>`; return; }
   plexSeq++; $("#plex-result").innerHTML = "";
   await withBusy(e.submitter || $("[data-plex-save]"), async () => {
     try {
@@ -387,7 +392,7 @@ $("#plex-form").addEventListener("submit", async e => {
     } catch (err) { $("#plex-result").innerHTML = `<div class="callout callout-bad">${icon("warning")}<div>Couldn't save: ${esc(err.message)}</div></div>`; }
   });
 });
-$("#plex-url").addEventListener("input", () => { plexSeq++; $("#plex-result").innerHTML = ""; });
+$("#plex-url").addEventListener("input", () => { plexSeq++; $("#plex-result").innerHTML = ""; renderPlexState(); });
 async function testPlex() {
   const out = $("#plex-result"), seq = ++plexSeq;
   const url = $("#plex-url").value.trim(), token = $("#plex-token").value.trim();
