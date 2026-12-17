@@ -3,7 +3,11 @@
 // adds the cues as one undoable change. Deterministic for a given seed, so
 // "Try another" (seed + 1) gives a different draft of the same style.
 //
-//   const { cues } = autoBuild({ tl, lanes: [controllerId, ...], fxNames, palNames, style: "classic", feel: "synced", seed: 1 });
+//   const { cues } = autoBuild({ tl, lanes: [controllerId, ...], fxNames, fxData, palNames, style: "classic", feel: "synced", seed: 1, sets });
+//
+// sets: color sets to stick to ([{ name, colors: ["#rrggbb", …] }], the Forge's): the show uses only their
+// colors (in place of the style's), the sections taking turns through them; palette effects get a palette
+// made of them, effects with built-in colors are left out, and each cue keeps its set (cue.cset).
 //
 // Two feels. "synced" (needs the beat grid; see syncBuild below) puts cues on the song's bars, beats and
 // drum hits like a hand-made sequence. "relaxed", per section (tl.sections; the whole song if there are none):
@@ -13,6 +17,8 @@
 //            brightness follows the bass
 //   a Build (just before a loud section) speeds up and brightens over its length (keyframes)
 import { ALL_LANE, energyAt, effectState, TL_LIMITS } from "./show-timeline.js";
+import "./fx-meta.js";
+const FXM = globalThis.GLOWSMITH_FX;
 
 export const FEELS = {
   band: { name: "Band", hint: "Each set of lights plays an instrument: one sings with the vocals, one pulses with the bass, one hits with the drums… Needs the instruments separated." },
@@ -21,8 +27,8 @@ export const FEELS = {
 };
 
 export const STYLES = {
-  classic: { name: "Classic Christmas", hint: "Red, green and warm white: twinkles, chases and sparkles." },
-  calm: { name: "Calm", hint: "Slow, soft looks in cool and warm whites. No flashing." },
+  classic: { name: "Classic", hint: "Twinkles, chases and sparkles. Its own colors: red, green and warm white." },
+  calm: { name: "Calm", hint: "Slow, soft looks. No flashing. Its own colors: cool and warm whites." },
   party: { name: "Party", hint: "Rainbows and big moves, strobes on the loudest parts." },
   chase: { name: "Chase", hint: "Lights run from controller to controller on the beat." },
 };
@@ -73,7 +79,41 @@ function rng(seed) {   // mulberry32
 export function autoBuild(opts) {
   const stems = Object.keys(opts.tl.stems?.level || {});
   const feel = opts.feel === "band" && stems.length && opts.tl.bpm > 0 ? "band" : opts.feel === "relaxed" || !(opts.tl.bpm > 0) ? "relaxed" : "synced";
-  return { ...(feel === "band" ? bandBuild(opts) : feel === "synced" ? syncBuild(opts) : relaxedBuild(opts)), feel };
+  const sets = (opts.sets || []).map(x => ({ name: String(x.name || "Colors").slice(0, 80), colors: (x.colors || []).map(c => String(c).toLowerCase()).filter(c => /^#[0-9a-f]{6}$/.test(c)).slice(0, 12) })).filter(x => x.colors.length);
+  const o = sets.length ? { ...opts, plan: setsPlan(opts.style, sets, opts), impactColor: brightest(sets), keepColors: true } : opts;
+  const r = feel === "band" ? bandBuild(o) : feel === "synced" ? syncBuild(o) : relaxedBuild(o);
+  if (sets.length) stickTo(r.cues, sets, opts);
+  return { ...r, feel };
+}
+
+const hexRgb = h => { const v = parseInt(h.slice(1), 16); return [v >> 16 & 255, v >> 8 & 255, v & 255]; };
+const lum = c => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+// the drops' impact flash: the set's brightest color (white when it has white)
+const brightest = sets => sets.flatMap(x => x.colors.map(hexRgb)).sort((a, b) => lum(b) - lum(a))[0] || WHITE;
+// the style, with the sets' colors: three-color turns of each set, the sets interleaved (one per section in turn),
+// palettes made of the colors, and no effects with built-in colors
+function setsPlan(style, sets, { fxNames = [], fxData = [] }) {
+  const base = PLAN[style] || PLAN.classic;
+  const turns = sets.map(x => { const cs = x.colors.map(hexRgb); return cs.length === 1 ? [[cs[0], BLACK, BLACK]] : Array.from({ length: Math.min(3, cs.length) }, (_, r) => [0, 1, 2].map(i => cs[(r + i) % cs.length])); });
+  const colors = [];
+  for (let r = 0; r < 3; r++) for (const t of turns) if (t[r]) colors.push(t[r]);
+  const ok = n => { const i = fxNames.indexOf(n); return i >= 0 && FXM.colorMode(fxData[i]) !== "fixed"; };
+  const keep = list => { const l = list.filter(ok); return l.length ? l : list; };
+  return { ...base, colors, pals: ["* Colors Only", "* Color Gradient"], low: keep(base.low), mid: keep(base.mid), high: keep(base.high), sparkle: keep(SPARKLE[style] || SPARKLE.classic) };
+}
+// every cue on the sets' colors: a palette effect on a palette made of them; each cue keeps the set its first color is from
+function stickTo(cues, sets, { fxData = [], palNames = [] }) {
+  const id = n => palNames.indexOf(n), mine = FXM.MY_PALS.map(id).filter(i => i > 0);
+  const setOf = c => { const h = "#" + c.map(v => v.toString(16).padStart(2, "0")).join(""); return sets.find(x => x.colors.includes(h)); };
+  for (const c of cues) {
+    const seg = c.state?.seg?.[0];
+    if (!seg || c.state.seg.length !== 1) continue;
+    const mode = FXM.colorMode(fxData[seg.fx ?? 0]);
+    if (mode === "palette" && !mine.includes(seg.pal)) { const black = x => !x || !(x[0] | x[1] | x[2]); const p = id(black(seg.col?.[1]) ? "* Color 1" : black(seg.col?.[2]) ? "* Colors 1&2" : "* Colors Only"); if (p > 0) seg.pal = p; }
+    else if (mode === "yours" && seg.pal && !mine.includes(seg.pal)) seg.pal = 0;
+    const set = seg.col?.[0] && setOf(seg.col[0]);
+    if (set) c.cset = { name: set.name, colors: set.colors.slice() };
+  }
 }
 
 /**
@@ -94,8 +134,8 @@ export function suggestParts(tl, lanes, { assume = null } = {}) {
   return out;
 }
 
-function relaxedBuild({ tl, lanes, fxNames, palNames = [], style = "classic", seed = 1, from = 0, to = tl.durationMs }) {
-  const plan = PLAN[style] || PLAN.classic;
+function relaxedBuild({ tl, lanes, fxNames, palNames = [], style = "classic", seed = 1, from = 0, to = tl.durationMs, plan: planIn = null, impactColor = WHITE }) {
+  const plan = planIn || PLAN[style] || PLAN.classic;
   const rand = rng(seed * 7919 + style.length);
   const pick = list => list[Math.floor(rand() * list.length)];
   const fxIndex = new Map(fxNames.map((n, i) => [n, i]));
@@ -193,13 +233,13 @@ const SPARKLE = { classic: ["Sparkle+", "Glitter", "Twinklefox"], calm: ["Twinkl
  *   accent the song's big accents (tl.hits.accent): a white flash on every controller
  * Kick / snare / hi-hat follow the song's hits when the editor found them (tl.hits), else the beats.
  */
-function syncBuild({ tl, lanes, fxNames, palNames = [], style = "classic", seed = 1, from = 0, to = tl.durationMs }) {
-  const plan = PLAN[style] || PLAN.classic;
+function syncBuild({ tl, lanes, fxNames, palNames = [], style = "classic", seed = 1, from = 0, to = tl.durationMs, plan: planIn = null, impactColor = WHITE }) {
+  const plan = planIn || PLAN[style] || PLAN.classic;
   const rand = rng(seed * 104729 + style.length * 31);
   const pick = list => list[Math.floor(rand() * list.length)];
   const fxIndex = new Map(fxNames.map((n, i) => [n, i]));
   const fx = names => names.map(n => fxIndex.get(n)).filter(i => i !== undefined);
-  const pools = { low: fx(plan.low), mid: fx(plan.mid), high: fx(plan.high), sparkle: fx(SPARKLE[style] || SPARKLE.classic) };
+  const pools = { low: fx(plan.low), mid: fx(plan.mid), high: fx(plan.high), sparkle: fx(plan.sparkle || SPARKLE[style] || SPARKLE.classic) };
   for (const k of Object.keys(pools)) if (!pools[k].length) pools[k] = [0];
   const PCT = fxIndex.get("Percent") ?? 98, SOLID = 0;
   const pals = plan.pals.map(n => palNames.indexOf(n)).filter(i => i > 0);
@@ -253,7 +293,7 @@ function syncBuild({ tl, lanes, fxNames, palNames = [], style = "classic", seed 
     }
     return { ix: ix.map(p => [Math.round(p[0]), p[1]]), col: col.map(p => [Math.round(p[0]), p[1].slice()]) };
   };
-  const impact = (at, len) => perLane(ln => add(ln, at, at + len, look(SOLID, [WHITE, BLACK, BLACK]), { fadeOut: Math.round(len * 0.85) }));
+  const impact = (at, len) => perLane(ln => add(ln, at, at + len, look(SOLID, [impactColor, BLACK, BLACK]), { fadeOut: Math.round(len * 0.85) }));
 
   secs.forEach((s, si) => {
     if (s.end <= from || s.at >= to) return;
@@ -382,13 +422,13 @@ const NOTES_OF = { vocals: "vocal", bass: "bassnote", guitar: "guitar", piano: "
  *   song    the whole song's loudness (no instrument for it)
  * All of them together: the build before a drop (a chase), the white impact on it, the song's accents.
  */
-function bandBuild({ tl, lanes, parts = {}, fxNames, palNames = [], style = "classic", seed = 1, from = 0, to = tl.durationMs }) {
-  const plan = PLAN[style] || PLAN.classic;
+function bandBuild({ tl, lanes, parts = {}, fxNames, palNames = [], style = "classic", seed = 1, from = 0, to = tl.durationMs, plan: planIn = null, impactColor = WHITE, keepColors = false }) {
+  const plan = planIn || PLAN[style] || PLAN.classic;
   const rand = rng(seed * 15485863 + style.length * 7);
   const pick = list => list[Math.floor(rand() * list.length)];
   const fxIndex = new Map(fxNames.map((n, i) => [n, i]));
   const fx = names => names.map(n => fxIndex.get(n)).filter(i => i !== undefined);
-  const pools = { low: fx(plan.low), mid: fx(plan.mid), high: fx(plan.high), sparkle: fx(SPARKLE[style] || SPARKLE.classic) };
+  const pools = { low: fx(plan.low), mid: fx(plan.mid), high: fx(plan.high), sparkle: fx(plan.sparkle || SPARKLE[style] || SPARKLE.classic) };
   for (const k of Object.keys(pools)) if (!pools[k].length) pools[k] = [0];
   const PCT = fxIndex.get("Percent") ?? 98, SOLID = 0;
   const have = new Set(Object.keys(tl.stems?.level || {}));
@@ -444,7 +484,7 @@ function bandBuild({ tl, lanes, parts = {}, fxNames, palNames = [], style = "cla
         const fadeOut = last && e >= s.end - 1 ? Math.min(Math.round(BAR * 4), Math.round((e - a) / 2)) : 0;
         const base = { fadeIn, fadeOut };
         if (p === "vocals") {
-          add(lane, a, e, look(SOLID, [cols[0], BLACK, BLACK]), { ...base, react: { to: "vocals", bri: s.tier === "low" ? 75 : 90, sx: 0, ix: 0, ...(tl.stems?.pitch ? { hue: 80 } : {}) },
+          add(lane, a, e, look(SOLID, [cols[0], BLACK, BLACK]), { ...base, react: { to: "vocals", bri: s.tier === "low" ? 75 : 90, sx: 0, ix: 0, ...(tl.stems?.pitch && !keepColors ? { hue: 80 } : {}) },
             ...(s.tier === "high" ? { beat: "flash", beatOn: on("vocal") } : {}) });
         } else if (p === "bass") {
           for (let b0 = a0, k = 0; b0 < e - TL_LIMITS.minDurMs; b0 += BAR, k++) {
@@ -479,7 +519,7 @@ function bandBuild({ tl, lanes, parts = {}, fxNames, palNames = [], style = "cla
       }
     }
     // the drop: a white impact on every controller
-    if (s.drop) lanes.forEach(ln => add(ln, s.at, s.at + B, look(SOLID, [WHITE, BLACK, BLACK]), { fadeOut: Math.round(B * 0.85) }));
+    if (s.drop) lanes.forEach(ln => add(ln, s.at, s.at + B, look(SOLID, [impactColor, BLACK, BLACK]), { fadeOut: Math.round(B * 0.85) }));
   });
 
   // the song's big accents: a white flash on every controller
@@ -489,7 +529,7 @@ function bandBuild({ tl, lanes, parts = {}, fxNames, palNames = [], style = "cla
     const t = Math.round((tl.beatOffsetMs || 0) + Math.round((t0 - (tl.beatOffsetMs || 0)) / B) * B), len = Math.round(B * 0.75);
     if (cues.some(c => c.state.seg[0].fx === SOLID && c.fadeOut && Math.abs(c.at - t) < B && c.dur <= B + 1)) continue;
     for (const c of cues.slice()) if (c.controllerId !== ALL_LANE && c.at < t + len && c.at + c.dur > t) splitAround(c, t, t + len, cues, id);
-    lanes.forEach(ln => add(ln, t, t + len, look(SOLID, [WHITE, BLACK, BLACK]), { fadeOut: Math.round(len * 0.85) }));
+    lanes.forEach(ln => add(ln, t, t + len, look(SOLID, [impactColor, BLACK, BLACK]), { fadeOut: Math.round(len * 0.85) }));
   }
   cues.sort((a, b) => a.at - b.at);
   return { cues, sections: secs.map(({ at, end, name, tier }) => ({ at: Math.round(at), end: Math.round(end), name, tier })), parts: Object.fromEntries(lanes.map(l => [l, part(l)])) };

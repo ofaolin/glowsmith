@@ -337,12 +337,14 @@ outlet just get WLED's own on/off.
   - **On a timeline here**: *New show* opens the editor; add the song there (*Song & settings*: find a free
     one or upload yours), and press **Auto-build**: it finds the
     song's beats, its drum hits (kick, snare, hi-hats), its sections (intro, verse, chorus…) and its loud and
-    quiet parts, and lays a first draft on every controller in a style you pick (Classic Christmas, Calm, Party,
-    Chase). **Synced** (the default) sequences it like xLights: looks change on the bars, wipes run exactly on
+    quiet parts, and lays a first draft on every controller in a style you pick (Classic, Calm, Party,
+    Chase), in its own colors or only in **color sets you pick** (the Forge's: everyday, your holidays and
+    teams, your own sets; each part of the song takes the next set). **Synced** (the default) sequences it like xLights: looks change on the bars, wipes run exactly on
     the beats, flashes hit the kick and snare, a build-up runs into every drop with a white impact on it;
     **Relaxed** keeps long looks. **Separate the instruments** (in the editor) splits the song into vocals, drums,
-    bass, guitar, piano and the rest with an AI model (Demucs) running in your browser, on your computer's graphics
-    chip (about a minute a song; the first time, Glowsmith's server downloads the model, ~300 MB), or use tracks
+    bass, guitar, piano and the rest with an AI model (Demucs), on your computer's graphics chip in Chrome or Edge
+    (about a minute a song) or, in Safari and other browsers, on your Glowsmith server (a few minutes; the first
+    time, the server downloads the model, ~300 MB), or use tracks
     you separated elsewhere. Then lights can follow an instrument (one sings with the vocals, its color following
     the melody), and **Band** builds a show where each set of lights plays its own instrument. Then make it yours:
     any WLED effect (picked from moving pictures of each one; favorites and saved looks) or a scene you saved

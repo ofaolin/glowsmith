@@ -1065,8 +1065,16 @@ Cue = { …, controllerId: controller id | group id | "all",
   song's start, out at its end); middle → a look per 8 bars, the same effect on
   every controller in turn-taking colors, mostly a pulse; loud → a look per 4
   bars with flashes, color steps or a chase on "all", brightness following the
-  bass; a Build ramps speed and brightness up (keys). Styles (Classic
-  Christmas, Calm, Party, Chase) pick the effects, colors and palettes. Scope:
+  bass; a Build ramps speed and brightness up (keys). Styles (Classic, Calm,
+  Party, Chase) pick the effects, colors and palettes. **Color sets** (`sets`:
+  the Forge's, chosen in the dialog, remembered per show in localStorage
+  `glowsmith:buildSets:<showId>`) replace the style's colors: three-color turns
+  of each set, interleaved so each section takes the next set; palette effects
+  get `* Colors Only` / `* Color Gradient` (or `* Color 1` / `* Colors 1&2`),
+  "yours" effects the Default palette; effects with built-in colors are left
+  out; the impacts take the sets' brightest color; Band's vocals don't take the
+  singer's pitch as a color; every cue keeps the set of its first color
+  (`cset`). Scope:
   the song or one section; replace the cues there, or keep them and fill around.
 - **Preview** (strips, or **House**: the layouts that have the show's
   controllers, placed as in the dashboard's view `main`, drawn by `LayoutView`,

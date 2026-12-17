@@ -723,4 +723,12 @@ button.dev-set:focus-visible { box-shadow: var(--focus); }
   .tle-pick-groups { display: flex; overflow-x: auto; max-height: none; }
   .tle-pick-g { width: auto; flex: none; }
   .tle-pick-list { max-height: 50vh; }
-}
+}/* Auto-build: the color sets the show sticks to */
+.tle-ab-chosen { gap: 6px; }
+.tle-ab-chip { gap: 6px; padding-right: 2px; }
+.tle-ab-chip .tle-cstrip { width: 40px; height: 12px; }
+.tle-ab-sets { display: grid; gap: var(--s3); max-height: 220px; overflow: auto; padding: var(--s2); border: 1px solid var(--line); border-radius: var(--r); background: var(--sunken, var(--panel-2)); }
+.tle-ab-group { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 4px var(--s3); }
+.tle-ab-group > b { grid-column: 1 / -1; color: var(--dim); font-weight: 600; }
+.tle-ab-set { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: var(--fs-sm); cursor: pointer; }
+.tle-ab-set .tle-cstrip { width: 48px; height: 12px; }

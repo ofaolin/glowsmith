@@ -21,7 +21,7 @@ import { createEngine } from "../engine/wled-engine.js";
 import { LaneRenderer, effectState, beatGrid, barGrid, snapToBeat, laneCues, keyValue, laneMembers, isGroupLane, isDownbeat, ALL_LANE, BEAT_LOOKS, TL_LIMITS } from "./show-timeline.js";
 import { findTempo, monoOf, waveformPeaks, energyCurve, findSections, findHits, findDownbeat } from "./beats.js";
 import { autoBuild, suggestParts, STYLES, FEELS } from "./show-autobuild.js";
-import { effectDialog, colorSetDialog, drawPicture, paletteCss, saveLook, PICTURE } from "./timeline-fxpicker.js";
+import { effectDialog, colorSetDialog, drawPicture, paletteCss, saveLook, PICTURE, allColorSets, colorStrip } from "./timeline-fxpicker.js";
 import "./fx-meta.js";
 const FXM = globalThis.GLOWSMITH_FX;
 import { housePreview } from "./timeline-house.js";
@@ -999,10 +999,10 @@ async function ensureAnalysis() {
   }
   return true;
 }
-function runBuild({ style, feel = "synced", parts = {}, seed, scope }) {
+function runBuild({ style, feel = "synced", parts = {}, seed, scope, sets = [] }) {
   const secI = scope.section ? tl.sections.findIndex(s => s.id === scope.section) : -1;
   const from = secI >= 0 ? tl.sections[secI].at : 0, to = secI >= 0 ? sectionEnd(secI) : tl.durationMs;
-  const r = autoBuild({ tl, lanes: order(), parts, fxNames: FX, palNames: PAL, style, feel, seed, from, to });
+  const r = autoBuild({ tl, lanes: order(), parts, fxNames: FX, fxData: FXDATA, palNames: PAL, style, feel, seed, from, to, sets });
   let made = r.cues;
   edit(t => {
     if (scope.mode === "replace") t.cues = t.cues.filter(c => c.at + c.dur <= from || c.at >= to);
@@ -1012,7 +1012,7 @@ function runBuild({ style, feel = "synced", parts = {}, seed, scope }) {
     }
     for (const c of made) { c.id = newId(); t.cues.push(c); }
   });
-  lastBuild = { style, feel, parts, seed, scope, made: r.feel };
+  lastBuild = { style, feel, parts, seed, scope, sets, made: r.feel };
   select([]);
   return made.length;
 }
@@ -1026,6 +1026,10 @@ function autoBuildDialog(scopeSection = null) {
   const laneInfo = () => show.outputs.map(o => ({ id: o.controllerId, leds: o.leds }));
   const parts = { ...suggestParts(tl, laneInfo(), { assume: ASSUME }), ...(lastBuild?.parts || {}) };
   const partChoices = () => stemsPresent().length ? stemsPresent() : ["vocals", "drums", "bass", "guitar", "piano", "other"];
+  // the colors: the style's own, or color sets you pick (the Forge's), remembered for this show
+  const SETS_KEY = `glowsmith:buildSets:${show.id}`;
+  let chosen = (() => { try { const v = JSON.parse(localStorage.getItem(SETS_KEY)); return Array.isArray(v) ? v : []; } catch { return []; } })();
+  let colorMode = chosen.length ? "sets" : "style", setGroups = null;
   const d = h("dialog", { class: "dialog wide", "aria-labelledby": "ab-t" });
   d.innerHTML = `<div class="dialog-head"><h2 id="ab-t">Auto-build${sec ? `: ${esc(sec.name || "section")}` : ""}</h2><button class="icon-btn ghost" type="button" data-no aria-label="Close">${icon("x")}</button></div>
     <div class="dialog-body stack gap-4">
@@ -1041,6 +1045,14 @@ function autoBuildDialog(scopeSection = null) {
             : f.hint;
           return `<label class="show-kind${off ? " is-off" : ""}"><input type="radio" name="ab-feel" value="${k}" ${k === feel && !off ? "checked" : ""} ${off ? "disabled" : ""}><span>${icon(k === "band" ? "layers" : k === "synced" ? "bolt" : "wave", { size: 18 })}<b>${esc(f.name)}</b><small class="dim">${esc(off ? why : hint)}</small></span></label>`;
         }).join("")}</div></div>
+      <div class="field"><span class="field-label" id="ab-c">Colors</span>
+        <div class="segmented" role="group" aria-labelledby="ab-c" data-cmode>
+          <button type="button" data-v="style" aria-pressed="${colorMode === "style"}">The style's own</button><button type="button" data-v="sets" aria-pressed="${colorMode === "sets"}">${icon("palette")}Color sets I pick</button></div>
+        <div class="stack gap-2" data-setsbox hidden>
+          <div class="row wrap tle-ab-chosen" data-chosen></div>
+          <div class="tle-ab-sets" role="group" aria-label="Color sets" data-setlist><p class="small dim">Loading color sets…</p></div>
+          <div class="field-hint">The show uses only these colors: each part of the song takes the next set. Effects with their own built-in colors are left out.</div>
+        </div></div>
       <div class="field" data-parts hidden><span class="field-label" id="ab-p">Which lights play what</span>
         <div class="tle-parts" role="group" aria-labelledby="ab-p">${show.outputs.map(o => `<label class="small" for="ab-p-${esc(o.controllerId)}"><i class="mini-dot" style="background:${esc(ctl(o.controllerId)?.color || "#888")}"></i>${esc(ctl(o.controllerId)?.name || "Removed")}</label>
           <select class="select select-sm" id="ab-p-${esc(o.controllerId)}" data-part="${esc(o.controllerId)}">${[...partChoices(), "song"].map(n => `<option value="${n}"${(parts[o.controllerId] || "song") === n ? " selected" : ""}>${n === "song" ? "The whole song" : esc(STEM_LABELS[n])}</option>`).join("")}</select>`).join("")}</div></div>
@@ -1059,6 +1071,37 @@ function autoBuildDialog(scopeSection = null) {
   d.querySelectorAll(".tle-styles").forEach(x => x.onchange = e => { if (e.target.name === "ab-feel") { feel = e.target.value; showParts(); } else style = e.target.value; });
   d.querySelectorAll("[data-part]").forEach(sel => sel.onchange = () => { parts[sel.dataset.part] = sel.value; });
   showParts();
+  // color sets
+  const sameSet = (a, b) => a.name === b.name && a.colors.join() === b.colors.join();
+  const isChosen = x => chosen.some(y => sameSet(x, y));
+  const saveChosen = () => { try { localStorage.setItem(SETS_KEY, JSON.stringify(chosen)); } catch {} };
+  const renderSets = () => {
+    d.querySelector("[data-setsbox]").hidden = colorMode !== "sets";
+    d.querySelectorAll("[data-cmode] [data-v]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.v === colorMode)));
+    d.querySelector("[data-chosen]").innerHTML = chosen.length
+      ? chosen.map((x, i) => `<span class="chip tle-ab-chip">${colorStrip(x.colors)}<span>${esc(x.name)}</span><button type="button" class="icon-btn icon-btn-sm btn-ghost" data-unpick="${i}" aria-label="Remove ${esc(x.name)}">${icon("x", { size: 12 })}</button></span>`).join("")
+      : `<span class="small dim">Pick one or more sets below.</span>`;
+    if (!setGroups) return;
+    d.querySelector("[data-setlist]").innerHTML = setGroups.map(([g, sets], gi) => `<div class="tle-ab-group"><b class="small">${esc(g)}</b>${Object.entries(sets).map(([n, cs], si) => {
+      const x = { name: n, colors: cs.map(c => c.toLowerCase()) };
+      return `<label class="tle-ab-set"><input type="checkbox" data-pick="${gi}:${si}" ${isChosen(x) ? "checked" : ""}>${colorStrip(cs)}<span class="truncate">${esc(n)}</span></label>`;
+    }).join("")}</div>`).join("");
+  };
+  d.querySelector("[data-cmode]").onclick = e => {
+    const b = e.target.closest("[data-v]"); if (!b) return;
+    colorMode = b.dataset.v; renderSets();
+    if (colorMode === "sets" && !setGroups) allColorSets(order()).then(g => { setGroups = g; if (d.open) renderSets(); });
+  };
+  d.querySelector("[data-setlist]").onchange = e => {
+    const cb = e.target.closest("[data-pick]"); if (!cb) return;
+    const [gi, si] = cb.dataset.pick.split(":").map(Number), [n, cs] = Object.entries(setGroups[gi][1])[si];
+    const x = { name: n, colors: cs.map(c => c.toLowerCase()).slice(0, 12) };
+    chosen = cb.checked ? (isChosen(x) ? chosen : [...chosen, x]) : chosen.filter(y => !sameSet(x, y));
+    saveChosen(); renderSets();
+  };
+  d.querySelector("[data-chosen]").onclick = e => { const b = e.target.closest("[data-unpick]"); if (!b) return; chosen.splice(+b.dataset.unpick, 1); saveChosen(); renderSets(); };
+  renderSets();
+  if (colorMode === "sets") allColorSets(order()).then(g => { setGroups = g; if (d.open) renderSets(); });
   d.querySelector("[data-uses]").innerHTML = [
     tl.bpm ? `${Math.round(tl.bpm)} BPM` : "finds the beats",
     tl.sections.length ? `${tl.sections.length} sections` : "finds the sections",
@@ -1080,10 +1123,12 @@ function autoBuildDialog(scopeSection = null) {
       const sug = suggestParts(tl, laneInfo());
       for (const o of show.outputs) { const id = o.controllerId; if (!stemsPresent().includes(parts[id]) && parts[id] !== "song") parts[id] = sug[id]; }
     }
+    if (colorMode === "sets" && !chosen.length) { toast("Pick at least one color set, or use the style's own colors.", { kind: "error" }); return; }
     const scope = { mode: modeV, section: sec?.id || null };
-    const n = runBuild({ style, feel, parts, seed: Math.floor(Math.random() * 1e6), scope });
+    const sets = colorMode === "sets" ? chosen : [];
+    const n = runBuild({ style, feel, parts, seed: Math.floor(Math.random() * 1e6), scope, sets });
     d.close();
-    toast(`Built ${n} cues in “${STYLES[style].name}”${lastBuild.made === "synced" ? ", synced to the music" : lastBuild.made === "band" ? ", each set of lights on its instrument" : ""}${tl.bpm ? "" : ". No clear beat in this song, so it's relaxed, without beat looks: Tap tempo (click an empty spot, then the Show panel) adds them"}`, { kind: "success", timeout: 9000, action: { label: "Try another", onClick: () => tryAnother() } });
+    toast(`Built ${n} cues in “${STYLES[style].name}”${sets.length ? ` in ${sets.map(x => x.name).join(", ")}` : ""}${lastBuild.made === "synced" ? ", synced to the music" : lastBuild.made === "band" ? ", each set of lights on its instrument" : ""}${tl.bpm ? "" : ". No clear beat in this song, so it's relaxed, without beat looks: Tap tempo (click an empty spot, then the Show panel) adds them"}`, { kind: "success", timeout: 9000, action: { label: "Try another", onClick: () => tryAnother() } });
   })());
   openDialog(d);
 }

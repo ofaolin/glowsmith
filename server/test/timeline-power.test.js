@@ -334,3 +334,39 @@ test("auto-build, band: each set of lights plays its instrument", async () => {
   assert.equal(autoBuild({ tl: { ...tl, stems: null }, lanes: ["c_a"], fxNames: eng.effects, palNames: eng.palettes, feel: "band", seed: 1 }).feel, "synced");
   eng.destroy();
 });
+
+test("auto-build with color sets: only their colors, sections taking turns, palettes made of them, the set kept on each cue", async () => {
+  const eng = await createEngine({ ledCount: 1 });
+  await import("../../www/js/fx-meta.js");
+  const M = globalThis.GLOWSMITH_FX;
+  const steps = 1280, b64n = f => b64(Array.from({ length: steps }, (_, i) => f(i * 50)));
+  const tl = { durationMs: 64000, bpm: 120, beatOffsetMs: 0, downbeat: 0, groups: [], cues: [],
+    sections: [{ id: "s_1", at: 0, name: "Verse" }, { id: "s_2", at: 24000, name: "Chorus" }, { id: "s_3", at: 48000, name: "Outro" }],
+    energy: { stepMs: 1000, level: b64(Array.from({ length: 64 }, (_, i) => i >= 24 && i < 48 ? 250 : 90)), bass: b64(Array(64).fill(100)), high: b64(Array(64).fill(100)) },
+    stems: { stepMs: 50, level: { vocals: b64n(() => 200), drums: b64n(() => 180), bass: b64n(() => 150) }, pitch: b64n(() => 60), pitchRange: [55, 72] },
+    hits: { kick: Array.from({ length: 64 }, (_, i) => i * 1000), snare: Array.from({ length: 64 }, (_, i) => i * 1000 + 500), hat: Array.from({ length: 256 }, (_, i) => i * 250), accent: [24000],
+      vocal: Array.from({ length: 40 }, (_, i) => i * 1500), bassnote: Array.from({ length: 64 }, (_, i) => i * 1000 + 250) } };
+  const sets = [{ name: "Ocean", colors: ["#0030ff", "#00a0ff", "#00ffd0"] }, { name: "Team", colors: ["#FF6000", "#ffffff"] }];
+  const allowed = new Set(["0,0,0", ...sets.flatMap(x => x.colors.map(h => { const v = parseInt(h.slice(1), 16); return [v >> 16 & 255, v >> 8 & 255, v & 255].join(); }))]);
+  const mine = M.MY_PALS.map(n => eng.palettes.indexOf(n)).filter(i => i > 0);
+  for (const feel of ["relaxed", "synced", "band"]) for (const style of Object.keys(STYLES)) {
+    const r = autoBuild({ tl, lanes: ORDER, parts: { c_a: "vocals", c_b: "drums", c_c: "bass" }, fxNames: eng.effects, fxData: eng.fxdata, palNames: eng.palettes, style, feel, seed: 4, sets });
+    assert.equal(r.feel, feel);
+    assert.equal(validateTimeline({ ...tl, cues: r.cues }).cues.length, r.cues.length, `${feel}/${style}: valid`);
+    for (const c of r.cues) {
+      const seg = c.state.seg[0], mode = M.colorMode(eng.fxdata[seg.fx]);
+      assert.notEqual(mode, "fixed", `${feel}/${style}: ${eng.effects[seg.fx]} has its own colors`);
+      for (const col of seg.col || []) assert.ok(allowed.has(col.join()), `${feel}/${style}: ${col} isn't from the sets`);
+      for (const [, col] of c.keys?.col || []) assert.ok(allowed.has(col.join()), `${feel}/${style}: a keyframe color ${col}`);
+      if (mode === "palette") assert.ok(mine.includes(seg.pal), `${feel}/${style}: ${eng.effects[seg.fx]} on palette ${eng.palettes[seg.pal]}`);
+      assert.ok(!c.react?.hue, "no colors from the singing");
+      if (seg.col?.[0]?.some(Boolean)) assert.ok(sets.some(x => x.name === c.cset?.name), "the set is kept");
+    }
+    // the sections take turns: both sets are used
+    const used = new Set(r.cues.map(c => c.cset?.name).filter(Boolean));
+    assert.deepEqual([...used].sort(), ["Ocean", "Team"], `${feel}/${style}: both sets`);
+  }
+  // without sets: as before (the style's own colors, no cset)
+  const plain = autoBuild({ tl, lanes: ORDER, fxNames: eng.effects, palNames: eng.palettes, style: "classic", feel: "synced", seed: 4 });
+  assert.ok(plain.cues.every(c => !c.cset));
+});

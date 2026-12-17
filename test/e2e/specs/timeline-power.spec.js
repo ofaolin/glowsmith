@@ -60,10 +60,11 @@ test("auto-build: finds the beats, hits and sections; a synced draft; a relaxed 
   await insp(page).getByRole("button", { name: "Auto-build a first draft" }).click();
   const d = page.getByRole("dialog", { name: "Auto-build" });
   await expect(d).toContainText("finds the beats · finds the sections · the song's loudness");
-  await d.getByText("Classic Christmas").click();
+  await d.getByText("Classic", { exact: true }).click();
+  await expect(d.getByRole("button", { name: "The style's own" })).toHaveAttribute("aria-pressed", "true");   // its own colors by default
   await expect(d.locator("input[name=ab-feel][value=synced]")).toBeChecked();   // the default
   await d.getByRole("button", { name: "Build" }).click();
-  await expect(page.locator(".toast", { hasText: /Built \d+ cues in “Classic Christmas”, synced to the music/ })).toBeVisible();
+  await expect(page.locator(".toast", { hasText: /Built \d+ cues in “Classic”, synced to the music/ })).toBeVisible();
   let tl = await tlOf(page);
   expect(Math.round(tl.bpm)).toBe(120);
   expect(tl.sections.map(s => s.name)).toEqual(["Intro", "Chorus", "Outro"]);
@@ -90,12 +91,32 @@ test("auto-build: finds the beats, hits and sections; a synced draft; a relaxed 
   await until(async () => (await tlOf(page)).cues.length === 0, { message: "undone" });
   tl = await tlOf(page);
   expect(tl.sections).toHaveLength(3);
+  // color sets the show sticks to (the Forge's): only their colors, each cue keeps its set
+  await insp(page).getByRole("button", { name: "Auto-build a first draft" }).click();
+  const dc = page.getByRole("dialog", { name: "Auto-build" });
+  await dc.getByRole("button", { name: "Color sets I pick" }).click();
+  const setList = dc.getByRole("group", { name: "Color sets" });
+  await setList.locator("label", { hasText: /^Ocean$/ }).locator("input").check();
+  await expect(dc.locator("[data-chosen]")).toContainText("Ocean");
+  await dc.getByRole("button", { name: "Build" }).click();
+  await expect(page.locator(".toast", { hasText: /Built \d+ cues in “Classic” in Ocean/ })).toBeVisible();
+  tl = await tlOf(page);
+  const ocean = ["0,0,0", "0,48,255", "0,160,255", "0,255,208", "0,0,160"];
+  expect(tl.cues.length).toBeGreaterThan(8);
+  expect(tl.cues.every(c => c.state.seg[0].col.every(x => ocean.includes(x.join()))), "only the set's colors").toBe(true);
+  expect(tl.cues.filter(c => c.state.seg[0].col[0].some(Boolean)).every(c => c.cset?.name === "Ocean")).toBe(true);
+  await until(async () => (await stack.api("GET", `/api/shows/${showId}`)).timeline.cues.length === tl.cues.length, { message: "saved (valid)" });
+  await page.locator(".tle-scroll").focus();
+  await page.keyboard.press("ControlOrMeta+z");
+  await until(async () => (await tlOf(page)).cues.length === 0, { message: "undone" });
   // relaxed: long looks; the loud part follows the bass (kept for the next tests)
   await insp(page).getByRole("button", { name: "Auto-build a first draft" }).click();
   const d2 = page.getByRole("dialog", { name: "Auto-build" });
+  await expect(d2.getByRole("button", { name: "Color sets I pick" })).toHaveAttribute("aria-pressed", "true");   // remembered for this show
+  await d2.getByRole("button", { name: "The style's own" }).click();
   await d2.getByText("Relaxed", { exact: true }).click();
   await d2.getByRole("button", { name: "Build" }).click();
-  await expect(page.locator('.toast[data-msg$="cues in “Classic Christmas”"]')).toBeVisible();   // not "synced to the music"
+  await expect(page.locator('.toast[data-msg$="cues in “Classic”"]')).toBeVisible();   // not "synced to the music"
   tl = await tlOf(page);
   const loud2 = tl.cues.filter(c => c.at >= ch.at && c.at < out.at);
   expect(loud2.length).toBeGreaterThan(0);
