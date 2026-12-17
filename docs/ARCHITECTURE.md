@@ -592,7 +592,9 @@ one HA device), `light.hue_lamp` (color temp only), `switch.patio_plug`,
   state is per browser (`localStorage` `glowsmith:sidebar`; default collapsed
   under 1100 px wide).
 - Pages: Dashboard (controller cards: status, outlet, power, brightness,
-  live mini-strip, quick presets) · Studio (per controller) · Layouts ·
+  live mini-strip, quick presets; a **Shows** card, `js/dashboard-shows.js`: what's
+  playing with Stop, each show with Play, Play all in the playlist's order, "Play
+  the song here", sharing the Shows page's localStorage keys) · Studio (per controller) · Layouts ·
   Schedules · Shows · Settings · Setup.
 - **Setup wizard** (`setup.html`, `js/setup.js`): Welcome → Controllers (discover
   + add by address via `controller-dialog.js`) → Smart outlets (HA URL/token/test,

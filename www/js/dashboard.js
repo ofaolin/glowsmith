@@ -15,6 +15,7 @@ import { makeDeviceCard } from "./device-card.js";
 import { openDeviceDialog } from "./device-dialog.js";
 import { liveSender } from "./device-util.js";
 import { studioGroups } from "./colorsets/index.js";
+import { showsCard } from "./dashboard-shows.js";
 
 const main = mountShell({ page: "dashboard", title: "Dashboard", subtitle: "Every controller in the house, at a glance." });
 
@@ -35,7 +36,11 @@ main.insertAdjacentHTML("beforeend", `
         <div class="dev-grid" id="dev-cards"></div>
       </section>
     </section>
-    <aside class="dash-side" aria-label="Schedules and activity">
+    <aside class="dash-side" aria-label="Shows, schedules and activity">
+      <section class="card side-card" id="showsCard" aria-labelledby="shows-h" hidden>
+        <div class="card-head"><span class="px-label" id="shows-h">Shows</span><span class="spacer"></span><a class="btn btn-xs btn-ghost" href="shows.html">All shows ${icon("chevron-right")}</a></div>
+        <div class="card-body"></div>
+      </section>
       <section class="card side-card">
         <div class="card-head"><span class="px-label">Coming up</span><span class="spacer"></span><a class="btn btn-xs btn-ghost" href="schedules.html">All schedules ${icon("chevron-right")}</a></div>
         <div class="card-body" id="upcoming"><div class="sk-line" style="width:70%"></div><div class="sk-line" style="width:50%;margin-top:10px"></div><div class="sk-line" style="width:60%;margin-top:10px"></div></div>
@@ -53,6 +58,8 @@ let devices = [], devStatus = {}, settings = null, colorSetList = [];
 const cards = new Map();          // id → card api
 const devCards = new Map();       // device id → card api
 const layoutView = createLayoutView(main.querySelector("#layoutView"), { controllers: () => controllers, status: id => statuses[id] });
+// start a show from here (the same player as the Shows page)
+const showsBox = showsCard(main.querySelector("#showsCard"), { soundFromServer: () => settings?.shows?.sound === "server" });
 
 /* ---------------------------------------------------------- data */
 async function loadAll() {
@@ -63,7 +70,7 @@ async function loadAll() {
     statuses = s || {};
     if (dv) devices = sortDevices(dv.devices);
     devStatus = ds || {};
-    settings = st; colorSetList = colorSetsFrom(st?.colorSets);
+    settings = st; colorSetList = colorSetsFrom(st?.colorSets); showsBox.render();
     // a fresh install (no controllers, setup never started) goes to the setup wizard
     if (st && !st.onboarded && !st.setupStep && !controllers.length && !devices.length && !loaded) { location.replace("setup.html"); return; }
     if (st) setupBanner(st);

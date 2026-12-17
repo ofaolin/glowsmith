@@ -258,6 +258,20 @@ test("the song plays in the browser and follows the show", async ({ page, stack 
   await page.getByLabel("Play the song here").uncheck();
 });
 
+test("the dashboard: start a show, see it playing, stop it", async ({ page, stack }) => {
+  await page.goto("/");
+  const card = page.locator("#showsCard");
+  await expect(card).toBeVisible();
+  await expect(card.locator(".dsh-row", { hasText: "Carol of the Bells" })).toBeVisible();
+  await card.getByRole("button", { name: "Play Carol of the Bells" }).click();
+  await expect(card.locator(".dsh-now")).toContainText("Carol of the Bells", { timeout: 30000 });
+  await until(async () => (await stack.api("GET", "/api/player")).state === "playing", { message: "playing" });
+  await expect(card.locator("[data-time]")).toHaveText(/^\d+:\d\d \/ \d+:\d\d$/);
+  await card.getByRole("button", { name: "Stop", exact: true }).click();
+  await until(async () => (await stack.api("GET", "/api/player")).state === "idle", { message: "stopped" });
+  await expect(card.locator(".dsh-now")).toHaveCount(0);
+});
+
 test("a short show plays to its end; reorder (menu and drag); Play all plays them in order", async ({ page, stack }) => {
   await page.goto("/shows.html");
   await importFile(page, { name: "Jingle.fseq", mimeType: "application/octet-stream", buffer: sequence(defaultOutputs(stack), 80) });

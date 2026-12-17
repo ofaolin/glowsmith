@@ -294,7 +294,8 @@ outlet just get WLED's own on/off.
 ## Using it
 
 - **Dashboard** — a card per controller: status, outlet, power, brightness, a live mini strip and quick
-  scenes, plus *All on* / *All off*, what's coming up and recent activity. If you've drawn layouts, the
+  scenes, plus *All on* / *All off*, your **shows** (play one, or all of them, and stop), what's coming up and
+  recent activity. If you've drawn layouts, the
   **Layout view** at the top shows them together on one blueprint canvas with every controller live. *Edit*
   turns it into a canvas you arrange: drag layouts to move them, drag a corner to resize, the round handle to
   rotate (Shift snaps to 15°), change the stacking order, hide a layout's background, add or remove layouts,

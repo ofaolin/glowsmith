@@ -734,3 +734,11 @@ button.dev-set:focus-visible { box-shadow: var(--focus); }
 .tle-ab-group > b { grid-column: 1 / -1; color: var(--dim); font-weight: 600; }
 .tle-ab-set { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: var(--fs-sm); cursor: pointer; }
 .tle-ab-set .tle-cstrip { width: 48px; height: 12px; }
+/* Dashboard: the Shows card (dashboard-shows.js) */
+.dsh-now { display: grid; gap: 6px; padding: var(--s2) var(--s3); margin-bottom: var(--s3); border: 1px solid var(--line); border-radius: var(--r); background: var(--panel-2); }
+.dsh-now-head, .dsh-now-foot { gap: var(--s2); align-items: center; min-width: 0; }
+.dsh-progress { height: 4px; }
+.dsh-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.dsh-row { display: flex; align-items: center; gap: var(--s2); min-height: 34px; min-width: 0; padding: 0 2px; border-radius: 6px; }
+.dsh-row.is-on { background: var(--accent-soft, var(--panel-2)); }
+.dsh-foot { gap: var(--s3); align-items: center; margin-top: var(--s3); }
