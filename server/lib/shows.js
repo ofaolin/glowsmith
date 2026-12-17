@@ -184,6 +184,13 @@ export function validateTimeline(tl) {
       if (!isObj(c.source) || typeof c.source.name !== "string") bad(`${at}.source must be { kind, name }`);
       q.source = { kind: c.source.kind === "scene" ? "scene" : "effect", name: c.source.name.slice(0, 80) };
     }
+    // the color set the cue's colors came from (the Forge's color sets): a new effect gets the same colors
+    if (c.cset !== undefined && c.cset !== null) {
+      const cs = c.cset;
+      if (!isObj(cs) || typeof cs.name !== "string" || !Array.isArray(cs.colors) || !cs.colors.length || cs.colors.length > 12 || !cs.colors.every(x => typeof x === "string" && /^#[0-9a-f]{6}$/i.test(x)))
+        bad(`${at}.cset must be { name, colors: ["#rrggbb", …] } (1-12 colors)`);
+      q.cset = { name: cs.name.slice(0, 80), colors: cs.colors.map(x => x.toLowerCase()) };
+    }
     q.bri = c.bri === undefined ? 255 : c.bri;
     if (!isInt(q.bri, 0, 255)) bad(`${at}.bri must be 0-255`);
     q.beat = c.beat ?? null;

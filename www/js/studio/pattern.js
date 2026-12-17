@@ -4,32 +4,19 @@
 "use strict";
 // Ready-made color sets for the pattern builder, grouped for the dropdown.
 // "Off" can't be a color (black LEDs are just dark); use Quick fill's gaps
-// for black. Only "Everyday" is built in: the holiday and team groups come
-// from the catalog (js/colorsets/) for the holidays and teams chosen in setup /
-// Settings → Color sets (settings.colorSets), loaded after the first paint by
+// for black. "Everyday" and the holiday and team groups come from the catalog
+// (js/colorsets/), the holidays and teams as chosen in setup / Settings →
+// Color sets (settings.colorSets), loaded after the first paint by
 // loadColorSets() below. Order: Everyday, holidays with the next one first,
 // Teams, then ★ My sets.
-const SETS = {
-  "Everyday": {
-    "Rainbow": ["#ff0000", "#ff8000", "#ffff00", "#00ff00", "#0060ff", "#8000ff"],
-    "Warm white": ["#ffb060", "#ff9a40"],
-    "Cool white": ["#ffffff", "#c8dcff"],
-    "Pastel": ["#ff9ad5", "#9ad0ff", "#b8ffb0", "#fff3a0"],
-    "Sunset": ["#ff2a00", "#ff6a00", "#ff0060", "#a000ff"],
-    "Ocean": ["#0030ff", "#00a0ff", "#00ffd0", "#0000a0"],
-    "Forest": ["#00a000", "#40ff20", "#806000"],
-    "Fire": ["#ff2000", "#ff6000", "#ffa000", "#ff0000"],
-    "Ice": ["#ffffff", "#80d0ff", "#0060ff"],
-    "Neon": ["#ff00a0", "#00ffff", "#a0ff00", "#ff6000"],
-    "Northern lights": ["#00ff60", "#00c0a0", "#6000ff", "#a000ff"],
-  },
-};
+const SETS = { "Everyday": {} };   // filled from the catalog (js/colorsets/catalog.js: everyday) when it loads
 let setsLoaded = false;
 // The holidays and teams picked in setup (the server's settings.colorSets; the US
 // holidays when it has none, or in direct ?host= mode without the server).
 function loadColorSets() {
   const pick = SERVER_MODE ? fetch("/api/settings", { headers: { Accept: "application/json" } }).then(r => r.ok ? r.json() : null).then(s => s && s.colorSets).catch(() => null) : Promise.resolve(null);
   return Promise.all([import(new URL("js/colorsets/index.js", location.href).href), pick]).then(([cat, cs]) => {
+    SETS.Everyday = { ...cat.EVERYDAY };
     for (const [g, sets] of cat.studioGroups(cs, new Date())) SETS[g] = sets;
     setsLoaded = true;
     if (!SETS[setGroup] && setGroup !== "★ My sets") setGroup = Object.keys(SETS)[1] || "Everyday";

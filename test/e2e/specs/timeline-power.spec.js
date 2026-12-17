@@ -161,7 +161,9 @@ test("a group lane: cues play on its controllers, and a chase runs across them o
   await lane.locator(".tle-track").dblclick({ position: { x: Math.round(1000 * z), y: tb.height / 2 } });
   await expect(lane.locator(".tle-cue")).toHaveCount(1);
   const p = insp(page);
-  await p.getByRole("listbox", { name: "Effect" }).getByRole("option", { name: "Solid", exact: true }).click();
+  await p.locator("[data-fxbtn]").click();
+  await page.getByRole("dialog", { name: /^Effect for/ }).getByRole("listbox", { name: "Effect" }).getByRole("option", { name: "Solid", exact: true }).click();
+  await page.getByRole("dialog", { name: /^Effect for/ }).getByRole("button", { name: "Done" }).click();
   await p.getByLabel("Color 1", { exact: true }).fill("#ffffff");
   await p.getByLabel("Length (s)").fill("8");
   await p.getByLabel("Length (s)").press("Enter");
@@ -221,7 +223,7 @@ test("keyframes and follow the music on a cue", async ({ page, stack }) => {
   await until(async () => { const s = await stack.api("GET", `/api/shows/${showId}`); const x = s.timeline.cues.find(y => y.id === c0.id); return x?.react?.sx === 80 && x.keys?.bri?.length === 2; }, { message: "saved" });
 });
 
-test("box select, nudge by a beat, repeat; the effect picker: search, favorites, saved looks", async ({ page }) => {
+test("box select, nudge by a beat, repeat; the effect picker and color sets (the Forge's): groups, search, favorites, 🔒, saved looks", async ({ page, stack }) => {
   await open(page);
   // a cue on each of two controller lanes
   const z = await page.evaluate(() => window.__timeline.z);
@@ -251,33 +253,79 @@ test("box select, nudge by a beat, repeat; the effect picker: search, favorites,
   const got = all.map(c => c.at).sort((x, y) => x - y), want = [0, 1, 2].map(k => got[0] + k * 2 * bar);
   expect(got).toHaveLength(3);
   got.forEach((v, i) => expect(Math.abs(v - want[i])).toBeLessThanOrEqual(2));
-  // the effect picker: search, star, favorites
+  // the effect picker (the Forge's, as a dialog): groups, search, star, favorites, 🔒
   await page.locator(`.tle-cue[data-cue="${ids[0]}"]`).click();
   const p = insp(page);
-  await p.getByLabel("Search effects").fill("fire");
-  const grid = p.getByRole("listbox", { name: "Effect" });
-  await expect(grid.getByRole("option", { name: "Fire 2012" })).toBeVisible();
-  await expect(grid.getByRole("option", { name: "Rainbow" })).toHaveCount(0);
-  await expect(grid.getByRole("option", { name: "GEQ" })).toHaveCount(0);   // sound-reactive: not offered
-  await p.getByRole("button", { name: "Favorite Fire 2012" }).click();
-  await p.getByLabel("Search effects").fill("");
-  await p.getByRole("button", { name: "Favorites" }).click();
-  await expect(grid.getByRole("option")).toHaveCount(1);
-  await grid.getByRole("option", { name: "Fire 2012" }).click();
+  await p.locator("[data-fxbtn]").click();
+  const fd = page.getByRole("dialog", { name: /^Effect for/ });
+  const list = fd.getByRole("listbox", { name: "Effect" });
+  await expect(fd.getByRole("group", { name: "Groups" })).toContainText("Fire, water & nature");
+  await expect(fd.getByRole("group", { name: "Groups" })).not.toContainText("Music-reactive");   // a show can't use them
+  await fd.getByLabel("Search effects").fill("fire");
+  await expect(list.getByRole("option", { name: "Fire 2012" })).toBeVisible();
+  await expect(list.getByRole("option", { name: "Rainbow", exact: true })).toHaveCount(0);
+  await expect(list.getByRole("option", { name: "GEQ" })).toHaveCount(0);   // sound-reactive: not offered
+  await fd.getByRole("button", { name: "Favorite Fire 2012" }).click();
+  await fd.getByLabel("Search effects").fill("");
+  await fd.getByRole("button", { name: /★ Favorites/ }).click();
+  await expect(list.getByRole("option")).toHaveCount(1);
+  await list.getByRole("option", { name: "Fire 2012" }).click();
   expect((await tlOf(page)).cues.find(c => c.id === ids[0]).state.seg[0].fx).toBe(66);
+  await expect(list.getByRole("option", { name: "Fire 2012" })).toHaveAttribute("aria-selected", "true");
+  // 🔒 effects (their own colors) can be hidden
+  await fd.getByRole("button", { name: /All effects/ }).click();
+  await expect(list.getByRole("option", { name: "Pride 2015", exact: true })).toContainText("🔒");
+  await fd.getByLabel(/Hide 🔒/).check();
+  await expect(list.getByRole("option", { name: "Pride 2015", exact: true })).toHaveCount(0);
+  await expect(list.getByRole("option", { name: "Rainbow", exact: true })).toBeVisible();   // a palette effect: it takes your colors
+  await fd.getByLabel(/Hide 🔒/).uncheck();
   // the pictures are drawn by the engine (not blank)
-  await until(() => page.evaluate(() => { const cv = document.querySelector('.tle-fx canvas'); const d = cv.getContext("2d").getImageData(0, 0, cv.width, cv.height).data; return d.some((v, i) => i % 4 !== 3 && v > 40); }), { message: "picture drawn" });
+  await until(() => page.evaluate(() => [...document.querySelectorAll('.tle-pick-row canvas')].some(cv => cv.getContext("2d").getImageData(0, 0, cv.width, cv.height).data.some((v, i) => i % 4 !== 3 && v > 40))), { message: "pictures drawn" });
   // save the look, apply it to the other cue
-  await p.getByRole("button", { name: "Saved looks" }).click();
-  await p.getByRole("button", { name: "Save this cue's look" }).click();
+  await fd.getByRole("button", { name: /Saved looks/ }).click();
+  await fd.getByRole("button", { name: "Save this cue's look" }).click();
   const sd = page.getByRole("dialog", { name: "Save this look" });
   await sd.getByLabel("Name").fill("Hot roof");
   await sd.getByRole("button", { name: "Save" }).click();
-  await expect(p.getByRole("option", { name: "Hot roof" })).toBeVisible();
+  await expect(fd.getByRole("option", { name: "Hot roof" })).toBeVisible();
+  await fd.getByRole("button", { name: "Done" }).click();
   await page.locator(`.tle-cue[data-cue="${ids[1]}"]`).click();
-  await insp(page).getByRole("option", { name: "Hot roof" }).click();
+  await insp(page).locator("[data-fxbtn]").click();
+  const fd2 = page.getByRole("dialog", { name: /^Effect for/ });
+  await fd2.getByRole("button", { name: /Saved looks/ }).click();
+  await fd2.getByRole("option", { name: "Hot roof" }).click();
   expect((await tlOf(page)).cues.find(c => c.id === ids[1]).state.seg[0].fx).toBe(66);
-  await insp(page).getByRole("button", { name: "All", exact: true }).click();
+  // a color set (the Forge's): fills the colors; a new effect keeps them
+  await fd2.getByRole("button", { name: /All effects/ }).click();
+  await fd2.getByLabel("Search effects").fill("chase");
+  await fd2.getByRole("option", { name: "Chase", exact: true }).click();
+  await fd2.getByRole("button", { name: "Done" }).click();
+  await insp(page).getByRole("button", { name: "Color sets" }).click();
+  const cd = page.getByRole("dialog", { name: /^Colors for/ });
+  await cd.getByRole("button", { name: /^Everyday/ }).click();
+  await cd.getByRole("option", { name: "Ocean", exact: true }).click();
+  await cd.getByRole("button", { name: "Done" }).click();
+  let cue = (await tlOf(page)).cues.find(c => c.id === ids[1]);
+  expect(cue.cset).toEqual({ name: "Ocean", colors: ["#0030ff", "#00a0ff", "#00ffd0", "#0000a0"] });
+  expect(cue.state.seg[0].col[0]).toEqual([0, 0x30, 0xff]);
+  await expect(insp(page).locator(".field-label", { hasText: "Colors" })).toContainText("Ocean");
+  await insp(page).locator("[data-fxbtn]").click();
+  const fd3 = page.getByRole("dialog", { name: /^Effect for/ });
+  await fd3.getByLabel("Search effects").fill("colorwaves");
+  await fd3.getByRole("option", { name: "Colorwaves", exact: true }).click();
+  await fd3.getByRole("button", { name: "Done" }).click();
+  cue = (await tlOf(page)).cues.find(c => c.id === ids[1]);
+  expect(cue.state.seg[0].col.map(c => c.join(","))).toEqual(["0,48,255", "0,160,255", "0,255,208"]);   // a palette effect: all three, from the set
+  expect(cue.state.seg[0].pal).toBeGreaterThan(0);                                                     // and the palette made of them
+  // WLED's palettes in the same dialog
+  await insp(page).locator("[data-palbtn]").click();
+  const pd = page.getByRole("dialog", { name: /^Colors for/ });
+  await expect(pd.getByRole("button", { name: /WLED palettes/ })).toHaveAttribute("aria-pressed", "true");
+  await pd.getByRole("option", { name: "Lava", exact: true }).click();
+  await pd.getByRole("button", { name: "Done" }).click();
+  cue = (await tlOf(page)).cues.find(c => c.id === ids[1]);
+  expect(cue.cset).toBeUndefined();
+  await until(async () => (await stack.api("GET", `/api/shows/${showId}`)).timeline.cues.find(c => c.id === ids[1])?.cset === undefined, { message: "saved" });
 });
 
 // separated tracks for the 48 s song: a voice (sung notes, rising), a kick on every beat, bass notes on the off-beats

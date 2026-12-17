@@ -671,8 +671,9 @@ bottom. `?host=<ip>` still runs the studio straight against a controller
 (no layouts, no studio library: LED-range targets and the controller's v2 effects).
 
 Classic scripts in one global scope, in this order: `effects.js`,
-`js/studio/core.js` (requests queue, cache, lock, studio file, effect
-metadata), `model.js` (pure: layers, targets, compiling; also
+`js/fx-meta.js` (effect groups, color modes, 🔒/2D, applying a color set:
+shared with the timeline editor, on `globalThis.GLOWSMITH_FX`), `js/studio/core.js`
+(requests queue, cache, lock, studio file, effect metadata), `model.js` (pure: layers, targets, compiling; also
 `globalThis.StudioModel` for Node tests in `test/studio/`), `build.js` (state,
 undo, send, draft, strips, live view, `window.studioBuild`), `editor.js`
 (layer list, layer editor, effect picker, Lights picker), `pattern.js` (color
@@ -968,7 +969,8 @@ Cue = { …, controllerId: controller id | group id | "all",
   beatOn?: "beat" | "half" | "bar" | "kick" | "snare" | "hat" | "vocal" | "bassnote" | "guitar" | "piano" | "other",
   react?: { to: "level" | "bass" | "treble" | "vocals" | "drums" | "bassline" | "guitar" | "piano" | "other",
             bri: 0-100, sx: 0-100, ix: 0-100, hue?: 0-100 },     // follow the music (amounts in %); hue: Color 1 from the singer's notes
-  keys?: { bri?: [[ms into the cue, 0-255], …], sx?, ix?, col?: [[ms, [r, g, b]], …] } }   // ≤ 64 each
+  keys?: { bri?: [[ms into the cue, 0-255], …], sx?, ix?, col?: [[ms, [r, g, b]], …] },   // ≤ 64 each
+  cset?: { name, colors: ["#rrggbb", …] } }      // the color set its colors came from (1-12 colors): another effect gets them too
 ```
 
 - **Lanes**: "All controllers" (`"all"`), each group, then each controller.
@@ -1000,12 +1002,20 @@ Cue = { …, controllerId: controller id | group id | "all",
   group's head edits or deletes it. Sections: a row under the ruler (find,
   M / double-click to add, drag a left edge, click for the section panel: rename,
   select / copy its cues, paste at its start, auto-build just it). The
-  inspector: the look (the **effect picker**: a tile per effect with a picture
-  of how it moves, i.e. 30 LEDs over 22 frames rendered by one small engine
-  with the cue's colors and palette, a few per animation frame; search,
-  favorites and saved looks, kept in localStorage `glowsmith:fxFavorites` /
+  inspector: the look (`timeline-fxpicker.js`: the **Forge's effect picker** as a
+  dialog: its groups from `js/fx-meta.js`, search, "Hide 🔒 fixed-color
+  effects", a picture per effect of how it moves, i.e. 30 LEDs over 22 frames
+  rendered by one small engine with the cue's colors and palette, a few per
+  animation frame; ★ favorites: the Forge's `favFx` read from the show's
+  controllers' `/glowsmith.json` plus this browser's stars and un-stars,
+  `glowsmith:fxFavorites` / `glowsmith:fxUnfavorites`; Saved looks,
   `glowsmith:looks`; 2D-only and sound-reactive effects aren't offered,
-  `stripEffect`), colors, palettes as gradients, the effect's sliders from
+  `stripEffect`), colors and the **Forge's color sets** (Everyday, the holidays
+  and teams of Settings → Color sets, ★ My sets from the controllers'
+  `/glowsmith.json`, WLED's palettes: `applySet` fills the effect's color slots,
+  or all three and a palette made of them for a palette effect; the cue keeps
+  `cset: { name, colors }`, so another effect gets the same colors; a color
+  changed by hand or a palette picked drops it), the effect's sliders from
   `fxdata`, or a scene; brightness; the beat look; follow the music; keyframes
   (pick a value, *Key at the playhead*, edit in the list or drag the points on
   the cue); fades. With nothing selected (or *Song & settings*): the show's

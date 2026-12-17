@@ -21,7 +21,9 @@ import { createEngine } from "../engine/wled-engine.js";
 import { LaneRenderer, effectState, beatGrid, barGrid, snapToBeat, laneCues, keyValue, laneMembers, isGroupLane, isDownbeat, ALL_LANE, BEAT_LOOKS, TL_LIMITS } from "./show-timeline.js";
 import { findTempo, monoOf, waveformPeaks, energyCurve, findSections, findHits, findDownbeat } from "./beats.js";
 import { autoBuild, suggestParts, STYLES, FEELS } from "./show-autobuild.js";
-import { fxPicker, palettePicker, saveLook } from "./timeline-fxpicker.js";
+import { effectDialog, colorSetDialog, drawPicture, paletteCss, saveLook, PICTURE } from "./timeline-fxpicker.js";
+import "./fx-meta.js";
+const FXM = globalThis.GLOWSMITH_FX;
 import { housePreview } from "./timeline-house.js";
 import { outputsEditor, findSong } from "./show-settings.js";
 import { where as stemsWhere, separate as separateStems, analyze as analyzeStems, decodeStemFiles, STEM_LABELS } from "./stems.js";
@@ -61,7 +63,7 @@ let song = null;                 // { url, duration, peaks, mono, rate, energy }
 let clock = 0, lastFrameAt = 0, pvStartT = 0, pvStartAt = 0;
 let stageMode = (() => { try { return localStorage.getItem(STAGE_KEY) || "strips"; } catch { return "strips"; } })();
 let house = null, houseFor = "";
-let picker = null;
+let fxDlg = null;                // the effect dialog while it is open (it follows the cue as it changes)
 let baseTl = "";                // the server's timeline (JSON) that `base` stands for: a change to anything else isn't a conflict
 let outsDraft = null;            // controllers & LEDs being edited in the Show panel (not saved yet)
 let lastBuild = null;            // { style, seed, scope } of the last auto-build (for "Try another")
@@ -1118,7 +1120,7 @@ async function scenesOf(cid) {
 function renderInspector() {
   const box = $(".tle-insp");
   if (!box) return;
-  picker?.destroy(); picker = null;
+
   const cs = [...sel].map(cueById).filter(Boolean);
   if (!cs.length) return selSection ? renderSectionPanel(box) : renderShowPanel(box);
   const c = cs[0], multi = cs.length > 1;
@@ -1149,9 +1151,12 @@ function renderInspector() {
       ${scene ? `<div class="field"><label class="field-label" for="ti-scene">Scene on ${esc(ctl(c.controllerId)?.name || "")}</label>
           <select id="ti-scene" class="select select-sm" data-scene><option>${esc(c.source?.name || "Loading…")}</option></select>
           <div class="field-hint">Scenes saved in the Forge. The cue keeps a copy: change the scene later, pick it again here.</div></div>`
-      : `<div class="field"><span class="field-label">Effect <span class="dim">· ${esc(FX[seg.fx ?? 0] || "")}</span></span><div class="tle-fxp" data-fxp></div></div>
-        ${meta.colors.some(Boolean) ? `<div class="field"><span class="field-label">Colors</span><div class="row wrap tle-colors">${meta.colors.map((n, i) => n ? `<label class="tle-color" title="${esc(n)}"><input type="color" data-col="${i}" value="${rgbHex(seg.col?.[i])}" aria-label="${esc(n)}"><span class="small dim">${esc(n)}</span></label>` : "").join("")}</div></div>` : ""}
-        ${meta.palette ? `<div class="field"><span class="field-label">Palette <span class="dim">· ${esc((PAL[seg.pal ?? 0] || "").replace(/^\* /, ""))}</span></span><div data-pals></div></div>` : ""}
+      : `<div class="field"><span class="field-label" id="ti-fx-l">Effect</span>
+          <button type="button" class="tle-fxbtn" data-fxbtn aria-labelledby="ti-fx-l ti-fx-n" data-tip="Choose an effect (the Forge's picker)"><canvas width="${PICTURE.width}" height="${PICTURE.height}" data-fxpic aria-hidden="true"></canvas>
+            <span class="truncate" id="ti-fx-n">${esc(FX[seg.fx ?? 0] || "")}</span>${FXM.colorMode(FXDATA[seg.fx ?? 0]) === "fixed" ? `<span data-tip="${esc(FXM.MODE_TIP.fixed)}">🔒</span>` : ""}<span class="small dim">Change…</span></button></div>
+        ${meta.colors.some(Boolean) || meta.palette ? `<div class="field"><span class="field-label">Colors${c.cset ? ` <span class="dim">· ${esc(c.cset.name)}</span>` : ""}</span><div class="row wrap tle-colors">${meta.colors.map((n, i) => n ? `<label class="tle-color" title="${esc(n)}"><input type="color" data-col="${i}" value="${rgbHex(seg.col?.[i])}" aria-label="${esc(n)}"><span class="small dim">${esc(n)}</span></label>` : "").join("")}
+          <button type="button" class="btn btn-sm" data-csets>${icon("palette")}<span>Color sets</span></button></div></div>` : ""}
+        ${meta.palette ? `<div class="field"><span class="field-label" id="ti-pal-l">Palette</span><button type="button" class="tle-palbtn" data-palbtn aria-labelledby="ti-pal-l ti-pal-n"><i style="background:${paletteCss(seg.pal ?? 0, paletteEngine)}"></i><span class="truncate" id="ti-pal-n">${esc((PAL[seg.pal ?? 0] || "").replace(/^\* /, ""))}</span><span class="small dim">Change…</span></button></div>` : ""}
         ${meta.sliders.map(s => s ? `<div class="field"><label class="field-label" for="ti-${s.key}">${esc(s.name)}</label><input id="ti-${s.key}" type="range" class="slider" min="0" max="${s.key === "c3" ? 31 : 255}" data-sl="${s.key}" value="${seg[s.key] ?? 128}"></div>` : "").join("")}`}
       <div class="field"><label class="field-label" for="ti-bri">Brightness</label><input id="ti-bri" type="range" class="slider" min="0" max="255" data-k="bri" value="${c.bri ?? 255}"></div>
       <div class="field"><span class="field-label" id="ti-beat-l">On the beat</span>
@@ -1176,8 +1181,8 @@ function renderInspector() {
   const ids = cs.map(x => x.id);
   const each = (fn, merge, keepInspector = false) => edit(t => { for (const id of ids) { const x = t.cues.find(y => y.id === id); if (x) fn(x); } }, { merge, keepInspector });
   const look = (fn, merge, keep = false) => each(x => {
-    if (x.state.seg.length !== 1 || x.source?.kind === "scene") { x.state = DEFAULT_LOOK(); delete x.source; }
-    fn(x.state.seg[0]);
+    if (x.state.seg.length !== 1 || x.source?.kind === "scene") { x.state = DEFAULT_LOOK(); delete x.source; delete x.cset; }
+    fn(x.state.seg[0], x);
     delete x.source;
     lastLook = { state: structuredClone(x.state) };
   }, merge, keep);
@@ -1213,26 +1218,54 @@ function renderInspector() {
     sceneSel.innerHTML = list.map(p => `<option value="${p.id}"${p.name === c.source?.name ? " selected" : ""}>${esc(p.name)}</option>`).join("") + (list.some(p => p.name === c.source?.name) ? "" : `<option selected disabled>${esc(c.source?.name || "Choose a scene")}</option>`);
     sceneSel.onchange = () => { const p = list.find(x => x.id === +sceneSel.value); if (p) each(x => { x.state = structuredClone(p.state); x.source = { kind: "scene", name: p.name }; }); };
   }).catch(err => { if (sceneSel.isConnected) sceneSel.innerHTML = `<option>Couldn't load: ${esc(err.message)}</option>`; });
-  const fxp = box.querySelector("[data-fxp]");
-  if (fxp) picker = fxPicker(fxp, {
-    createEngine, FX, FXDATA, PAL, paletteEngine, seg, scene,
-    onFx: fx => look(s => { s.fx = fx; }),
-    onLook: l => {
-      if (l.source?.kind === "scene" && !(sameLane && onCtl)) { toast("A scene look goes on one controller's lane.", { kind: "error" }); return; }
-      each(x => { x.state = structuredClone(l.state); if (l.source) x.source = structuredClone(l.source); else delete x.source; });
-      lastLook = { state: structuredClone(l.state) };
-    },
-    onSaveLook: async done => {
-      const name = await promptDialog({ title: "Save this look", label: "Name", value: lookName(c), confirmLabel: "Save" });
-      if (!name?.trim()) return;
-      saveLook(name.trim(), structuredClone(c.state), c.source ? structuredClone(c.source) : null);
-      toast(`Saved “${name.trim()}”: it's under Saved looks in every show`, { kind: "success" });
-      done?.();
-    },
+  // the effect: the Forge's picker (a dialog that stays open while you try effects); a cue's color set follows it
+  const showCtls = () => show.outputs.map(o => o.controllerId);
+  const fxpic = box.querySelector("[data-fxpic]");
+  if (fxpic) drawPicture(fxpic, createEngine, seg.fx ?? 0, seg);
+  box.querySelector("[data-fxbtn]")?.addEventListener("click", () => {
+    fxDlg = effectDialog({
+      createEngine, FX, FXDATA, paletteEngine, seg, scene, controllerIds: showCtls(),
+      title: multi ? `Effect for ${cs.length} cues` : `Effect for ${lookName(c)}`,
+      onFx: fx => look((s, x) => {
+        s.fx = fx;
+        const r = x.cset && FXM.applySet(s, x.cset.colors, FXDATA[fx], PAL);
+        if (r) { s.col = r.col; s.pal = r.pal; }
+      }),
+      onLook: l => {
+        if (l.source?.kind === "scene" && !(sameLane && onCtl)) { toast("A scene look goes on one controller's lane.", { kind: "error" }); return; }
+        each(x => { x.state = structuredClone(l.state); delete x.cset; if (l.source) x.source = structuredClone(l.source); else delete x.source; });
+        lastLook = { state: structuredClone(l.state) };
+      },
+      onSaveLook: async done => {
+        const name = await promptDialog({ title: "Save this look", label: "Name", value: lookName(c), confirmLabel: "Save" });
+        if (!name?.trim()) return;
+        const cur = cueById(c.id) || c;
+        saveLook(name.trim(), structuredClone(cur.state), cur.source ? structuredClone(cur.source) : null);
+        toast(`Saved “${name.trim()}”: it's under Saved looks in every show`, { kind: "success" });
+        done?.();
+      },
+      onClose: () => { fxDlg = null; },
+    });
   });
-  const pals = box.querySelector("[data-pals]");
-  if (pals) palettePicker(pals, { PAL, paletteEngine, value: seg.pal ?? 0, onPick: p => look(s => { s.pal = p; }) });
-  box.querySelectorAll("[data-col]").forEach(inp => { inp.oninput = () => look(s => { s.col = [0, 1, 2].map(i => s.col?.[i] || [0, 0, 0]); s.col[+inp.dataset.col] = hexRgb(inp.value); }, "col" + inp.dataset.col, true); });
+  // color sets (the Forge's): a set fills the colors (or a palette made of them); WLED's palettes in the same dialog
+  const openSets = group => colorSetDialog({
+    PAL, paletteEngine, controllerIds: showCtls(), group, value: { cset: c.cset?.name, pal: seg.pal ?? 0 },
+    title: multi ? `Colors for ${cs.length} cues` : `Colors for ${lookName(c)}`,
+    onSet: set => {
+      let own = 0;
+      look((s, x) => {
+        const r = FXM.applySet(s, set.colors, FXDATA[s.fx ?? 0], PAL);
+        if (!r) { own++; return; }
+        s.col = r.col; s.pal = r.pal; x.cset = { name: set.name, colors: set.colors.map(h => h.toLowerCase()) };
+      });
+      if (own) toast(`${own === cs.length ? "This effect has" : `${own} of the cues have effects with`} its own colors: pick another effect to use a color set.`, { kind: "error" });
+    },
+    onPalette: p => look((s, x) => { s.pal = p; delete x.cset; }),
+  });
+  box.querySelector("[data-csets]")?.addEventListener("click", () => openSets(null));
+  box.querySelector("[data-palbtn]")?.addEventListener("click", () => openSets("WLED palettes"));
+  fxDlg?.setSeg(seg, scene);
+  box.querySelectorAll("[data-col]").forEach(inp => { inp.oninput = () => look((s, x) => { s.col = [0, 1, 2].map(i => s.col?.[i] || [0, 0, 0]); s.col[+inp.dataset.col] = hexRgb(inp.value); delete x.cset; }, "col" + inp.dataset.col, true); });
   box.querySelectorAll("[data-sl]").forEach(inp => { inp.oninput = () => look(s => { s[inp.dataset.sl] = +inp.value; }, "sl" + inp.dataset.sl, true); });
   box.querySelector("[data-beat]").onclick = e => { const b = e.target.closest("button"); if (!b) return; each(x => { x.beat = b.dataset.v || null; if (!x.beat) delete x.beatOn; }); };
   box.querySelector("[data-beat-on]")?.addEventListener("change", e => each(x => { if (e.target.value === "beat") delete x.beatOn; else x.beatOn = e.target.value; }));

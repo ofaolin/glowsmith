@@ -13,6 +13,7 @@ const C = globalThis.WLED_COLORSETS;
 export const HOLIDAYS = C.holidays;
 export const TEAMS = C.teams;
 export const LEAGUES = C.leagues;
+export const EVERYDAY = C.everyday;
 export const { ledColor, ledColors, teamSets, usDefaultHolidays, resolve, holidaysInOrder, studioGroups, matchTeam, monthOf, holiday, team } = C;
 export const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 export default C;

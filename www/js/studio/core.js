@@ -265,34 +265,11 @@ function meta(fx) {
   return { sliders, opts, colors, pal: p[2] === undefined ? true : p[2] !== "" };
 }
 const fxName = i => FX[i] ?? "Effect " + i;
-// Where an effect gets its colors, from WLED's fxdata (colors ; palette parts):
-//   "yours"   uses the layer's color pickers
-//   "palette" ignores the pickers and draws from the palette — with Default
-//             that's WLED's rainbow-ish Party palette. The "* Color 1" /
-//             "* Colors 1&2" / "* Colors Only" palettes are made from the
-//             layer's colors, so the studio switches to one of those.
-//   "fixed"   has built-in colors that can't be changed
-function colorMode(fx) {
-  const s = FXM[fx]; if (s === undefined || s === "") return "yours";
-  const p = s.split(";"), cols = p.length > 1 ? p[1] : "!,!,!", palp = p.length > 2 ? p[2] : "!";
-  if (cols.replace(/,/g, "").trim()) return "yours";
-  return palp ? "palette" : "fixed";
-}
+// Where an effect gets its colors ("yours" / "palette" / "fixed"): js/fx-meta.js, shared with the timeline editor
+const colorMode = fx => GLOWSMITH_FX.colorMode(FXM[fx]);
 const MODE_TAG = { fixed: "🔒" };   // effect picker marker for effects that ignore your colors (tooltip explains)
-// The colors built-in-color effects actually use (from WLED's effect code):
-// most cycle through every hue; a few use fire or aurora colors.
-const RAINBOW_CSS = "linear-gradient(90deg,#f00,#ff8000,#ff0,#0f0,#0ff,#00f,#8000ff,#f0f,#f00)";
-const FIXED_CSS = {
-  "Noisefire": "linear-gradient(90deg,#000,#a00000,#ff3000,#ffa000,#ffff80)",
-  "Sun Radiation": "linear-gradient(90deg,#a00000,#ff3000,#ffa000,#ffff80,#fff)",
-  "Polar Lights": "linear-gradient(90deg,#002010,#00ff60,#00c0a0,#4000ff,#a000ff)",
-};
-const fixedCss = fx => FIXED_CSS[fxName(fx)] || RAINBOW_CSS;
-const MODE_TIP = {
-  yours: "Uses the colors you pick",
-  palette: "Draws its colors from a palette, not your color pickers. The Forge sets it to a palette made from your colors; you can switch back to the effect's own colors",
-  fixed: "Has its own built-in colors; your colors aren't used",
-};
+const fixedCss = fx => GLOWSMITH_FX.fixedCss(fxName(fx));
+const MODE_TIP = GLOWSMITH_FX.MODE_TIP;
 const palId = name => PAL.indexOf(name);
 const MYPALS = () => ["* Color 1", "* Colors 1&2", "* Color Gradient", "* Colors Only"].map(palId).filter(i => i > 0);
 const isBlack = c => !c || (c[0] | c[1] | c[2]) === 0;
@@ -327,34 +304,10 @@ function adaptColors(s) {
   if (colorMode(s.fx) === "palette" && s.pal === 0) { const p = myColorsPal(s); if (p > 0) s.pal = p; }
 }
 let EFFECTS = [];   // [name, id], Solid first then A–Z
-// Effect groups for the picker. 2D and music-reactive come from WLED's own
-// fxdata flags; the rest are sorted by name.
-const FX_CATS = [
-  ["fav", "★ Favorites"], ["all", "All effects"], ["static", "Still & solid"], ["twinkle", "Twinkle & sparkle"],
-  ["chase", "Chase & running"], ["rainbow", "Rainbow & color cycles"], ["pulse", "Blink, pulse & fade"],
-  ["wipe", "Wipes, scans & sweeps"], ["fire", "Fire, water & nature"], ["burst", "Fireworks & bursts"],
-  ["noise", "Noise & plasma"], ["other", "Other"], ["audio", "Music-reactive (needs a mic)"], ["2d", "2D (matrix panels)"],
-];
-const CAT_RULES = [
-  ["burst", /firework|starburst|ripple|lightning|rain\b|drip|bouncing|popcorn|exploding/],
-  ["twinkle", /twinkle|sparkle|glitter|fairy|dissolve|colortwinkle|spots|pixels|matripix|halloween eyes/],
-  ["fire", /fire|candle|lava|lake|pacifica|aurora|ocean|sunrise|sun radiation|polar/],
-  ["rainbow", /rainbow|colorloop|pride|palette|colorwaves|colorful|blends|flow|phased|bpm|juggle|stream|dynamic/],
-  ["chase", /chase|running|theater|railway|tetrix|loading|comet|meteor|lighthouse|two dots|traffic|android|dancing|chunchun|ghost|washing|crazy|spaceship|oscillate|sinelon|icu|rolling|saw/],
-  ["wipe", /wipe|sweep|scan|gradient|percent/],
-  ["pulse", /blink|strobe|breathe|fade|heartbeat|random colors|tv simulator/],
-  ["noise", /noise|plasma|perlin|blobs|lissajous|drift|soap|octopus|distortion|waving|metaballs|plasmoid|swirl|julia|tartan|sine/],
-  ["static", /^solid/],
-];
-// Effects made only for 2D matrix panels (WLED's fxdata flags have "2" but not "1"):
-// on a plain strip they show one row of the 2D picture, or nothing much.
-function is2D(i) { const flags = (FXM[i] || "").split(";")[3] || ""; return flags.includes("2") && !flags.includes("1"); }
+// Effect groups for the picker (js/fx-meta.js: 2D and music-reactive from WLED's own fxdata flags; the rest by name)
+const FX_CATS = GLOWSMITH_FX.CATS;
+// Effects made only for 2D matrix panels: on a plain strip they show one row of the 2D picture, or nothing much.
+const is2D = i => GLOWSMITH_FX.is2D(FXM[i]);
 const TAG_2D = `<span class="tag d2" title="2D only: made for matrix panels. On a strip of lights it shows just one line of the picture">2D</span>`;
-function fxCat(i) {
-  const n = (FX[i] || "").toLowerCase(), flags = (FXM[i] || "").split(";")[3] || "";
-  if (is2D(i)) return "2d";
-  if (/[vf]/.test(flags)) return "audio";
-  for (const [c, re] of CAT_RULES) if (re.test(n)) return c;
-  return "other";
-}
+const fxCat = i => GLOWSMITH_FX.category(FX[i], FXM[i]);
 

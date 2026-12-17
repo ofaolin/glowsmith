@@ -94,7 +94,9 @@ test("cues: add, pick an effect and colors, snap to beats, undo; the preview is 
   expect(Math.abs(cue.dur - 2000)).toBeLessThanOrEqual(2);   // four beats
   // a solid color
   const insp = page.getByRole("complementary", { name: "Inspector" });
-  await insp.getByRole("listbox", { name: "Effect" }).getByRole("option", { name: "Solid", exact: true }).click();
+  await insp.locator("[data-fxbtn]").click();
+  await page.getByRole("dialog", { name: /^Effect for/ }).getByRole("listbox", { name: "Effect" }).getByRole("option", { name: "Solid", exact: true }).click();
+  await page.getByRole("dialog", { name: /^Effect for/ }).getByRole("button", { name: "Done" }).click();
   await insp.getByLabel("Color 1", { exact: true }).fill("#00ff40");
   await until(() => page.evaluate(() => JSON.stringify(window.__timeline.tl.cues[0].state.seg[0].col[0]) === "[0,255,64]"), { message: "color" });
   await insp.getByLabel("Length (s)").fill("10");

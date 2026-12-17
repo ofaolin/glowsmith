@@ -11,11 +11,26 @@
 //   resolve(colorSets)       settings.colorSets (or null = fresh install / direct mode) → { holidays, teams }
 //   holidaysInOrder(ids, today?)   catalog entries, upcoming first (see below)
 //   studioGroups(colorSets, today?) → [[groupName, { setName: colors }], ...] for the studio's set picker
+//   everyday                 { setName: colors }: the sets not tied to a holiday or team
 //   matchTeam(team, query)   search by team, city, school, league or conference
 //   monthOf(holiday)         0-11, or -1 for year-round entries
 (function (g) {
   "use strict";
   const C = g.WLED_COLORSETS || (g.WLED_COLORSETS = {});
+  // Everyday sets: not tied to a holiday or a team (the Forge's and the timeline's first group)
+  C.everyday = {
+    "Rainbow": ["#ff0000", "#ff8000", "#ffff00", "#00ff00", "#0060ff", "#8000ff"],
+    "Warm white": ["#ffb060", "#ff9a40"],
+    "Cool white": ["#ffffff", "#c8dcff"],
+    "Pastel": ["#ff9ad5", "#9ad0ff", "#b8ffb0", "#fff3a0"],
+    "Sunset": ["#ff2a00", "#ff6a00", "#ff0060", "#a000ff"],
+    "Ocean": ["#0030ff", "#00a0ff", "#00ffd0", "#0000a0"],
+    "Forest": ["#00a000", "#40ff20", "#806000"],
+    "Fire": ["#ff2000", "#ff6000", "#ffa000", "#ff0000"],
+    "Ice": ["#ffffff", "#80d0ff", "#0060ff"],
+    "Neon": ["#ff00a0", "#00ffff", "#a0ff00", "#ff6000"],
+    "Northern lights": ["#00ff60", "#00c0a0", "#6000ff", "#a000ff"],
+  };
   const holidays = () => C.holidays || [];
   const teams = () => C.teams || [];
   const byId = (list, id) => list.find(x => x.id === id);
