@@ -68,7 +68,7 @@ const bad = msg => { throw new HttpError(400, msg); };
 const isInt = (v, a, b) => Number.isInteger(v) && v >= a && v <= b;
 
 // deviceKinds: Map device id → "light" | "switch" (unknown ids are refused when given)
-export function validateSchedule(input, { controllerIds, deviceKinds, partialOf } = {}) {
+export function validateSchedule(input, { controllerIds, deviceKinds, showIds, partialOf } = {}) {
   if (!input || typeof input !== "object" || Array.isArray(input)) bad("schedule must be an object");
   const src = partialOf ? { ...partialOf, ...input } : input;
   const s = {};
@@ -80,7 +80,8 @@ export function validateSchedule(input, { controllerIds, deviceKinds, partialOf 
   const dev = src.devices === undefined || src.devices === null ? [] : src.devices;
   if (!Array.isArray(ctl)) bad("controllers must be a list of controller ids");
   if (!Array.isArray(dev)) bad("devices must be a list of device ids");
-  if (!ctl.length && !dev.length) bad("pick at least one controller or device");
+  const showAction = src.action?.type === "show" || src.action?.type === "show-stop";   // shows say where they play
+  if (!ctl.length && !dev.length && !showAction) bad("pick at least one controller or device");
   if (ctl.length > 100) bad("too many controllers");
   if (dev.length > 100) bad("too many devices");
   s.controllers = [...new Set(ctl)];
@@ -159,7 +160,24 @@ export function validateSchedule(input, { controllerIds, deviceKinds, partialOf 
     if (Object.keys(l).length === 1) bad("action light needs rgb, kelvin, effect or bri");
     if (!lightDevices) bad("the light action needs at least one light device");
     s.action = l;
-  } else bad('action.type must be "power", "preset", "state", "brightness" or "light"');
+  } else if (a.type === "show") {
+    if (!Array.isArray(a.shows) || !a.shows.length || a.shows.length > 50) bad("action.shows must list 1-50 shows");
+    const list = [...new Set(a.shows)];
+    for (const id of list) {
+      if (typeof id !== "string") bad("action.shows must be show ids");
+      if (showIds && !showIds.has(id)) bad("unknown show: " + id);
+    }
+    let until = null;
+    if (a.until !== undefined && a.until !== null && a.until !== "") {
+      const m = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(String(a.until));
+      if (!m) bad("action.until must be HH:MM");
+      until = m[1].padStart(2, "0") + ":" + m[2];
+    }
+    s.action = { type: "show", shows: list, loop: !!a.loop, until };
+  } else if (a.type === "show-stop") {
+    s.action = { type: "show-stop" };
+  } else bad('action.type must be "power", "preset", "state", "brightness", "light", "show" or "show-stop"');
+  if (showAction) { s.controllers = []; s.devices = []; }
   if ((s.action.type === "preset" || s.action.type === "state") && !s.controllers.length) bad(`a ${s.action.type} action needs at least one WLED controller`);
   return s;
 }

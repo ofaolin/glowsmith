@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { JsonFile, cleanTmp } from "./store.js";
 import { createLogger } from "./logger.js";
-import { HttpError, sendJson, sendJsonFor, sendError, readJson } from "./http-util.js";
+import { HttpError, sendJson, sendJsonFor, sendError, readJson, readBody, sendFileRange } from "./http-util.js";
 import { Controllers, isId, normalizeHost } from "./controllers.js";
 import { proxyHttp, ControllerLink } from "./proxy.js";
 import { proxyWebSocket, rejectUpgrade } from "./ws-proxy.js";
@@ -18,6 +18,14 @@ import { SseHub } from "./sse.js";
 import { Layouts, MAX_LAYOUT_BYTES } from "./layouts.js";
 import { Views, MAX_VIEW_BYTES } from "./views.js";
 import { Effects, MAX_EFFECT_BYTES } from "./effects.js";
+import { Shows, autoOutputs } from "./shows.js";
+import { Player } from "./player.js";
+import { AudioOut, audioCommand, findPlayers, validDevice, soundDeviceProblem, AUDIO_PLAYERS } from "./audio-out.js";
+import { MusicCatalog, creditOf } from "./music.js";
+import { StemAssets } from "./stems.js";
+import { StemJobs } from "./stems-jobs.js";
+import { DdpSender } from "./ddp.js";
+import { createEngine } from "../../www/engine/wled-engine.js";
 import { createStatic } from "./static.js";
 import { discover as mdnsDiscover } from "./mdns.js";
 
@@ -34,6 +42,39 @@ function readEngineVersion() {
 }
 
 const JSON_LIMIT = 256 * 1024;
+const HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+// settings.shows (see docs/ARCHITECTURE.md "Shows")
+export const SHOW_DEFAULTS = Object.freeze({ sound: "browser", player: "auto", device: null, latencyMs: 0, power: [], powerOffSec: 60, station: null });
+
+/** the next time it is HH:MM (local), as epoch ms */
+export function nextLocalTime(hhmm, now = Date.now()) {
+  const [h, mi] = hhmm.split(":").map(Number);
+  const d = new Date(now);
+  let t = new Date(d.getFullYear(), d.getMonth(), d.getDate(), h, mi, 0, 0).getTime();
+  if (t <= now) t = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, h, mi, 0, 0).getTime();
+  return t;
+}
+
+function validateShowSettings(v, { deviceIds, current }) {
+  if (!v || typeof v !== "object" || Array.isArray(v)) bad("shows must be an object");
+  const out = { ...current, power: [...current.power] };
+  if (v.sound !== undefined) { if (v.sound !== "browser" && v.sound !== "server") bad('shows.sound must be "browser" or "server"'); out.sound = v.sound; }
+  if (v.player !== undefined) { if (v.player !== "auto" && !AUDIO_PLAYERS.includes(v.player)) bad(`shows.player must be "auto", ${AUDIO_PLAYERS.map(x => `"${x}"`).join(" or ")}`); out.player = v.player; }
+  if (v.device !== undefined) { const d = v.device === "" ? null : v.device; if (!validDevice(d)) bad("shows.device must be an ALSA device name like hw:1,0, or null"); out.device = d; }
+  if (v.latencyMs !== undefined) { if (!Number.isInteger(v.latencyMs) || v.latencyMs < -5000 || v.latencyMs > 5000) bad("shows.latencyMs must be a whole number -5000 to 5000"); out.latencyMs = v.latencyMs; }
+  if (v.power !== undefined) {
+    if (!Array.isArray(v.power) || v.power.length > 16) bad("shows.power must list up to 16 device ids");
+    for (const id of v.power) if (typeof id !== "string" || !deviceIds.has(id)) bad(`shows.power: no such device ${String(id).slice(0, 40)}`);
+    out.power = [...new Set(v.power)];
+  }
+  if (v.powerOffSec !== undefined) { if (!Number.isInteger(v.powerOffSec) || v.powerOffSec < 0 || v.powerOffSec > 3600) bad("shows.powerOffSec must be 0-3600"); out.powerOffSec = v.powerOffSec; }
+  if (v.station !== undefined) {
+    if (v.station !== null && typeof v.station !== "string") bad("shows.station must be text or null");
+    const st = v.station?.trim().slice(0, 40) || null;
+    out.station = st;
+  }
+  return out;
+}
 const bad = msg => { throw new HttpError(400, msg); };
 
 // settings.colorSets: which catalog entries (www/js/colorsets/) the user wants.
@@ -79,6 +120,19 @@ export function createApp(opts = {}) {
     haLivePollMs: opts.haLivePollMs ?? 15000,
     haLiveOptions: opts.haLiveOptions || {},  // { pingMs, pongTimeoutMs, backoffMs, WebSocketImpl } (tests)
     autostart: opts.autostart ?? true,    // pollers + scheduler
+    // the program that plays a show's song from the server ("prog args {file} {start}"); only from the environment
+    audioCommand: opts.audioCommand ?? (process.env.GLOWSMITH_AUDIO_CMD || null),
+    audioPlayers: opts.audioPlayers || null,   // tests: { ffplay: path, ... } instead of looking on PATH
+    soundDevice: opts.soundDevice || null,     // tests: () => null | "why there's no sound card" (default: lib/audio-out.js soundDeviceProblem)
+    musicFetch: opts.musicFetch || null,       // tests: a fake fetch for the music catalog (lib/music.js)
+    musicApi: opts.musicApi || undefined,         // tests: the sources' base URLs
+    musicCommonsApi: opts.musicCommonsApi || undefined,
+    musicArchive: opts.musicArchive || undefined,
+    musicPicks: opts.musicPicks || undefined,     // tests: the "Picked for Christmas" list
+    stemsFetch: opts.stemsFetch || null,           // tests: the instrument separator's files (lib/stems.js)
+    stemsAssets: opts.stemsAssets || undefined,
+    stemsRunner: opts.stemsRunner || undefined,      // tests: separating on this server without the model (lib/stems-jobs.js)
+    stemsTotalMem: opts.stemsTotalMem || undefined,
     // set when this runs from the pre-rename image (ghcr.io/ofaolin/wled-studio): the app asks to switch
     oldImage: opts.oldImage ?? (process.env.GLOWSMITH_OLD_IMAGE || ""),
   };
@@ -102,6 +156,7 @@ export function createApp(opts = {}) {
     devices: new JsonFile(file("devices.json"), { devices: [] }, { log }).load(),
     views: new JsonFile(file("views.json"), { views: [] }, { log }).load(),
     effects: new JsonFile(file("effects.json"), { effects: [] }, { log, shallow: true }).load(),
+    shows: new JsonFile(file("shows.json"), { shows: [] }, { log }).load(),
   };
   for (const [k, s] of Object.entries(stores)) {
     const key = k === "settings" ? null : k;
@@ -139,13 +194,63 @@ export function createApp(opts = {}) {
   const layouts = new Layouts({ store: stores.layouts, emit });
   const effects = new Effects({ store: stores.effects, emit });
   const views = new Views({ store: stores.views, emit, layoutExists: id => stores.layouts.get().layouts.some(l => l.id === id) });
+  const shows = new Shows({ store: stores.shows, dir: file("shows"), emit });
+  const ddp = new DdpSender({ log });
   devices = new Devices({ store: stores.devices, live, ha: () => haClient, emit, log, activity: e => events.add(e) });
+
+  // ---------- shows: sound from the server, power for the show (FM transmitter, amp) ----------
+  const showSettings = () => ({ ...SHOW_DEFAULTS, ...(stores.settings.get().shows || {}) });
+  let players = null;   // found on PATH (cached; GET /api/player/sound looks again)
+  const soundPlayers = (fresh = false) => (o.audioPlayers || (players && !fresh ? players : (players = findPlayers())));
+  const audioOut = new AudioOut({ log });
+  const stems = new StemAssets({ dir: file("stems-cache"), log, ...(o.stemsFetch ? { fetch: o.stemsFetch } : {}), ...(o.stemsAssets ? { assets: o.stemsAssets } : {}) });
+  const stemJobs = new StemJobs({ assets: stems, log, ...(o.stemsRunner ? { runner: o.stemsRunner } : {}), ...(o.stemsTotalMem ? { totalMem: o.stemsTotalMem } : {}) });
+  const plexCfg = () => { const p = stores.settings.get().music?.plex; return p?.url && p.token ? p : null; };
+  const music = new MusicCatalog({ log, api: o.musicApi, commonsApi: o.musicCommonsApi, archive: o.musicArchive, plex: plexCfg, ...(o.musicPicks ? { picks: o.musicPicks } : {}), ...(o.musicFetch ? { fetch: o.musicFetch } : {}) });
+  // a set GLOWSMITH_AUDIO_CMD or a chosen device knows better; tests with fake players have no sound card to look for
+  const noSoundCard = () => o.audioCommand || showSettings().device ? null : o.soundDevice ? o.soundDevice() : o.audioPlayers ? null : soundDeviceProblem();
+  const songCommand = (song, startMs) => {
+    const cfg = showSettings();
+    if (cfg.sound !== "server") return null;
+    const why = noSoundCard();
+    if (why) throw new Error(why);
+    return audioCommand({ ...song, startMs }, cfg, soundPlayers(), o.audioCommand);
+  };
+  let powerOffTimer = null;
+  const showPower = async on => {
+    const ids = showSettings().power.filter(id => devices.get(id));
+    await Promise.all(ids.map(id => devices.command(id, { on }, { source: "schedule" })
+      .catch(e => events.add({ kind: "device", deviceId: id, ok: false, msg: `Show power: ${e.message}` }))));
+  };
+  const player = new Player({
+    shows, controllers, sender: ddp, log, emit, activity: e => events.add(e), createEngine: opts => createEngine(opts),
+    audio: { out: audioOut, command: songCommand, latencyMs: () => showSettings().latencyMs },
+    onBusy: () => { clearTimeout(powerOffTimer); powerOffTimer = null; return showPower(true); },
+    onIdle: () => {
+      const cfg = showSettings();
+      if (!cfg.power.length) return;
+      clearTimeout(powerOffTimer);
+      powerOffTimer = setTimeout(() => { powerOffTimer = null; if (player.status().state === "idle" && !player.list) showPower(false); }, cfg.powerOffSec * 1000);
+      powerOffTimer.unref?.();
+    },
+  });
 
   // ---------- schedules ----------
   // Runs a schedule's action on each target. Targets the action doesn't apply
   // to (a preset on a Govee light, a color on a smart plug) are skipped.
   async function execute(s) {
     const a = s.action;
+    if (a.type === "show") {
+      const untilAt = a.until ? nextLocalTime(a.until) : null;
+      const st = await player.playList(a.shows, { loop: a.loop, untilAt, label: s.name });
+      const skipped = a.shows.length - (st.list?.count ?? a.shows.length);
+      return { ok: true, detail: `Playing "${st.name || "?"}"${st.list?.count > 1 ? ` (1 of ${st.list.count})` : ""}${a.loop ? " on repeat" : ""}${a.until ? ` until ${a.until}` : ""}${skipped > 0 ? `; ${skipped} skipped` : ""}` };
+    }
+    if (a.type === "show-stop") {
+      const was = player.status();
+      await player.stop(`stopped by "${s.name}"`);
+      return { ok: true, detail: was.state === "idle" && !was.list ? "Nothing was playing" : `Stopped "${was.name || was.list?.next?.name || "the show"}"` };
+    }
     const ctlResults = (s.controllers || []).map(async id => {
       const c = controllers.get(id);
       if (!c) return { ok: false, msg: `${id}: controller removed` };
@@ -234,6 +339,8 @@ export function createApp(opts = {}) {
       colorSets: s.colorSets ?? null,
       onboarded: s.onboarded === true,
       setupStep: s.setupStep ?? null,
+      shows: showSettings(),
+      music: { plex: s.music?.plex ? { url: s.music.plex.url, tokenSet: !!s.music.plex.token } : null },
     };
   };
   async function putSettings(b) {
@@ -259,7 +366,27 @@ export function createApp(opts = {}) {
         ha = { url, token };
       }
     }
-    let colorSets, onboarded, setupStep;
+    // music: { plex: null | { url, token? } } (your Plex server; the token stays on the server)
+    let plex;
+    if (b.music !== undefined) {
+      if (!b.music || typeof b.music !== "object" || Array.isArray(b.music)) bad("music must be an object");
+      if (b.music.plex !== undefined) {
+        if (b.music.plex === null) plex = null;
+        else {
+          const x = b.music.plex;
+          if (!x || typeof x !== "object") bad("music.plex must be { url, token? } or null");
+          let url;
+          try { const u = new URL(String(x.url || "").trim()); if (!/^https?:$/.test(u.protocol)) throw 0; url = u.origin + u.pathname.replace(/\/+$/, ""); }
+          catch { bad("music.plex.url must be an http(s) URL like http://192.168.1.20:32400"); }
+          if (x.token !== undefined && (typeof x.token !== "string" || x.token.length > 512)) bad("music.plex.token must be text");
+          const token = x.token?.trim() || stores.settings.get().music?.plex?.token;
+          if (!token) bad("music.plex.token is required");
+          plex = { url, token };
+        }
+      }
+    }
+    let colorSets, onboarded, setupStep, showsCfg;
+    if (b.shows !== undefined) showsCfg = validateShowSettings(b.shows, { deviceIds: new Set(devices.list().map(d => d.id)), current: showSettings() });
     if (b.colorSets !== undefined) colorSets = validateColorSets(b.colorSets);
     if (b.onboarded !== undefined) {
       if (typeof b.onboarded !== "boolean") bad("onboarded must be true or false");
@@ -275,7 +402,10 @@ export function createApp(opts = {}) {
       if (colorSets !== undefined) d.colorSets = colorSets && { holidays: [], teams: [], ...(d.colorSets || {}), ...colorSets };
       if (onboarded !== undefined) d.onboarded = onboarded;
       if (setupStep !== undefined) d.setupStep = setupStep;
+      if (showsCfg !== undefined) d.shows = showsCfg;
+      if (plex !== undefined) d.music = { ...(d.music || {}), plex };
     });
+    if (plex !== undefined) music.cache.clear();
     if (ha !== undefined) { rebuildHa(); controllers.lastHaPoll = 0; }
     if (loc !== undefined) scheduler.warnedNoLocation = false;
     return publicSettings();
@@ -341,6 +471,7 @@ export function createApp(opts = {}) {
             await stores.schedules.update(d => { for (const s of d.schedules) s.controllers = s.controllers.filter(x => x !== b); });
             emit("schedules", { schedules: stores.schedules.get().schedules });
           }
+          await shows.removeController(b);
           events.add({ kind: "controller", controllerId: b, msg: `Removed ${ctl.name}` });
           return ok({ ok: true });
         }
@@ -405,6 +536,7 @@ export function createApp(opts = {}) {
         if (m === "DELETE") {
           const d = devices.must(b);
           await devices.remove(b);
+          if (showSettings().power.includes(b)) await stores.settings.update(d => { d.shows = { ...showSettings(), power: showSettings().power.filter(x => x !== b) }; });
           if (stores.schedules.get().schedules.some(s => (s.devices || []).includes(b))) {
             await stores.schedules.update(dd => { for (const s of dd.schedules) if (Array.isArray(s.devices)) s.devices = s.devices.filter(x => x !== b); });
             emit("schedules", { schedules: stores.schedules.get().schedules });
@@ -430,11 +562,12 @@ export function createApp(opts = {}) {
       const all = () => stores.schedules.get().schedules;
       const ids = () => new Set(controllers.list().map(x => x.id));
       const kinds = () => new Map(devices.list().map(d => [d.id, deviceKind(d)]));
+      const showIds = () => new Set(shows.list().map(x => x.id));
       const changed = () => emit("schedules", { schedules: all() });
       if (seg.length === 1) {
         if (m === "GET") return ok({ schedules: all() });
         if (m === "POST") {
-          const v = validateSchedule(await body(), { controllerIds: ids(), deviceKinds: kinds() });
+          const v = validateSchedule(await body(), { controllerIds: ids(), deviceKinds: kinds(), showIds: showIds() });
           const s = await stores.schedules.update(d => {
             if (d.schedules.length >= 500) bad("too many schedules (max 500)");
             const taken = new Set(d.schedules.map(x => x.id));
@@ -459,7 +592,7 @@ export function createApp(opts = {}) {
           const input = await body();
           const cur = all().find(x => x.id === b);
           if (!cur) throw new HttpError(404, "no such schedule");
-          const v = validateSchedule(input, { controllerIds: ids(), deviceKinds: kinds(), partialOf: cur });
+          const v = validateSchedule(input, { controllerIds: ids(), deviceKinds: kinds(), showIds: showIds(), partialOf: cur });
           const s = await stores.schedules.update(d => {
             const i = d.schedules.findIndex(x => x.id === b);
             if (i < 0) throw new HttpError(404, "no such schedule");
@@ -561,6 +694,193 @@ export function createApp(opts = {}) {
       }
     }
 
+    if (a === "shows") {
+      const ctlIds = () => new Set(controllers.list().map(x => x.id));
+      if (seg.length === 1) {
+        if (m === "GET") return ok({ shows: shows.list() });
+        if (m === "POST") {
+          // no outputs given: every controller whose LED count is known, back to back from channel 1
+          const def = autoOutputs(controllers.list().map(x => ({ id: x.id, leds: controllers.status(x.id)?.info?.leds?.count })));
+          return sendJson(res, 201, await shows.create(await body(), { controllerIds: ctlIds(), defaultOutputs: def }));
+        }
+        return notAllowed();
+      }
+      if (seg.length === 2 && b === "order") {
+        if (m !== "POST") return notAllowed();
+        return ok({ shows: await shows.reorder((await body())?.ids) });
+      }
+      if (!isId(b)) throw new HttpError(404, "no such show");
+      if (seg.length === 2) {
+        if (m === "GET") return ok(shows.get(b));
+        if (m === "PATCH") return ok(await shows.patch(b, await body(), { controllerIds: ctlIds() }));
+        if (m === "DELETE") {
+          if (player.cur?.showId === b) await player.stop("deleted");
+          await stores.schedules.update(d => {   // schedules that play it forget it
+            for (const x of d.schedules) if (x.action?.type === "show") x.action.shows = x.action.shows.filter(id => id !== b);
+          });
+          emit("schedules", { schedules: stores.schedules.get().schedules });
+          await shows.remove(b);
+          return ok({ ok: true });
+        }
+        return notAllowed();
+      }
+      if (seg.length === 3 && c === "timeline") {
+        if (m === "GET") return ok(shows.get(b).timeline || null);
+        if (m !== "PUT") return notAllowed();
+        const sh = await shows.putTimeline(b, await readJson(req, 4 * 1024 * 1024), { ifMatch: req.headers["if-match"]?.replace(/^"|"$/g, "") || null });
+        player.updateTimeline(sh);
+        return ok(sh);
+      }
+      if (seg.length === 3 && c === "sequence") {
+        if (m !== "PUT") return notAllowed();
+        if (player.cur?.showId === b) throw new HttpError(409, "stop the show before replacing its sequence");
+        return ok(await shows.putSequence(b, req));
+      }
+      if (seg.length === 4 && c === "audio" && seg[3] === "catalog") {
+        // a free song from the music catalog: the server downloads it (lib/music.js)
+        if (m !== "POST") return notAllowed();
+        shows.get(b);
+        const { track, stream, size } = await music.open((await body())?.trackId);
+        const ext = { "audio/mpeg": "mp3", "audio/ogg": "ogg", "audio/wav": "wav", "audio/flac": "flac", "audio/mp4": "m4a" }[track.type] || "audio";
+        try {
+          return ok(await shows.putAudioFrom(b, stream, { name: `${track.title}${track.creator ? " - " + track.creator : ""}.${ext}`, type: track.type, size, credit: creditOf(track) }));
+        } catch (e) {
+          stream.destroy();
+          if (e instanceof HttpError) throw e;
+          throw new HttpError(502, `couldn't download the song: ${e.message}`);
+        }
+      }
+      if (seg.length === 3 && c === "audio") {
+        if (m === "PUT") return ok(await shows.putAudio(b, req));
+        if (m === "DELETE") return ok(await shows.removeAudio(b));
+        if (m === "GET" || m === "HEAD") {
+          const sh = shows.get(b);
+          if (!sh.audio) throw new HttpError(404, "this show has no song");
+          return sendFileRange(req, res, shows.audioPath(b), sh.audio.type);
+        }
+        return notAllowed();
+      }
+      if (seg.length === 3 && (c === "play" || c === "test")) {
+        if (m !== "POST") return notAllowed();
+        const q = (await body()) || {};
+        if (c === "play") return ok(await player.play(b, { startMs: q.startMs === undefined ? 0 : Number(q.startMs), loop: q.loop === true }));
+        return ok(await player.test(b, { seconds: q.seconds === undefined ? 10 : Number(q.seconds) }));
+      }
+      throw new HttpError(404, "not found");
+    }
+    // the instrument separator's files (lib/stems.js): fetched once, checked, then served from here
+    if (a === "stems") {
+      if (seg.length === 1) { if (m !== "GET") return notAllowed(); return ok({ ...stems.status(), serverUnable: stemJobs.unable() }); }
+      if (b === "prepare" && seg.length === 2) { if (m !== "POST") return notAllowed(); return ok(stems.prepare()); }
+      // separating on this server, for browsers that can't (lib/stems-jobs.js): the song as 16-bit PCM, planar
+      if (b === "jobs" && seg.length === 2) {
+        if (m !== "POST") return notAllowed();
+        const why = stemJobs.unable();
+        if (why) throw new HttpError(507, `Can't separate instruments here: ${why}. Use Chrome or Edge on a computer (it separates the song itself).`);
+        const h = k => req.headers[k] === undefined || req.headers[k] === "" ? null : Number(req.headers[k]);
+        const buf = await readBody(req, 320 * 1024 * 1024);
+        const pcm = new Uint8Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
+        return ok(stemJobs.start(pcm, { rate: h("x-sample-rate"), channels: h("x-channels"), bpm: h("x-bpm"), offsetMs: h("x-offset-ms") ?? 0 }));
+      }
+      if (b === "jobs" && seg.length === 3) {
+        const id = decodeURIComponent(c);
+        if (m === "GET") return ok(stemJobs.get(id));
+        if (m === "DELETE") return ok(stemJobs.cancel(id));
+        return notAllowed();
+      }
+      if (b === "assets" && seg.length === 3) {
+        if (m !== "GET" && m !== "HEAD") return notAllowed();
+        const name = decodeURIComponent(c);
+        const f = await stems.ensure(name);
+        return sendFileRange(req, res, f, stems.type(name), { "Cache-Control": "public, max-age=31536000, immutable", "Cross-Origin-Resource-Policy": "same-origin" });
+      }
+      throw new HttpError(404, "not found");
+    }
+    if (a === "music") {
+      if (b === "sources" && seg.length === 2) {
+        if (m !== "GET") return notAllowed();
+        return ok({ sources: music.sources() });
+      }
+      if (b === "search" && seg.length === 2) {
+        if (m !== "GET") return notAllowed();
+        return ok(await music.search({ source: url.searchParams.get("source") || "picks", q: url.searchParams.get("q") || "", page: url.searchParams.get("page") || 1 }));
+      }
+      // a song from your Plex server, for listening in the song finder (the token stays here)
+      if (b === "preview" && seg.length === 3 && /^plex:\d{1,12}$/.test(decodeURIComponent(c))) {
+        if (m !== "GET" && m !== "HEAD") return notAllowed();
+        return music.plexPreview(decodeURIComponent(c).slice(5), req, res);
+      }
+      if (b === "plex" && c === "test" && seg.length === 3) {
+        if (m !== "POST") return notAllowed();
+        const q = (await body()) || {}, saved = stores.settings.get().music?.plex;
+        const url = String(q.url ?? saved?.url ?? "").trim(), token = (typeof q.token === "string" && q.token.trim()) || saved?.token;
+        if (!/^https?:\/\/\S+$/.test(url)) return ok({ ok: false, error: "the Plex server's URL is not set" });
+        if (!token) return ok({ ok: false, error: "the Plex token is not set" });
+        return ok(await music.plexTest({ url, token }));
+      }
+      throw new HttpError(404, "not found");
+    }
+    if (a === "player") {
+      if (seg.length === 1 && m === "GET") return ok(player.status());
+      if (b === "list" && seg.length === 2) {
+        if (m !== "POST") return notAllowed();
+        const q = (await body()) || {};
+        if (!Array.isArray(q.shows) || !q.shows.length || q.shows.length > 50 || !q.shows.every(isId)) bad("shows must list 1-50 show ids");
+        if (q.until !== undefined && q.until !== null && !HHMM_RE.test(String(q.until))) bad("until must be HH:MM or null");
+        return ok(await player.playList(q.shows, { loop: q.loop === true, untilAt: q.until ? nextLocalTime(q.until) : null }));
+      }
+      if (b === "sound" && seg.length === 2) {
+        if (m !== "GET") return notAllowed();
+        const found = soundPlayers(true);
+        return ok({ players: Object.keys(found), custom: !!o.audioCommand, noSoundCard: noSoundCard(), playing: audioOut.playing, error: audioOut.error });
+      }
+      if (b === "sound-test" && seg.length === 2) {
+        if (m !== "POST") return notAllowed();
+        const q = (await body()) || {};
+        const sh = q.showId ? shows.get(String(q.showId)) : shows.list().find(x => x.audio);
+        if (!sh?.audio) throw new HttpError(409, "upload a song to a show first: the test plays 5 seconds of it");
+        if (player.cur) throw new HttpError(409, "stop the show first");
+        let cmd;
+        const why = noSoundCard();
+        if (why) throw new HttpError(409, why);
+        try { cmd = audioCommand({ file: shows.audioPath(sh.id), type: sh.audio.type, startMs: 0 }, { ...showSettings(), ...(q.player ? { player: q.player } : {}) }, soundPlayers(), o.audioCommand); }
+        catch (e) { throw new HttpError(409, e.message); }
+        const result = await new Promise(resolve => {
+          let done = false;
+          const t = setTimeout(() => { done = true; audioOut.stop(); resolve({ ok: true }); }, 5000);
+          audioOut.start(cmd, { onExit: err => { if (done) return; done = true; clearTimeout(t); resolve(err ? { ok: false, error: err } : { ok: true }); } });
+        });
+        return ok({ ...result, player: cmd.name, song: sh.audio.name, show: sh.name });
+      }
+      if (b === "stop" && seg.length === 2) {
+        if (m !== "POST") return notAllowed();
+        return ok(await player.stop());
+      }
+      throw new HttpError(404, "not found");
+    }
+
+    // the "listen on your phone" page (listen.html): only what it needs, so a reverse
+    // proxy can open just /listen.html, /js/listen.js and /api/listen/* to visitors
+    if (a === "listen") {
+      if (m !== "GET" && m !== "HEAD") return notAllowed();
+      const st = player.status();
+      const sh = st.showId && st.mode === "show" ? (() => { try { return shows.get(st.showId); } catch { return null; } })() : null;
+      if (seg.length === 1) {
+        const cfg = showSettings();
+        return ok({ state: st.state === "playing" && sh ? "playing" : st.state === "starting" && sh ? "starting" : "idle",
+          name: sh?.name || null, showId: sh?.id || null, positionMs: sh ? st.positionMs : 0, durationMs: sh ? st.durationMs : 0,
+          song: !!sh?.audio, songVersion: sh?.audio?.uploadedAt || null, credit: sh?.audio?.credit || null, next: st.list?.next?.name || null, station: cfg.station || null, at: Date.now() });
+      }
+      if (b === "audio" && seg.length === 3 && isId(c)) {
+        // only the song that is playing (or the list's next one)
+        if (!(sh?.id === c || st.list?.next?.showId === c)) throw new HttpError(404, "that song isn't playing");
+        const x = shows.get(c);
+        if (!x.audio) throw new HttpError(404, "this show has no song");
+        return sendFileRange(req, res, shows.audioPath(c), x.audio.type);
+      }
+      throw new HttpError(404, "not found");
+    }
+
     if (a === "views") {
       if (seg.length === 1) {
         if (m === "GET") return okc({ views: views.list() });
@@ -647,7 +967,7 @@ export function createApp(opts = {}) {
 
   let closing = null;
   const app = {
-    server, stores, controllers, devices, live, scheduler, sse, events, layouts, views, effects, version, seeding, options: o,
+    server, stores, controllers, devices, live, scheduler, sse, events, layouts, views, effects, shows, player, ddp, version, seeding, options: o,
     get ha() { return haClient; },
     async listen(port = 8080, host) {
       await seeding;
@@ -661,6 +981,10 @@ export function createApp(opts = {}) {
     close(graceMs = 5000) {
       return closing ||= (async () => {
         scheduler.stop();
+        player.close();
+        audioOut.stop();
+        clearTimeout(powerOffTimer);
+        ddp.close();
         controllers.stop();
         live.stop();
         sse.close();

@@ -40,6 +40,9 @@ www/               the web app, no build step, plain ES modules
   studio.html      per-controller scene builder (the v1 app, restyled) ?c=<id>
   layout.html      layout designer / viewer
   schedules.html   schedules
+  shows.html       music shows (made on a timeline here, or xLights sequences), streamed over DDP
+  timeline.html    a timeline show's editor (?s=<show id>)
+  listen.html      "listen on your phone": the playing show's song, for visitors
   settings.html    controllers, Home Assistant, location, color sets, about
   setup.html       first-run setup wizard
   css/             tokens.css, base.css, components.css (shared design system)
@@ -75,6 +78,7 @@ Pages are served at `/` (`/studio/` redirects to `/` for old bookmarks).
   host: "192.168.1.50",    // host or host:port, http only
   color: "#6aa8ff",        // accent used in lists/layouts
   outlet: null | { entity_id: "switch.roof_outlet", offDelaySec: 5, bootWaitSec: 30 },
+  ddpPort?: 4048,          // optional: UDP port for show frames (DDP); missing = WLED's 4048
   order: 0
 }]}
 
@@ -88,7 +92,9 @@ Pages are served at `/` (`/studio/` redirects to `/` for old bookmarks).
   action: { type: "power", on: true|false }                          // outlet + WLED
         | { type: "preset", ps: 3 }                                  // WLED preset/playlist id
         | { type: "state", state: { /* WLED /json/state body */ } }
-        | { type: "brightness", bri: 0..255 },
+        | { type: "brightness", bri: 0..255 }
+        | { type: "show", shows: ["sh_x", ...], loop: bool, until: "HH:MM" | null }   // play shows one after another
+        | { type: "show-stop" },                                     // (show actions: controllers/devices are [])
   lastRun: null | { at: ISO, ok: bool, detail: "..." },
   lastSlot: ISO                // server-managed: last occurrence run (no double runs)
 }]}
@@ -98,7 +104,13 @@ Pages are served at `/` (`/studio/` redirects to `/` for old bookmarks).
   colorSets: null | { holidays: ["christmas", ...], teams: ["nfl-den", ...] },  // catalog ids (www/js/colorsets/);
                                // null = never chosen → the app uses the US default holidays and no teams
   onboarded: true,             // the setup wizard was finished or its dashboard banner dismissed (missing = false)
-  setupStep: null | "holidays" // the wizard step in progress (so a reload resumes it)
+  setupStep: null | "holidays", // the wizard step in progress (so a reload resumes it)
+  shows: { sound: "browser" | "server",   // where a show's song plays (see "Shows")
+           player: "auto" | "ffplay" | "mpg123", device: null | "hw:1,0", latencyMs: -5000..5000,
+           power: [deviceIds],              // Home Assistant devices switched on with a show (FM transmitter, amp)
+           powerOffSec: 60,                 // …and off this long after the last show
+           station: null | "88.1 FM" }      // shown on the listen page; missing = these defaults
+  music: { plex: null | { url, token } }   // your Plex server (GET: { url, tokenSet }; PUT without token keeps it)
 }
 
 // layouts.json
@@ -109,6 +121,9 @@ Pages are served at `/` (`/studio/` redirects to `/` for old bookmarks).
 
 // effects.json (the studio's custom effects; see "Studio" below)
 { effects: [ Effect ] }
+
+// shows.json (music shows; see "Shows" below). Files: DATA_DIR/shows/<id>.fseq, <id>.audio
+{ shows: [ Show ] }
 ```
 
 ### Layout
@@ -226,8 +241,8 @@ POST   /api/schedules/:id/run              → run now
 GET    /api/schedules/upcoming?days=7      → { next: [{ scheduleId, at }] }
 GET    /api/log?limit=100                  → { entries: [{ at, kind, controllerId?, scheduleId?, ok, msg }] }
 
-GET    /api/settings                       → { location, ha: { url, tokenSet: bool, ok?: bool }, colorSets, onboarded: bool, setupStep }
-PUT    /api/settings                       body { location?, ha?: { url, token? }, colorSets?, onboarded?: bool, setupStep?: string|null }
+GET    /api/settings                       → { location, ha: { url, tokenSet: bool, ok?: bool }, colorSets, onboarded: bool, setupStep, shows }
+PUT    /api/settings                       body { location?, ha?: { url, token? }, colorSets?, onboarded?: bool, setupStep?: string|null, shows?: {…} }
                                     colorSets: null, or { holidays?, teams? }: arrays (≤ 400) of ids /^[a-z0-9][a-z0-9._-]{0,47}$/,
                                     deduped; a list left out keeps its saved value. Unknown ids are kept (the catalog is
                                     the browser's). setupStep: /^[a-z][a-z0-9-]{0,23}$/ or null
@@ -250,6 +265,37 @@ GET    /api/views/:id | PUT /api/views/:id (View: name?, items, canvas?) | DELET
                                     or If-None-Match: * → 409 if it already exists (first save of a derived view);
                                     no header: last write wins. 400 on bad items (numbers, scale range, duplicates)
 
+GET    /api/shows | POST /api/shows (body {name, kind?: "sequence"|"timeline", outputs?}) | GET | PATCH (name?, outputs?) | DELETE /api/shows/:id
+POST   /api/shows/order                    body { ids: [every show id, in the new order] } → { shows }; 409 if the ids
+                                    aren't exactly the shows (one changed meanwhile). The list's order is the playlist's
+GET    /api/shows/:id/timeline | PUT       the timeline (≤ 4 MB JSON); PUT takes If-Match: "<updatedAt>" → 409 { error, updatedAt };
+                                    409 for a sequence show. A playing show picks the change up at once
+PUT    /api/shows/:id/sequence             raw .fseq body (≤ 1 GB, X-Filename: URI-encoded name) → Show; 400 if it isn't a sequence
+PUT    /api/shows/:id/audio                raw audio body (Content-Type audio/*, ≤ 200 MB) → Show; 415 if not audio
+GET    /api/shows/:id/audio                the song (Range requests: 206) | DELETE removes it
+POST   /api/shows/:id/audio/catalog        body { trackId } → Show: the server downloads a song from the music catalog
+                                    (see "Music catalog"); 409 license not allowed / no file, 502 download failed
+GET    /api/stems                          → { ready, total, done, downloading, error, model: { sources, … }, assets: [{ name, size, cached, bytes }] }
+POST   /api/stems/prepare                  start fetching the instrument separator's files (→ the same)
+GET    /api/stems/assets/:name             one of them (fetched and checked first if needed; Range; immutable)
+POST   /api/stems/jobs                     separate on the server: 16-bit planar PCM at 44.1 kHz (X-Sample-Rate, X-Channels, X-Bpm?, X-Offset-Ms?) → { id }
+GET    /api/stems/jobs/:id                 → { state: waiting|loading|separating|listening|done|error|cancelled, done, total, etaMs, ahead?, assets?, result?, error? }
+DELETE /api/stems/jobs/:id                 cancel it
+GET    /api/music/sources                  → { sources: [{ id: picks|commons|archive|openverse|plex, name, hint, configured? }] }
+GET    /api/music/search?source=&q=&page=  → { source, q, page, pages, tracks: [Track] } (409 plex: not connected)
+GET    /api/music/preview/plex:<key>       a Plex track streamed through the server (Range: 206)
+POST   /api/music/plex/test                body { url?, token? } (default: the saved ones) → { ok, name?, version?, libraries?, error? }
+POST   /api/shows/:id/play                 body { startMs?, loop? } → PlayerStatus (409: no sequence / no outputs)
+POST   /api/shows/:id/test                 body { seconds?: 1-120 } → PlayerStatus (WLED's Rainbow across the outputs)
+GET    /api/player                         → PlayerStatus
+POST   /api/player/stop                    → PlayerStatus (also ends a list)
+POST   /api/player/list                    body { shows: [ids], loop?, until?: "HH:MM" } → PlayerStatus: shows one after another
+GET    /api/player/sound                   → { players: ["ffplay", "mpg123"] found on the server, custom: bool, playing, error }
+POST   /api/player/sound-test              body { showId?, player? } → { ok, error?, player, song, show }: 5 s of a song from the server
+GET    /api/listen                         → { state, name, showId, positionMs, durationMs, song: bool, songVersion, credit, next, station, at }
+GET    /api/listen/audio/:showId           the song, only while that show plays (or is next in the list); Range requests
+                                    (see "Shows")
+
 GET    /api/events                         Server-Sent Events (see below)
 ```
 
@@ -258,6 +304,7 @@ Status:
 { id, online: bool, lastSeen: ISO|null, latencyMs, error: null|"...",
   info: null | { name, ver, leds: { count, maxseg }, ip, mac, arch },
   state: null | { on, bri, ps, pl },          // last known
+  live: null | { mode: "DDP", source: "192.168.1.10" },   // realtime mode (info.live / lm / lip): showing streamed pixels
   outlet: null | { entity_id, state: "on"|"off"|"unavailable" },
   power: "on"|"off"|"booting"|"shutting-down"|"unknown" }
 ```
@@ -267,7 +314,8 @@ with an open page, i.e. an open `/c/:id/ws` or a proxied request in the last 30 
 every 30 s (outlet changes also arrive sooner through the live HA connection, see below).
 
 SSE events (`event: <name>\ndata: <json>`): `status` (one Status),
-`controllers` (full list after any change), `schedules`, `effects` (`{id}` or `{id, deleted}`), `layouts`
+`controllers` (full list after any change), `schedules`, `effects` (`{id}` or `{id, deleted}`),
+`shows` (`{id}`, `{id, deleted}` or `{order: [ids]}`), `player` (PlayerStatus, on changes and every second while playing), `layouts`
 (`{id}` changed), `views` (`{id, updatedAt}` or `{id, deleted}`), `log` (one entry), `device` / `devices` (Home Assistant
 devices, see below), `hello` on connect, `ping` every 25 s.
 
@@ -502,7 +550,10 @@ Each virtual controller implements the WLED API the studio uses:
 `ps` to apply presets, playlists with `pl`, `transition`), `/json/info`,
 `/json/si`, `/json/eff`, `/json/fxdata`, `/json/pal`, `/json/palx?page=n`,
 `/presets.json`, `/cfg.json`, `POST /upload` (multipart, stores files),
-`GET /<file>` for uploaded files, `/ws` (state+info pushed on change, and
+`GET /<file>` for uploaded files, DDP on UDP (realtime mode like WLED: `info.live`,
+`lm` "DDP", `lip`, the live view shows the streamed pixels, 2.5 s timeout,
+`{"live": false}` ends it, `lor` ignores it; UDP port = the HTTP port's number, or
+`ddpPort` option; `npm run dev` gives its controllers that `ddpPort`), `/ws` (state+info pushed on change, and
 `{"lv":true}` → binary `L` live-view frames at ~25 fps (WLED's WS_LIVE_INTERVAL, 40 ms), rendered by the
 wasm engine). Plus emulator-only admin routes:
 
@@ -541,7 +592,7 @@ one HA device), `light.hue_lamp` (color temp only), `switch.patio_plug`,
   under 1100 px wide).
 - Pages: Dashboard (controller cards: status, outlet, power, brightness,
   live mini-strip, quick presets) · Studio (per controller) · Layouts ·
-  Schedules · Settings · Setup.
+  Schedules · Shows · Settings · Setup.
 - **Setup wizard** (`setup.html`, `js/setup.js`): Welcome → Controllers (discover
   + add by address via `controller-dialog.js`) → Smart outlets (HA URL/token/test,
   an outlet per controller) → Location → Holidays → Teams → Done. Everything is
@@ -809,6 +860,341 @@ Scenes keep the build: a scene saved by the studio stores
 `studio: { v: 3, layers: L }` inside its WLED preset object (WLED ignores
 unknown keys), so loading the scene restores layers, targets and kinds;
 older presets load through `layersFromSegs`.
+
+## Shows (music light shows, `shows.html`, `timeline.html`, `lib/shows.js`, `lib/player.js`)
+
+A show is either made in the app on a **timeline** (`kind: "timeline"`) or a
+sequence made in xLights (`kind: "sequence"`, its `.fseq` file), plus,
+optionally, its song. The server streams the show's frames to the controllers over **DDP**
+(`lib/ddp.js`, UDP, WLED's port 4048, at most 480 RGB pixels per packet, PUSH
+on a frame's last packet). WLED shows streamed pixels instead of its own effect
+("realtime mode", `info.live`), and goes back to its effect 2.5 s after the last
+packet, or at once on `{"live": false}`, which the player sends when it stops.
+
+```js
+Show = { id: "sh_xxxxxx", name, kind: "sequence" | "timeline", updatedAt,   // kind missing = "sequence"
+  outputs: [{ controllerId, channel: 1, leds: 150 }],     // controller LEDs 0..leds-1 ← channels channel..channel+leds*3-1
+                                                         // (1-based, as xLights numbers them; RGB, 3 per LED);
+                                                         // a timeline show uses controllerId + leds: one lane each
+  timeline?: Timeline,                                   // kind "timeline" only
+  sequence: null | { name, size, version: "2.0", frames, stepMs, channels, durationMs,
+                     compression: "none"|"zlib"|"zstd", sparse, media: "song.mp3"|null, truncated, uploadedAt },
+  audio: null | { name, type, size, uploadedAt,
+                  credit?: { trackId, title, creator, source, license, licenseName, licenseUrl, landing, attribution } } }
+                                                         // credit: a song from the music catalog (uploading a file drops it)
+Timeline = { durationMs: 1000..1800000, bpm: null | 30..300, beatOffsetMs: 0..60000,   // the beat grid: offset + k·60000/bpm
+  cues: [Cue] }                                          // ≤ 2000
+Cue = { id: "q_xxxx", controllerId, at, dur,             // ms; dur ≥ 50, cut at the show's end
+  name?, source?: { kind: "effect"|"scene", name },      // a scene: copied from one of the controller's presets
+  state: { seg: [WLED segment, ...], bri? },              // ≤ 16 segments; only segment keys are kept (no presets, playlists…)
+  bri: 0..255, beat: null | "pulse" | "flash", fadeIn, fadeOut }   // ms
+PlayerStatus = { state: "idle", last: null | { showId, name, mode, endedAt, reason }, list, at }
+             | { state: "starting"|"playing", mode: "show"|"test", showId, name, loop, positionMs, durationMs,
+                 stepMs, frames, dropped, outputs: [{ controllerId, name, ip, port, leds, error }],
+                 audio: null | { out: "server", player: "ffplay"|"mpg123"|…, error }, list, at }
+list = null | { index, count, loop, untilAt: ISO | null, label, next: null | { showId, name } }
+```
+
+- **The page** is a playlist: one row per show (play, name, its song, kind,
+  length, Edit for a timeline, a ⋯ menu), in the shows' stored order (drag a
+  row, or Move up/down: `POST /api/shows/order`); **Play all** plays the shows
+  that can play, in order, as a list (`POST /api/player/list`, **Repeat** per
+  browser). A player bar sits at the bottom of the window. A show's name, song,
+  sequence or timeline, and controllers & LEDs (start channels for a sequence)
+  are in its **settings sheet** (the row's name, or ⋯ → Settings); name and
+  controllers save with **Save**, files at once. **New show** makes a timeline
+  show ("New show", "New show 2"…) and opens the editor, where its name, song
+  and controllers are too (the Show panel / *Song & settings*). **Import from
+  xLights** picks an `.fseq`, makes a sequence show named after it (deleted
+  again if the file isn't a sequence) and opens its settings sheet for the song
+  and start channels. The sheet and the editor share `www/js/show-settings.js`
+  (the controllers table, *Find a free song*).
+- `POST /api/shows` without `outputs` puts every controller whose LED count is
+  known back to back from channel 1, in dashboard order. Deleting a controller
+  drops its outputs.
+- **FSEQ** (`lib/fseq.js`): v1 and v2; uncompressed, zlib or zstd blocks (zstd
+  needs Node ≥ 22.15 / 23.8, `hasZstd`; the Docker image has it); sparse
+  ranges; variable headers (`mf` = the song it was made for). Frames are read
+  from the file as they play (one decompressed block kept), never all at once.
+- **Player** (`lib/player.js`): one thing plays at a time. Play: resolve each
+  output's controller to an IP once, power it on (`ensurePowered`, outlets
+  included; status `starting`), then send frame `floor(elapsed / stepMs)` on a
+  timer aimed at each frame's start (late frames are skipped and counted in
+  `dropped`). An output that can't be reached gets `error` and the others play.
+  End of the sequence: stop, or start over with `loop`. **Test outputs** renders
+  WLED's Rainbow (fx 9) with the wasm engine over all outputs as one strip in
+  channel order, so a wrong order or start channel shows as a break in the gradient.
+- The song plays from the server (see "Sound from the server") or in a browser
+  (Shows page, "Play the song here"; the editor; the listen page), following
+  the server's position (`www/js/show-sync.js` `SongFollower`): seek when it is
+  more than 0.5 s off, otherwise play up to 5 % faster/slower until it is within
+  20 ms; a per-browser "song delay" (ms) shifts it.
+- Scheduler actions keep working during a show: WLED applies them underneath,
+  and they show once the show ends. The dashboard shows a "Live: DDP" chip while a
+  controller is in realtime mode (from Status `live`; the player asks for a status
+  poll 0.6 s after starting and stopping).
+- Virtual controllers take DDP too (see "Virtual controllers").
+
+### Timeline shows (`timeline.html`, `www/js/show-timeline.js`)
+
+```js
+Timeline = { durationMs, bpm, beatOffsetMs,
+  groups: [{ id: "g_xxxx", name, controllerIds: [...] }],     // ≤ 16: lanes that play on several controllers
+  sections: [{ id: "s_xxxx", at, name }],                     // ≤ 200 song markers, by time (a section runs to the next)
+  energy: null | { stepMs: 50, level: base64, bass: base64, high: base64, song },   // the song's loudness / bass / treble, 1 byte per step
+  downbeat: 0..3,                                             // which beat of the grid starts a bar
+  hits: null | { kick: [ms], snare: [ms], hat: [ms], accent: [ms], song, source?: "stems",   // the song's hits (made by the editor)
+                 vocal?, bassnote?, guitar?, piano?, other?: [ms] },              // note starts in the separated instruments
+  stems: null | { stepMs: 50, level: { vocals?, drums?, bass?, guitar?, piano?, other?: base64 },   // each instrument's loudness
+                  pitch: base64 | null, pitchRange: [lo, hi], model, song },   // the singer's MIDI note per step (0 = none)
+  cues: [Cue] }
+Cue = { …, controllerId: controller id | group id | "all",
+  beat: null | "pulse" | "flash" | "strobe" | "step" | "chase",
+  beatOn?: "beat" | "half" | "bar" | "kick" | "snare" | "hat" | "vocal" | "bassnote" | "guitar" | "piano" | "other",
+  react?: { to: "level" | "bass" | "treble" | "vocals" | "drums" | "bassline" | "guitar" | "piano" | "other",
+            bri: 0-100, sx: 0-100, ix: 0-100, hue?: 0-100 },     // follow the music (amounts in %); hue: Color 1 from the singer's notes
+  keys?: { bri?: [[ms into the cue, 0-255], …], sx?, ix?, col?: [[ms, [r, g, b]], …] } }   // ≤ 64 each
+```
+
+- **Lanes**: "All controllers" (`"all"`), each group, then each controller.
+  On a controller its own cue wins over a group cue; within each, the cue
+  that started last wins where cues overlap. Gaps are dark. A scene (a
+  controller's preset) can't go on a group lane.
+- **Rendering** is one module for both sides: `LaneRenderer` (one wasm engine
+  per controller; `order` = the show's controllers, for "all" and the chase)
+  applies the cue under the playhead with WLED's own `deserializeState` (every
+  segment reset to Solid first, and the PRNG seeded from the cue id, so a cue
+  always starts the same way), renders at the show's clock, then applies
+  `cueLevels`: brightness (a `bri` key track replaces `bri`), fades, the beat
+  look, on the events `beatOn` picks (`lastEvent`: the grid's beats, half
+  beats or bars, bars from `downbeat`; or `tl.hits.kick / snare / hat`) —
+  *pulse*: dims between events; *flash*: white on each; *strobe*: on for 70 ms
+  (40 ms on half beats and hi-hats); *step*: the lit colors rotate one per
+  event; *chase*: on a group lane, event *k* lights member *k mod n*, the rest
+  at 6 % — and
+  *react*: brightness × ((1 − a) + a·e), speed/intensity moved toward 255·e,
+  e = the song's loudness or bass at t (`energyAt`, from `tl.energy`). Speed,
+  intensity and Color 1 that change during a cue (keys, react, step) are sent
+  to the engine as a segment patch only when they change. The player streams
+  at 40 fps (`TL_STEP_MS` 25); the editor's preview uses the same module.
+- **Editor**: cues dragged/stretched (also several at once, and up/down lanes)
+  with snapping to the beat grid (Alt: free); a box on an empty spot selects;
+  ←/→ move a beat (⇧ a bar), ↑/↓ a lane; R repeats the selection N times every
+  N bars; double-click / N to add; ⌘D/⌘C/⌘V (paste goes to the lane clicked
+  last); undo/redo (200 steps). Groups: *+ Group* (name + controllers), the
+  group's head edits or deletes it. Sections: a row under the ruler (find,
+  M / double-click to add, drag a left edge, click for the section panel: rename,
+  select / copy its cues, paste at its start, auto-build just it). The
+  inspector: the look (the **effect picker**: a tile per effect with a picture
+  of how it moves, i.e. 30 LEDs over 22 frames rendered by one small engine
+  with the cue's colors and palette, a few per animation frame; search,
+  favorites and saved looks, kept in localStorage `glowsmith:fxFavorites` /
+  `glowsmith:looks`; 2D-only and sound-reactive effects aren't offered,
+  `stripEffect`), colors, palettes as gradients, the effect's sliders from
+  `fxdata`, or a scene; brightness; the beat look; follow the music; keyframes
+  (pick a value, *Key at the playhead*, edit in the list or drag the points on
+  the cue); fades. With nothing selected (or *Song & settings*): the show's
+  name, its song (find a free one, upload, remove), auto-build, length, beats,
+  sections, controllers & LEDs (saved with their own button), delete. Saves
+  the timeline by itself 0.7 s after a change (If-Match); a 409 offers to load
+  the other version. A change to the show's other parts (song, controllers,
+  name; here or elsewhere) isn't a conflict: when the server's timeline is still
+  the one the editor's copy is based on, the editor takes the new `updatedAt`.
+- **The song** (`www/js/beats.js`), decoded with Web Audio: the waveform; the
+  beats (an onset envelope of rises in loudness overall and below 150 Hz,
+  autocorrelated over 60-200 BPM weighted toward 120, then the period ±1.5 %
+  and phase that collect the most onset strength; confidence < 0.25 → "set the
+  BPM by hand" or *Tap tempo*: soft songs without drums often have no beat a
+  grid can follow); the loudness `energyCurve` (RMS per 50 ms on a log scale,
+  5th-98th percentile → 0-255, fast attack, 150 ms release; also below 150 Hz
+  for the bass), saved into `tl.energy` because the server can't decode songs;
+  `findHits`: per band (below 150 Hz, 250 Hz-2 kHz, above 6 kHz, two-pole
+  filters) the rise in log energy per 10 ms; on the beat grid, a beat is a kick
+  / snare when its band rises ≥ 1.8× the band's local background between the
+  beats (the 16ths, over ~2 bars each side) and leads the other band (measured
+  against each band's typical strength on the beats: a kick may come with a
+  note, a snare must lead in the mids); hi-hats likewise on the eighths. Accents:
+  strong hits after which the next second is clearly louder than the 2 s before
+  (the strongest, ≥ 2 s apart, ~1 per 30 s). `findDownbeat`: the grid phase with
+  the most kicks on its 1st (and, half as much, 3rd) beat. Found again when the
+  grid changes (`hits.song` keys the song and grid). And `findSections`: 4-bar
+  blocks (8 s without a beat grid; from the downbeat), a new section
+  where a block's loudness jumps by > 0.1 (≥ 2 blocks apart), named by loudness
+  against the rest (Intro, Verse, Build, Chorus, Break, Outro).
+- **Auto-build** (`www/js/show-autobuild.js`, pure and seeded: *Try another*
+  = undo + the next seed) has two feels. **Synced** (the default; needs the
+  beat grid) works bar by bar like a hand-made sequence: quiet parts a calm look
+  per phrase (twinkles following the treble); middle parts take turns per
+  phrase between call and response (the two halves of the controllers trade
+  every bar, pulsing on the kick), beat-exact wipes (WLED's Percent effect with
+  Intensity keyframed 0 → 100 → 200 within each beat: it fills, then empties;
+  mirrored lane by lane; Color 1 keyed per beat, equal-time keys make jumps), and
+  a chase on the snare; the 4 bars before a drop build (a chase per beat, per
+  half beat, then a fill rising over the bar with flashes); the drop's first
+  beat is a white impact on every controller; loud parts cycle flashes on the
+  kick (brightness on the bass), half-beat wipes, a chase on the kick, sparkles
+  on the treble with flashes on the snare, with a fast fill closing each
+  phrase; the song's accents cut in a white flash. More than 8 controllers: the
+  per-controller patterns go on the "all" lane. **Relaxed**, per section by loudness tier (names like Chorus /
+  Intro decide first): quiet → one calm look per controller (fading in at the
+  song's start, out at its end); middle → a look per 8 bars, the same effect on
+  every controller in turn-taking colors, mostly a pulse; loud → a look per 4
+  bars with flashes, color steps or a chase on "all", brightness following the
+  bass; a Build ramps speed and brightness up (keys). Styles (Classic
+  Christmas, Calm, Party, Chase) pick the effects, colors and palettes. Scope:
+  the song or one section; replace the cues there, or keep them and fill around.
+- **Preview** (strips, or **House**: the layouts that have the show's
+  controllers, placed as in the dashboard's view `main`, drawn by `LayoutView`,
+  `www/js/timeline-house.js`) plays the song in the browser and renders at its
+  clock. **On the lights** saves, then plays from the playhead on the server
+  (`POST play {startMs}`); the playhead and preview follow the server, the
+  song follows with `SongFollower`, and saved changes reach the lights at once
+  (`player.updateTimeline`).
+
+### Instruments (`www/js/stems.js`, `www/js/stems-analysis.js`, `server/lib/stems*.js`)
+
+A song is split into its instruments in the browser when it can, otherwise on
+the Glowsmith server, and only what the lights
+follow is kept with the show (`tl.stems`, the instrument hits in `tl.hits`):
+the separated audio isn't stored.
+
+- **The model**: htdemucs_6s (Hybrid Transformer Demucs v4; drums, bass,
+  other, vocals, guitar, piano; MIT) as ONNX
+  (`kramp/htdemucs-6s-webgpu-onnx`: StemSplitio's export with the iSTFT's
+  `ConstantOfShape` folded to a `Constant`, so ONNX Runtime Web's WebGPU backend
+  can run it; the 4-source single-file export can't). Input `mix [1, 2, 343980]`
+  (7.8 s at 44.1 kHz), output `stems [1, 6, 2, 343980]`.
+- **The files**: the server fetches the model (~272 MB) and ONNX Runtime Web
+  1.31.1's WebGPU build (`ort.webgpu.min.mjs` + the `asyncify` WebAssembly it
+  loads) and its plain WebAssembly build (`ort.wasm.min.mjs` +
+  `ort-wasm-simd-threaded.mjs/.wasm`, for the server) from pinned URLs (a Hugging Face commit, an npm version) once, checks
+  each SHA-256 and size, keeps them in `DATA_DIR/stems-cache` and serves them
+  (`GET /api/stems/assets/:name`, cached a year); `POST /api/stems/prepare`
+  starts it, `GET /api/stems` reports bytes and errors. Concurrent requests
+  share one download; a mismatch is refused and not kept.
+- **Separating** (`separateSong` in `stems-analysis.js`, the same in both
+  places): the song at 44.1 kHz stereo, run in 7.8 s windows overlapping by a
+  quarter (linear crossfades, overlap-added), each instrument mixed to mono as
+  it comes (drums at 22.05 kHz, the rest at 11.025 kHz). Where (`where()`):
+  - **here**, on the graphics chip (WebGPU: ~9× real time on an Apple M-series
+    GPU, ~40 s a 4-minute song), when the page is a secure context (https, or
+    localhost), the browser has WebGPU and isn't Safari (it takes ~2 GB; Safari
+    reloads a tab long before that).
+  - **on the server** otherwise (`server/lib/stems-jobs.js`): the browser decodes
+    the song and sends it as 16-bit planar PCM (`POST /api/stems/jobs`, headers
+    `X-Sample-Rate: 44100`, `X-Channels`, `X-Bpm`, `X-Offset-Ms`), then polls
+    the job each second. One song at a time (up to 4 waiting), each in a worker
+    thread (`stems-worker.js`: ONNX Runtime's WebAssembly backend on
+    min(8, cores − 1) threads, the model given as bytes) that ends after the
+    song, so its ~3 GB (peak RSS) goes back. A 4-minute song takes ~95 s on 8
+    threads of a recent desktop CPU. It runs `analyze` there too and only that
+    comes back (kept 10 minutes). Servers with under 3.5 GB of memory refuse
+    (507; `GET /api/stems` → `serverUnable`). Cancelling in the editor ends the
+    worker. `localStorage["glowsmith:stems-on"] = "server" | "here"` overrides.
+- **Bring your own** (`decodeStemFiles`): tracks separated elsewhere (Ultimate
+  Vocal Remover, Moises, DAWs), recognised by file name.
+- **Listening** (`analyze`, `www/js/beats.js`): each instrument's loudness
+  (`stemLevel`: dB against the song's loud level; an instrument whose loud level
+  is 30 dB under the song's isn't there), its note starts (`findOnsets`: rises
+  in log energy, local-median threshold), the drum hits from the drum track
+  alone (`findHits` on the beat grid: much cleaner than the mix), and the
+  singer's notes (`findPitch`: YIN on the vocals at ~11 kHz, 80-1000 Hz, MIDI
+  per 50 ms; `pitchRange` = 5th-95th percentile). A different song clears them.
+- **On the lights**: `react.to` an instrument (`energyAt` reads
+  `tl.stems.level`), `react.hue`: Color 1 from the singer's note across their
+  range (red low … violet high, `hueColor`, held ~0.5 s through gaps), and beat
+  looks on an instrument's notes (`beatOn`). The editor draws each instrument's
+  loudness under the waveform.
+- **Auto-build, Band** (`suggestParts`, `bandBuild`): each controller plays an
+  instrument (suggested by size: the biggest sings, then the loudest melody
+  instrument, the bass, the drums); per phrase the vocals light with the voice,
+  colored by its notes (flashes on sung notes when it's loud), the bass pulses on
+  its notes a color per bar, melody instruments follow their loudness and speed,
+  the drums take the synced feel's kick flashes and wipes; all of them join for
+  the build into a drop (a chase), its white impact and the song's accents.
+
+### Show lists and schedules
+
+`player.playList(ids, { loop, untilAt, label })` plays shows one after another
+with a 1 s gap (no `{"live": false}` in between, so the lights don't flash
+their own effect), skipping shows that can't play; `until` stops the list at
+that local time (the next time it's HH:MM). A manual Play/Stop/Test ends the
+list. Schedules: `{ type: "show", shows, loop, until }` and `{ type: "show-stop" }`
+(they need no controllers: each show plays on its own outputs). Deleting a
+show removes it from schedules.
+
+### Sound from the server (`lib/audio-out.js`) and show power
+
+With `settings.shows.sound = "server"` the player starts the song with an
+external program when a show starts (and again on each loop), seeking to the
+start position, and stops it with the show: **ffplay** (from ffmpeg; every
+format) or **mpg123** (MP3; seeking by frames from the file's sample rate),
+whichever is installed ("auto" prefers ffplay); `device` picks an ALSA device.
+The program is spawned without a shell, with fixed arguments; a different
+command can only come from the environment, `GLOWSMITH_AUDIO_CMD="prog args
+{file} {start}"` (`{start}` seconds, `{startMs}`, `{device}`), never from the
+API. `latencyMs` > 0 holds the lights that long after the song starts (the
+sound card, the transmitter); < 0 holds the song. If the song can't play, the
+lights still play and PlayerStatus `audio.error` says why. The Docker image
+has mpg123 (`--build-arg FFMPEG=1` adds ffmpeg); the container needs the
+sound device (`devices: /dev/snd`).
+
+`settings.shows.power`: Home Assistant devices (e.g. the FM transmitter's
+smart plug) switched on when anything starts playing and off `powerOffSec`
+after the player goes idle (not between the shows of a list).
+
+### Music catalog (`lib/music.js`, `lib/music-picks.js`)
+
+**Find a song** (a show's settings sheet, or *Song & settings* in the editor;
+`www/js/show-settings.js`) has five sources. A track id is `"<source>:<key>"`;
+adding one (`POST /api/shows/:id/audio/catalog`) looks it up again at its
+source (never trusting the browser's URL or license) and downloads it (≤ 200
+MB, not text/HTML; https for public sources) into the show's song, with its
+`credit`. Searches are cached 10 min.
+
+- **Picked for Christmas** (`music-picks.js`): recordings checked by hand to
+  be free to play in public, of songs that are public domain themselves: Kevin
+  MacLeod's arrangements (CC BY, on Commons), the US Air Force, Army, Navy and
+  Marine bands (US government works: public domain; on Commons and the
+  Internet Archive), a few orchestras. Resolved at their sources and their
+  licenses re-checked (a day's cache; the last good list if a source is down).
+- **Wikimedia Commons** (`commons.wikimedia.org/w/api.php`, search in the File
+  namespace, `filetype:audio`): the license from `extmetadata`, the MP3 Commons
+  makes of Ogg/Opus/WAV files when there is one (the server's sound player and
+  Safari need it), the performers from "Performance:" in the artist; no MIDI,
+  no pronunciation clips, ≥ 40 s.
+- **Internet Archive** (`advancedsearch.php`, then each item's `metadata`):
+  only what's surely free, because uploaders' own license labels are too often
+  wrong: the US military bands' uploads, and 78 rpm records from 1925 or before
+  (recording and song public domain in the US; the year moves with the Music
+  Modernization Act). An explicit NC/ND label is respected; one track per title
+  per item (a 78's page has several transfers).
+- **Community**: Openverse (mostly Jamendo uploads), ranked last.
+- **Your Plex**: your Plex Media Server (`settings.music.plex = { url, token }`,
+  Settings → Music; the token never leaves the server): `/hubs/search` (tracks),
+  `/library/metadata/:key` and the part's file; previews stream through
+  `GET /api/music/preview/plex::key` (Range passes through). Your own music: no
+  license check, the credit is just its name and artist.
+
+Free sources offer only licenses that allow playing in public without asking:
+CC0, public domain, CC BY, CC BY-SA (not NC or ND). The listen page shows a
+song's credit (CC BY asks for it; for your own music just its name). `owned`
+is a hint by title for covers of Christmas songs still under copyright (e.g.
+"Jingle Bell Rock"): the finder warns and asks before using one. Requests carry
+the User-Agent `Glowsmith (WLED light shows; <repo URL>)` as Wikimedia asks.
+Tests use a fake world (`server/test/music-fakes.js`: Commons, the Archive,
+Openverse and a Plex server), also in the e2e server.
+
+### Listen page (`listen.html`, `js/listen.js`)
+
+For visitors' phones: polls `GET /api/listen` every second (no SSE, no
+controller details) and plays `GET /api/listen/audio/:show` (only the song
+that's playing) in step with the show, using its round-trip time and the
+same `SongFollower`; a per-phone delay (±50 ms steps) for Bluetooth speakers.
+Shows the FM station if set, and the song's credit (catalog songs). To open it to visitors outside your network,
+put a reverse proxy in front that passes only `/listen.html`, `/js/listen.js`,
+`/js/show-sync.js`, `/css/`, `/anvil.svg`, `/favicon*` and `/api/listen` (GET);
+the rest of the app has no login and must stay private.
 
 ## Ports used in development
 

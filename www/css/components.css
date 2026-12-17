@@ -421,6 +421,7 @@ dialog.dialog.sheet[open] { animation: sheet-in var(--t) var(--ease); }
 }
 .menu-item:hover, .menu-item:focus-visible { background: var(--hover); color: var(--text); box-shadow: none; text-decoration: none; }
 .menu-item[aria-current="true"], .menu-item[aria-checked="true"] { color: var(--text); background: var(--accent-soft); }
+.menu-item:disabled { opacity: .45; cursor: default; background: none; }
 .menu-sep { height: 1px; background: var(--line); margin: 6px 4px; }
 .menu-foot { position: sticky; bottom: -6px; margin: 0 -6px -6px; padding: 0 6px 6px; background: inherit; }   /* stays visible while a long menu scrolls */
 .menu-label { padding: 8px 10px 4px; }

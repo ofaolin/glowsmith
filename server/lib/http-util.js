@@ -1,5 +1,6 @@
 // Small HTTP helpers shared by the API, proxy and static server.
 import crypto from "node:crypto";
+import fs from "node:fs";
 import zlib from "node:zlib";
 
 export class HttpError extends Error {
@@ -151,3 +152,29 @@ export const sleep = (ms, signal) => new Promise((resolve) => {
   function done() { clearTimeout(t); signal?.removeEventListener("abort", done); resolve(); }
   signal?.addEventListener("abort", done, { once: true });
 });
+
+// A file with Range support (audio players seek with Range requests).
+export async function sendFileRange(req, res, file, type, extraHeaders = {}) {
+  let st;
+  try { st = await fs.promises.stat(file); } catch { throw new HttpError(404, "not found"); }
+  const size = st.size;
+  const h = { "Content-Type": type, "Accept-Ranges": "bytes", "Cache-Control": "no-cache", "Last-Modified": st.mtime.toUTCString(), ...extraHeaders };
+  let start = 0, end = size - 1, status = 200;
+  const m = /^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range || "").trim());
+  if (m && (m[1] || m[2])) {
+    if (m[1]) { start = +m[1]; if (m[2]) end = Math.min(+m[2], size - 1); }
+    else start = Math.max(0, size - +m[2]);
+    if (start > end || start >= size) {
+      res.writeHead(416, { ...h, "Content-Range": `bytes */${size}` });
+      return res.end();
+    }
+    status = 206;
+    h["Content-Range"] = `bytes ${start}-${end}/${size}`;
+  }
+  h["Content-Length"] = end - start + 1;
+  res.writeHead(status, h);
+  if (req.method === "HEAD" || !size) return res.end();
+  const s = fs.createReadStream(file, { start, end });
+  s.on("error", () => res.destroy());
+  s.pipe(res);
+}

@@ -4,7 +4,7 @@
 //
 //   import { mountShell } from "./js/shell.js";
 //   const main = mountShell({
-//     page: "dashboard" | "layouts" | "schedules" | "settings" | "studio",
+//     page: "dashboard" | "layouts" | "schedules" | "shows" | "settings" | "studio",
 //     title: "Dashboard",                 // page heading (also the document title)
 //     subtitle?: "…",                     // line under the heading
 //     actions?: Node | Node[] | html string,   // buttons right of the heading
@@ -48,6 +48,7 @@ const NAV = [
   ["studio", "Forge", "studio.html", "anvil"],     // studio.html without ?c= opens the controller you used last
   ["layouts", "Layouts", "layout.html", "layout"],
   ["schedules", "Schedules", "schedules.html", "clock"],
+  ["shows", "Shows", "shows.html", "music"],
   ["settings", "Settings", "settings.html", "settings"],
 ];
 const phone = matchMedia("(max-width: 760px)");
@@ -179,7 +180,7 @@ function railTips(side) {
 /* ---------------- popover menus (fixed to the viewport, so the sidebar can't clip them) ---------------- */
 let openMenu = null;
 function closeMenus(focusBtn) { openMenu?.close(focusBtn); }
-function popover(btn, html, { onKey } = {}) {
+export function popover(btn, html, { onKey } = {}) {
   closeMenus();
   const menu = h("div", { class: "menu shell-menu", role: "menu" });
   menu.innerHTML = html;

@@ -52,6 +52,11 @@ export function validateController(input, existing) {
   }
   if (input.outlet !== undefined) out.outlet = validateOutlet(input.outlet);
   else if (!existing) out.outlet = null;
+  // the UDP port for realtime (DDP) frames; null = WLED's 4048
+  if (input.ddpPort !== undefined) {
+    if (input.ddpPort !== null && !(Number.isInteger(input.ddpPort) && input.ddpPort >= 1 && input.ddpPort <= 65535)) bad("ddpPort must be 1-65535 or null");
+    if (input.ddpPort === null) delete out.ddpPort; else out.ddpPort = input.ddpPort;
+  }
   return out;
 }
 
@@ -63,7 +68,7 @@ function newId(taken) {
 }
 
 function blankStatus(id) {
-  return { id, online: false, lastSeen: null, latencyMs: null, error: null, info: null, state: null, outlet: null, power: "unknown" };
+  return { id, online: false, lastSeen: null, latencyMs: null, error: null, info: null, state: null, live: null, outlet: null, power: "unknown" };
 }
 
 export class Controllers {
@@ -113,7 +118,7 @@ export class Controllers {
       if (d.controllers.length >= 100) throw new HttpError(400, "too many controllers (max 100)");
       const taken = new Set(d.controllers.map(x => x.id));
       const c = { id: newId(taken), name: v.name, host: v.host,
-        color: v.color || PALETTE[d.controllers.length % PALETTE.length], outlet: v.outlet,
+        color: v.color || PALETTE[d.controllers.length % PALETTE.length], outlet: v.outlet, ...(v.ddpPort ? { ddpPort: v.ddpPort } : {}),
         order: d.controllers.reduce((m, x) => Math.max(m, (x.order ?? 0) + 1), 0) };
       d.controllers.push(c);
       return c;
@@ -265,6 +270,8 @@ export class Controllers {
       online: true, error: null, lastSeen: new Date().toISOString(), latencyMs,
       info: { name: i.name ?? null, ver: i.ver ?? null, leds: { count: i.leds?.count ?? null, maxseg: i.leds?.maxseg ?? null }, ip: i.ip ?? null, mac: i.mac ?? null, arch: i.arch ?? null },
       state: { on: !!s.on, bri: s.bri ?? null, ps: s.ps ?? -1, pl: s.pl ?? -1 },
+      // realtime mode: showing pixels streamed to it (DDP, E1.31, Art-Net…) instead of its own effect
+      live: i.live ? { mode: typeof i.lm === "string" && i.lm ? i.lm.slice(0, 40) : "realtime", source: typeof i.lip === "string" && i.lip ? i.lip.slice(0, 64) : null } : null,
     });
   }
 

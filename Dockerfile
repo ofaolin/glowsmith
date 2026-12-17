@@ -20,6 +20,12 @@ COPY entrypoint.sh /usr/local/bin/glowsmith
 # Run as the image's unprivileged "node" user. Port 80 inside the container
 # needs CAP_NET_BIND_SERVICE for a non-root user; Docker grants it by
 # default, and setting it on the binary covers runtimes that drop it.
+# Shows can play their song from the server's sound output (an FM transmitter or
+# speakers on the host's headphone jack / USB sound card): mpg123 plays MP3s.
+# --build-arg FFMPEG=1 adds ffmpeg's ffplay too (every format; a much bigger image).
+ARG FFMPEG=0
+RUN apk add --no-cache mpg123 \
+ && if [ "$FFMPEG" = "1" ]; then apk add --no-cache ffmpeg; fi
 RUN apk add --no-cache libcap tzdata \
  && setcap cap_net_bind_service=+ep "$(readlink -f "$(command -v node)")" \
  && apk del libcap \

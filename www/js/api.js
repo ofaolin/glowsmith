@@ -113,6 +113,60 @@ export const api = {
   /** → { found: [{ host, name, mac }] } */
   discover: async () => ({ found: arr(await get("/api/discover", { timeout: 15000 }), "found") }),
 
+  /** music shows: an xLights sequence (.fseq) + its song, streamed to controllers over DDP */
+  shows: {
+    list: async () => ({ shows: arr(await get("/api/shows"), "shows") }),
+    get: id => get(`/api/shows/${enc(id)}`),
+    create: body => post("/api/shows", body),
+    update: (id, body) => patch(`/api/shows/${enc(id)}`, body),
+    remove: id => del(`/api/shows/${enc(id)}`),
+    /** file: a File/Blob; big files take a while on Wi-Fi */
+    uploadSequence: (id, file) => request("PUT", `/api/shows/${enc(id)}/sequence`, file, { timeout: 600000, headers: { "Content-Type": "application/octet-stream", "X-Filename": enc(file.name || "") } }),
+    uploadAudio: (id, file) => request("PUT", `/api/shows/${enc(id)}/audio`, file, { timeout: 600000, headers: { "Content-Type": file.type || "application/octet-stream", "X-Filename": enc(file.name || "") } }),
+    removeAudio: id => del(`/api/shows/${enc(id)}/audio`),
+    /** a free song from the music catalog (api.music.search): the server downloads it; can take a while */
+    audioFromCatalog: (id, trackId) => post(`/api/shows/${enc(id)}/audio/catalog`, { trackId }, { timeout: 180000 }),
+    /** ids: every show, in the new order */
+    reorder: async ids => ({ shows: arr(await post("/api/shows/order", { ids }), "shows") }),
+    audioUrl: id => `/api/shows/${enc(id)}/audio`,
+    /** can take a while: controllers with an outlet are switched on first */
+    play: (id, { startMs = 0, loop = false } = {}) => post(`/api/shows/${enc(id)}/play`, { startMs, loop }, { timeout: 120000 }),
+    test: (id, seconds = 10) => post(`/api/shows/${enc(id)}/test`, { seconds }, { timeout: 120000 }),
+    /** timeline shows: replace the timeline; updatedAt = the version it was based on (409 if it changed since) */
+    saveTimeline: (id, timeline, updatedAt) => request("PUT", `/api/shows/${enc(id)}/timeline`, timeline, { timeout: 30000, headers: updatedAt ? { "If-Match": `"${updatedAt}"` } : {} }),
+  },
+  /** the instrument separator's files on this server (lib/stems.js): { ready, total, done, downloading, error, assets } */
+  stems: {
+    status: () => get("/api/stems"),
+    /** starts fetching what's missing (the first time: ~300 MB) */
+    prepare: () => post("/api/stems/prepare", {}),
+    /** separate on the server: pcm = Int16Array, planar (all of the left channel, then the right) → { id } */
+    start: (pcm, { rate, channels, bpm, offsetMs }) => request("POST", "/api/stems/jobs", new Blob([pcm.buffer]), { timeout: 600000, headers: {
+      "Content-Type": "application/octet-stream", "X-Sample-Rate": String(rate), "X-Channels": String(channels), "X-Bpm": String(bpm || ""), "X-Offset-Ms": String(Math.round(offsetMs || 0)) } }),
+    /** → { state: waiting | loading | separating | listening | done | error | cancelled, done, total, etaMs, result?, error? } */
+    job: id => get(`/api/stems/jobs/${enc(id)}`),
+    cancel: id => del(`/api/stems/jobs/${enc(id)}`),
+  },
+  /** free music (Openverse: CC0, public domain, CC BY, CC BY-SA) → { tracks, page, pages, count } */
+  music: {
+    /** → { sources: [{ id, name, hint, configured? }] } */
+    sources: () => get("/api/music/sources"),
+    /** source: picks | commons | archive | openverse | plex → { tracks, page, pages } */
+    search: (q, page = 1, source = "picks") => get(`/api/music/search?${new URLSearchParams({ source, q: q || "", page: String(page) })}`, { timeout: 30000 }),
+    /** your Plex server: { url?, token? } (default: the saved ones) → { ok, name?, version?, libraries?, error? } */
+    plexTest: body => post("/api/music/plex/test", body || {}, { timeout: 20000 }),
+  },
+  player: {
+    status: () => get("/api/player"),
+    stop: () => post("/api/player/stop", {}),
+    /** play shows one after another: { shows: [ids], loop, until: "HH:MM" | null } */
+    list: body => post("/api/player/list", body, { timeout: 120000 }),
+    /** sound players found on the server: { players: ["ffplay", ...], custom, playing, error } */
+    sound: () => get("/api/player/sound"),
+    /** plays 5 s of a song through the server's sound output */
+    soundTest: body => post("/api/player/sound-test", body || {}, { timeout: 20000 }),
+  },
+
   schedules: {
     list: async () => ({ schedules: arr(await get("/api/schedules"), "schedules") }),
     create: body => post("/api/schedules", body),

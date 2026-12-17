@@ -13,7 +13,7 @@ import { THEMES, getTheme, setTheme, isCollapsed, setCollapsed, getAnimatePrevie
 
 const setupAgain = h("a", { class: "btn btn-subtle", href: "setup.html?step=welcome", "data-setup-again": "" }); setupAgain.innerHTML = `${icon("sparkle")}<span>Run setup again</span>`;
 const main = mountShell({ page: "settings", title: "Settings", subtitle: "Controllers, Home Assistant, your location, color sets and appearance.", actions: [setupAgain] });
-const SECTIONS = [["controllers", "Controllers", "controller"], ["ha", "Home Assistant", "hub"], ["devices", "Devices", "bulb"], ["location", "Location", "pin"], ["colorsets", "Color sets", "palette"], ["appearance", "Appearance", "contrast"], ["about", "About", "info"]];
+const SECTIONS = [["controllers", "Controllers", "controller"], ["ha", "Home Assistant", "hub"], ["devices", "Devices", "bulb"], ["music", "Music", "music"], ["location", "Location", "pin"], ["colorsets", "Color sets", "palette"], ["appearance", "Appearance", "contrast"], ["about", "About", "info"]];
 main.insertAdjacentHTML("beforeend", `
   <div class="settings">
     <nav class="settings-nav" aria-label="Settings sections">${SECTIONS.map(([id, n, ic]) => `<a href="#${id}" data-sec="${id}">${icon(ic)}<span>${n}</span></a>`).join("")}</nav>
@@ -41,6 +41,22 @@ main.insertAdjacentHTML("beforeend", `
         <div class="sec-head"><div><h2 id="h-dev">Home Assistant devices</h2><p class="sec-sub">Lights, plugs, toggles and fans switched through Home Assistant. They show on the dashboard and in schedules.</p></div>
           <button class="btn btn-primary" type="button" data-add-dev>${icon("plus")}<span>Add device</span></button></div>
         <div class="list" id="dev-list" aria-busy="true"><div class="ctl-row"><span></span><span class="sk-block" style="height:12px"></span><div><div class="sk-line" style="width:40%"></div><div class="sk-line" style="width:60%;margin-top:8px"></div></div></div></div>
+      </section>
+      <section class="settings-sec" id="music" aria-labelledby="h-music">
+        <div class="sec-head"><div><h2 id="h-music">Music</h2><p class="sec-sub">Connect your Plex Media Server to pick songs you own for your shows (Shows → a show → Find a song → Your Plex).</p></div></div>
+        <form class="card card-pad stack gap-4" id="plex-form" novalidate>
+          <div class="form-grid">
+            <div class="field"><label class="field-label" for="plex-url">Plex server URL</label><input id="plex-url" class="input" type="url" placeholder="http://192.168.1.20:32400" autocomplete="off" spellcheck="false">
+              <div class="field-hint">Its address on your network, port 32400. Glowsmith's server talks to it; browsers don't.</div></div>
+            <div class="field"><label class="field-label" for="plex-token">Plex token</label>
+              <input id="plex-token" class="input" type="password" autocomplete="new-password" spellcheck="false">
+              <div class="field-hint" id="plex-token-hint">In Plex Web, open any song → ⋯ → Get Info → View XML: the address ends with <code>X-Plex-Token=…</code>; copy what follows.</div></div>
+          </div>
+          <div id="plex-result" aria-live="polite"></div>
+          <div class="row wrap"><button class="btn btn-primary" type="submit" data-plex-save>Save</button><button class="btn" type="button" data-plex-test>${icon("refresh")}<span>Test connection</span></button>
+            <button class="btn btn-ghost" type="button" data-plex-off hidden>Disconnect</button>
+            <span class="spacer"></span><span class="small dim" id="plex-state"></span></div>
+        </form>
       </section>
       <section class="settings-sec" id="location" aria-labelledby="h-loc">
         <div class="sec-head"><div><h2 id="h-loc">Location</h2><p class="sec-sub">Used for sunrise and sunset schedules. Stays on your server.</p></div></div>
@@ -306,6 +322,8 @@ async function loadSettings() {
     settings = await api.settings.get();
     $("#ha-url").value = settings.ha?.url || "";
     renderHaState();
+    $("#plex-url").value = settings.music?.plex?.url || "";
+    renderPlexState();
     if (devLoaded && !devices.length) renderDevices();
     $("#lat").value = settings.location?.lat ?? ""; $("#lon").value = settings.location?.lon ?? "";
     renderSun();
@@ -348,6 +366,50 @@ async function testHa() {
   } catch (e) { if (seq === haSeq) out.innerHTML = `<div class="callout callout-bad">${icon("warning")}<div><b>Couldn't connect.</b> ${esc(e.message)}</div></div>`; }
 }
 $("[data-ha-test]").onclick = testHa;
+
+/* ------------------------------------------- settings: music (your Plex server) */
+function renderPlexState() {
+  const p = settings?.music?.plex;
+  $("#plex-token").placeholder = p?.tokenSet ? "•••••••• saved (type to replace)" : "Paste the token";
+  $("[data-plex-off]").hidden = !p;
+  $("#plex-state").innerHTML = !p ? "Not connected" : plexOk === false ? `<span class="bad">Last check failed</span>` : plexOk ? `<span class="good">Connected</span>` : "";
+}
+let plexOk = null, plexSeq = 0;
+$("#plex-form").addEventListener("submit", async e => {
+  e.preventDefault();
+  const url = $("#plex-url").value.trim(), token = $("#plex-token").value.trim();
+  if (!/^https?:\/\/\S+$/.test(url)) { $("#plex-url").setAttribute("aria-invalid", "true"); $("#plex-result").innerHTML = `<div class="callout callout-bad">${icon("warning")}<div>The URL should start with http:// or https://, like http://192.168.1.20:32400</div></div>`; return; }
+  $("#plex-url").removeAttribute("aria-invalid");
+  plexSeq++; $("#plex-result").innerHTML = "";
+  await withBusy(e.submitter || $("[data-plex-save]"), async () => {
+    try {
+      const plex = { url }; if (token) plex.token = token;
+      settings = await api.settings.put({ music: { plex } });
+      $("#plex-token").value = ""; plexOk = null; renderPlexState();
+      toast("Plex settings saved", { kind: "success" });
+      testPlex();
+    } catch (err) { $("#plex-result").innerHTML = `<div class="callout callout-bad">${icon("warning")}<div>Couldn't save: ${esc(err.message)}</div></div>`; }
+  });
+});
+$("#plex-url").addEventListener("input", () => { plexSeq++; $("#plex-result").innerHTML = ""; });
+async function testPlex() {
+  const out = $("#plex-result"), seq = ++plexSeq;
+  const url = $("#plex-url").value.trim(), token = $("#plex-token").value.trim();
+  out.innerHTML = `<div class="callout"><span class="spinner"></span><div>Testing the connection…</div></div>`;
+  try {
+    const r = await withBusy($("[data-plex-test]"), api.music.plexTest({ ...(url ? { url } : {}), ...(token ? { token } : {}) }));
+    if (seq !== plexSeq) return;
+    if (settings?.music?.plex && (!url || url.replace(/\/+$/, "") === settings.music.plex.url)) { plexOk = !!r.ok; renderPlexState(); }
+    out.innerHTML = r.ok ? `<div class="callout callout-good">${icon("check")}<div><b>Connected</b> to ${esc(r.name || "Plex")}${r.version ? ` (Plex ${esc(r.version)})` : ""}. ${r.libraries?.length ? `Music: ${esc(r.libraries.join(", "))}.` : `<span class="warn">No music library on it.</span>`}</div></div>`
+      : `<div class="callout callout-bad">${icon("warning")}<div><b>Couldn't connect.</b> ${esc(r.error || "No answer")}</div></div>`;
+  } catch (e) { if (seq === plexSeq) out.innerHTML = `<div class="callout callout-bad">${icon("warning")}<div><b>Couldn't connect.</b> ${esc(e.message)}</div></div>`; }
+}
+$("[data-plex-test]").onclick = testPlex;
+$("[data-plex-off]").onclick = ev => withBusy(ev.currentTarget, (async () => {
+  if (!await confirmDialog({ title: "Disconnect Plex?", message: "Songs you already added to shows stay. The token is deleted from this server.", confirmLabel: "Disconnect" })) return;
+  try { settings = await api.settings.put({ music: { plex: null } }); $("#plex-url").value = ""; plexOk = null; renderPlexState(); $("#plex-result").innerHTML = ""; toast("Plex disconnected"); }
+  catch (e) { toast(e.message, { kind: "error" }); }
+})());
 
 function readLoc() {
   const lat = parseFloat($("#lat").value), lon = parseFloat($("#lon").value);

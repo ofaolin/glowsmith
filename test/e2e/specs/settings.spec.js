@@ -14,7 +14,7 @@ test("Home Assistant: test connection succeeds, token never reaches the browser"
   await page.goto("/settings.html");
   await expect(page.locator("#ha-url")).toHaveValue(stack.ha.url);
   await expect(page.locator("#ha-token")).toHaveAttribute("placeholder", /saved/);
-  await page.getByRole("button", { name: "Test connection" }).click();
+  await page.locator("#ha-form").getByRole("button", { name: "Test connection" }).click();
   await expect(page.locator("#ha-result .callout-good")).toContainText("Connected");
   await expect(page.locator("#ha-result")).toContainText("2026.11.0-mock");
   await expect(page.locator("#ha-state")).toHaveText("Connected");
@@ -41,7 +41,7 @@ test("Home Assistant: wrong token → clear error; fixing it works again", async
 test("Home Assistant: a server error and an unreachable URL are reported, not hung", async ({ page, stack }) => {
   await page.goto("/settings.html");
   await stack.haFail(500, 1000);
-  await page.getByRole("button", { name: "Test connection" }).click();
+  await page.locator("#ha-form").getByRole("button", { name: "Test connection" }).click();
   await expect(page.locator("#ha-result .callout-bad")).toBeVisible({ timeout: 15000 });
   await stack.haFail(0);
   await page.locator("#ha-url").fill("http://127.0.0.1:1");

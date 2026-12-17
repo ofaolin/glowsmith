@@ -14,6 +14,12 @@ services:
       - "8080:80"                     # then open http://<this machine>:8080/
     volumes:
       - glowsmith-data:/data          # controllers, schedules, layouts, settings
+    # Shows: to play the song from this machine's sound output (into an FM
+    # transmitter or speakers), give the container the sound card:
+    # devices:
+    #   - /dev/snd:/dev/snd
+    # group_add:
+    #   - audio                       # or the host's audio group id: getent group audio
     # mDNS discovery of controllers ("Find controllers") needs the host network:
     # network_mode: host              # then set PORT (e.g. PORT: 8080) and drop "ports"
 

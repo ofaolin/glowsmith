@@ -281,7 +281,10 @@ function makeCard(ctl) {
       const os = s?.outlet?.state || "unknown";
       chips.push(`<span class="chip ${os === "on" ? "chip-good" : os === "unavailable" ? "chip-bad" : ""}" title="Smart outlet ${esc(c.outlet.entity_id)}">${icon("plug")}<span>Outlet ${esc(os)}</span></span>`);
     }
-    if (s?.online && s.state?.on) {
+    if (s?.online && s.live) {
+      // realtime: a show (or another app) is streaming pixels; WLED shows them even when it is off
+      chips.push(`<a class="chip chip-accent" href="shows.html" title="Showing ${esc(s.live.mode)} frames${s.live.source ? ` from ${esc(s.live.source)}` : ""} instead of its own effect">${icon("music")}<span>Live: ${esc(s.live.mode)}</span></a>`);
+    } else if (s?.online && s.state?.on) {
       const id = s.state.pl > 0 ? s.state.pl : s.state.ps;
       const name = id > 0 ? (presets?.find(p => p.id === id)?.name || `Preset ${id}`) : null;
       if (name) chips.push(`<span class="chip chip-accent" title="Playing now">${icon(s.state.pl > 0 ? "list" : "play")}<span>${esc(name)}</span></span>`);

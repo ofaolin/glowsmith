@@ -111,6 +111,7 @@ export class Stack {
     await writeJson(path.join(this.dataDir, "controllers.json"), { controllers: Object.values(this.ctl).map((c, i) => ({
       id: c.id, name: c.name, host: c.host, color: c.color,
       outlet: c.outlet ? { entity_id: c.outlet, ...OUTLET } : null, order: i,
+      ddpPort: c.port,    // the emulator takes DDP on the UDP port with its HTTP port's number
     })) });
     await writeJson(path.join(this.dataDir, "devices.json"), { devices: DEVICES.map(({ key, ...d }, i) => ({ ...d, order: i })) });
     await writeJson(path.join(this.dataDir, "settings.json"), { location: { lat: 40.7128, lon: -74.006 }, ha: { url: this.ha.url, token: HA_TOKEN } });

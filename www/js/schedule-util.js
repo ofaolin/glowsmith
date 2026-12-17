@@ -25,9 +25,15 @@ export function seasonText(s) {
   const f = ([m, d]) => `${MONTHS[(+m || 1) - 1]} ${+d}`;
   return `${f(s.from.split("-"))} – ${f(s.to.split("-"))}`;
 }
-/** presetName(controllerId, ps) → string|undefined */
-export function actionText(a, presetName) {
+/** presetName(ps) → string|undefined; showName(showId) → string|undefined */
+export function actionText(a, presetName, showName) {
   if (!a) return "";
+  if (a.type === "show") {
+    const names = (a.shows || []).map(id => showName?.(id)).filter(Boolean);
+    const what = a.shows?.length === 1 ? (names[0] ? `Play “${names[0]}”` : "Play a show") : `Play ${a.shows?.length || 0} shows`;
+    return what + (a.loop ? " on repeat" : "") + (a.until ? ` until ${fmt.hhmm(a.until)}` : "");
+  }
+  if (a.type === "show-stop") return "Stop the show";
   if (a.type === "power") return a.on ? "Turn on" : "Turn off";
   if (a.type === "brightness") return `Brightness ${fmt.pct(a.bri ?? 128)}`;
   if (a.type === "preset") { const n = presetName?.(a.ps); return n ? `Play “${n}”` : `Play preset ${a.ps}`; }
@@ -39,7 +45,7 @@ export function actionText(a, presetName) {
   return a.type;
 }
 export function actionIcon(a) {
-  return !a ? "dot" : a.type === "power" ? "power" : a.type === "brightness" ? "sun" : a.type === "preset" ? "play" : a.type === "light" ? "bulb" : "sparkle";
+  return !a ? "dot" : a.type === "show" ? "music" : a.type === "show-stop" ? "stop" : a.type === "power" ? "power" : a.type === "brightness" ? "sun" : a.type === "preset" ? "play" : a.type === "light" ? "bulb" : "sparkle";
 }
 const NAMED = [["red", [255, 0, 0]], ["orange", [255, 110, 0]], ["yellow", [255, 200, 0]], ["green", [0, 255, 40]], ["cyan", [0, 220, 255]], ["blue", [0, 60, 255]],
   ["purple", [150, 0, 255]], ["pink", [255, 40, 160]], ["white", [255, 255, 255]], ["warm white", [255, 170, 90]]];
@@ -51,6 +57,7 @@ export function colorName(rgb) {
 }
 /** the targets of a schedule as text: "Roofline", "Roofline + Porch strip", "3 controllers + 2 devices" */
 export function targetsText(s, ctlName, devName) {
+  if (s.action?.type === "show" || s.action?.type === "show-stop") return "Shows";
   const c = s.controllers || [], d = s.devices || [];
   const names = [...c.map(ctlName), ...d.map(devName)];
   if (names.length <= 2) return names.join(" + ") || "Nothing";

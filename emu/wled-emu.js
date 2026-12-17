@@ -11,6 +11,11 @@
 //        [--model ID]       behave like a real board (see MODELS), e.g. gl-c-015wl-d
 //        [--host 127.0.0.1] listen address
 //
+// Realtime: DDP frames on UDP (WLED's port is 4048; each virtual controller listens on the
+// UDP port with the same number as its HTTP port, so several can share one address). While
+// frames come in it shows them instead of its effect (info.live, lm "DDP", lip), until 2.5 s
+// after the last one or {"live": false}, like WLED.
+//
 // API: /json, /json/state (GET/POST), /json/info, /json/si, /json/eff, /json/fxdata,
 // /json/pal, /json/palx?page=n, /json/nodes, /json/cfg, /cfg.json, /presets.json,
 // POST /upload (multipart), GET /<file>, /ws (state+info pushes, {"lv":true} live view).
@@ -22,12 +27,15 @@ import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import dgram from "node:dgram";
 import { createEngine, loadEngineModule } from "../www/engine/wled-engine.js";
+import { parseDdp } from "../server/lib/ddp.js";
 
 // Live view like WLED's ws.cpp: a frame every WS_LIVE_INTERVAL (40 ms, ~25 fps) when the socket's
 // queue is free, retried 20 ms later when it isn't. The effects themselves run at the target
 // refresh rate (42 fps by default; 0-250 in LED settings), inside the wasm engine.
 const LIVE_INTERVAL = 40, LIVE_RETRY = 20;
+const REALTIME_TIMEOUT = 2500;    // WLED's default realtimeTimeoutMs
 // Real boards. GL-C-015WL-D: Gledopto's ESP32 WLED controller with a microphone (5-24 V, rated
 // 800 LEDs, data on GPIO16). What changes against the plain emulator: answers take Wi-Fi + ESP32
 // time (a few tens of ms, now and then a few hundred), lwIP's ~10 sockets, and the mic (sound-
@@ -127,8 +135,10 @@ function parseMultipart(body, contentType) {
 
 // ------------------------------------------------------------- controller ---
 export class VirtualWled {
-  constructor({ port = 0, host = "127.0.0.1", name = "WLED", leds = 30, flaky = false, dataDir, www = null, matrix = null, maxConn, model = null, log = () => {} }) {
-    Object.assign(this, { port, host, name: String(name).slice(0, 32), leds: Math.max(1, Math.min(leds | 0 || 30, 16384)), flaky, dataDir, www, matrix, log });
+  // ddpPort: UDP port for DDP frames (default: the HTTP port's number; false = none)
+  constructor({ port = 0, host = "127.0.0.1", name = "WLED", leds = 30, flaky = false, dataDir, www = null, matrix = null, maxConn, model = null, ddpPort, log = () => {} }) {
+    Object.assign(this, { port, host, name: String(name).slice(0, 32), leds: Math.max(1, Math.min(leds | 0 || 30, 16384)), flaky, dataDir, www, matrix, ddpPort, log });
+    this.rt = null;            // realtime: { mode, source, until, pixels: Uint8Array(leds*3), frames }
     this.model = model ? MODELS[String(model).toLowerCase()] || null : null;
     if (model && !this.model) throw new Error(`unknown model ${model} (known: ${Object.keys(MODELS).join(", ")})`);
     if (this.model && this.leds > this.model.maxLeds) log(`wled-emu: ${this.name}: ${this.leds} LEDs is more than the ${this.model.label} is rated for (${this.model.maxLeds})`);
@@ -148,7 +158,7 @@ export class VirtualWled {
   // inflight/maxInflight: HTTP requests being answered at once (a real ESP32
   // copes with very few); byPath: requests per path (no query); wsUpgrades.
   _freshStats() {
-    return { requests: 0, refused: 0, errors503: 0, wsMessages: 0, liveFrames: 0, maxInflight: 0,
+    return { requests: 0, refused: 0, errors503: 0, wsMessages: 0, liveFrames: 0, ddpPackets: 0, ddpFrames: 0, maxInflight: 0,
       maxConnections: 0, wsUpgrades: 0, whileOff: 0, byPath: {}, since: new Date().toISOString() };
   }
 
@@ -164,6 +174,7 @@ export class VirtualWled {
     this.server.keepAliveTimeout = 5000;
     await new Promise((resolve, reject) => { this.server.once("error", reject); this.server.listen(this.port, this.host, () => { this.server.off("error", reject); resolve(); }); });
     this.port = this.server.address().port;
+    if (this.ddpPort !== false) await this._startDdp(this.ddpPort ?? this.port);
     this.timer = setInterval(() => this._tick(), 100); this.timer.unref?.();
     this._scheduleLive(LIVE_INTERVAL);
     this.log(`wled-emu: ${this.name} (${this.leds} LEDs, WLED ${this.eng.version}${this.model ? ", " + this.model.label : ""}) on ${this.url}${this.flaky ? " [flaky]" : ""}`);
@@ -174,14 +185,53 @@ export class VirtualWled {
     clearInterval(this.timer); clearTimeout(this.liveTimer); this.liveTimer = null; this.closed = true; clearTimeout(this.bootTimer);
     for (const w of this.ws) w.close(1001);
     for (const s of this.sockets) s.destroy();
+    try { this.udp?.close(); } catch {}
     await new Promise(r => this.server ? this.server.close(() => r()) : r());
+  }
+
+  // ---- realtime (DDP, e131.cpp handleDDPPacket) ----
+  async _startDdp(port) {
+    this.udp = dgram.createSocket("udp4");
+    this.udp.on("message", (msg, rinfo) => this._onDdp(msg, rinfo));
+    this.udp.on("error", e => this.log(`wled-emu: ${this.name}: ddp: ${e.message}`));
+    await new Promise((resolve, reject) => { this.udp.once("error", reject); this.udp.bind(port, this.host, () => { this.udp.off("error", reject); resolve(); }); });
+    this.ddpPort = this.udp.address().port;
+  }
+  _onDdp(msg, rinfo) {
+    if (!this.serving) return;
+    const p = parseDdp(msg);
+    if (!p || p.id === 246 || p.id === 250 || p.id === 251) return;   // status/config/control queries aren't pixels
+    this.stats.ddpPackets++;
+    if (this.eng.getState().lor) return;          // live data override: ignore realtime
+    if (!this.rt) {
+      this.rt = { mode: "DDP", source: rinfo.address, until: 0, pixels: new Uint8Array(this.leds * 3), frames: 0 };
+      this.stateChanged();
+    }
+    const n = Math.max(0, Math.min(p.data.length, this.rt.pixels.length - p.offset));
+    if (n > 0) this.rt.pixels.set(p.data.subarray(0, n), p.offset);
+    this.rt.until = Date.now() + REALTIME_TIMEOUT;
+    this.rt.source = rinfo.address;
+    if (p.push) { this.rt.frames++; this.stats.ddpFrames++; }
+  }
+  _exitRealtime() { if (this.rt) { this.rt = null; this.stateChanged(); } }
+  // the live-view message from the realtime pixels (global brightness applies, as on the strip)
+  _realtimeFrame() {
+    const bri = this.eng.getState().bri ?? 255, px = this.rt.pixels;
+    const m = this.matrix && this.matrix.w * this.matrix.h <= 1024 ? this.matrix : null;   // 2D: pixels in LED order
+    const used = m ? m.w * m.h : this.leds, head = m ? 4 : 2;
+    const n = Math.floor((used - 1) / 1024) + 1, count = Math.floor(used / n);
+    const out = new Uint8Array(head + count * 3);
+    out[0] = 76; out[1] = m ? 2 : 1;
+    if (m) { out[2] = m.w; out[3] = m.h; }
+    for (let k = 0, i = 0; k < count; k++, i += n) for (let ch = 0; ch < 3; ch++) out[head + k * 3 + ch] = (px[i * 3 + ch] * bri + 127) / 255;
+    return out;
   }
 
   // a fresh "boot": state is lost, presets survive (like a real power cycle)
   async _boot() {
     this.eng = await createEngine({ ledCount: this.leds, matrix: this.matrix, now: Date.now(), seed: crypto.randomInt(1, 2 ** 31), ...(this.model?.audio ? { audio: this.model.audio } : {}) });
     this.eng.setClock(Math.floor(Date.now() / 1000) - new Date().getTimezoneOffset() * 60);
-    this.pl = null; this.liveClient = null; this.bootTime = Date.now();
+    this.pl = null; this.liveClient = null; this.bootTime = Date.now(); this.rt = null;
     this.errorFlag = 0;
   }
 
@@ -191,7 +241,7 @@ export class VirtualWled {
     if (on === this.power && !(on && this.booting)) return;
     clearTimeout(this.bootTimer);
     if (!on) {
-      this.power = false; this.booting = false;
+      this.power = false; this.booting = false; this.rt = null;
       this._event("power-off");
       for (const w of this.ws) w.close(1006);
       this.ws.clear(); this.liveClient = null;
@@ -298,6 +348,7 @@ export class VirtualWled {
       events: this.events, stats: { ...this.stats, inflight: this.inflight || 0 }, pmt: this.pmt, presetIds: Object.keys(this.presets).filter(k => k !== "0").map(Number),
       playlist: this.pl ? { id: this.pl.id, index: this.pl.index, len: this.pl.entries.length, repeat: this.pl.repeat, end: this.pl.end } : null,
       state: this.serving ? this.stateJson() : null, engine: this.serving ? this.eng.info() : null,
+      ddpPort: this.ddpPort || null, realtime: this.rt ? { mode: this.rt.mode, source: this.rt.source, frames: this.rt.frames, rgb: Buffer.from(this.rt.pixels).toString("base64") } : null,
     };
   }
 
@@ -314,7 +365,7 @@ export class VirtualWled {
     return {
       ver: this.eng.version, vid: this.eng.meta.vid, cn: this.eng.meta.cn, release: "ESP32", repo: "wled/WLED",
       deviceId: crypto.createHash("sha1").update(this.mac).digest("hex").slice(0, 40),
-      leds, str: false, name: this.name, udpport: 21324, simplifiedui: false, live: false, liveseg: -1, lm: "", lip: "",
+      leds, str: false, name: this.name, udpport: 21324, simplifiedui: false, live: !!this.rt, liveseg: -1, lm: this.rt ? this.rt.mode : "", lip: this.rt ? this.rt.source : "",
       ws: this.ws.size, fxcount: this.eng.meta.fxcount, palcount: this.eng.meta.palcount, cpalcount: 0, umpalcount: 0, cpalmax: 129,
       maps: [{ id: 0 }], wifi: { bssid: "02:00:00:00:00:01", rssi: -52, signal: 96, channel: 6, ap: false },
       fs: { u: Math.ceil(used / 1000), t: 983, pmt: this.pmt }, ndc: 0,
@@ -373,6 +424,7 @@ export class VirtualWled {
 
   // ---- state requests (HTTP POST /json/state and websocket) ----
   applyRequest(obj) {
+    if (obj.live === false) this._exitRealtime();     // json.cpp: "live": false → exitRealtime()
     this.eng.render(Date.now());                      // bring the engine clock to "now" (transitions start now)
     const s0 = this.eng.getState(), before = JSON.stringify(s0);
     const r = this.eng.setState(obj);
@@ -429,6 +481,7 @@ export class VirtualWled {
 
   // playlist.cpp handlePlaylist(), called every 100 ms
   _tick() {
+    if (this.rt && Date.now() > this.rt.until) this._exitRealtime();
     if (!this.serving || !this.pl) return;
     const pl = this.pl, now = Date.now();
     if (!((pl.entryDur < Infinity && now - pl.cycled > pl.entryDur) || pl.advance)) return;
@@ -599,7 +652,7 @@ export class VirtualWled {
     if (!c.open) { this.liveClient = null; return; }
     if (c.queued() > 0) return false;                 // only send if the queue is free; try again in 20 ms
     this.eng.render(Date.now());
-    c.send(this.eng.liveFrame());
+    c.send(this.rt ? this._realtimeFrame() : this.eng.liveFrame());
     this.stats.liveFrames++;
   }
 }

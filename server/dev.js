@@ -48,8 +48,18 @@ async function seed() {
     await writeAtomic(f("controllers.json"), JSON.stringify({ controllers: CONTROLLERS.map((c, i) => ({
       id: c.id, name: c.name, host: `${emuHost}:${c.port}`, color: c.color,
       outlet: c.outlet ? { entity_id: c.outlet, offDelaySec: 3, bootWaitSec: 15 } : null, order: i,
+      ddpPort: c.port,        // the virtual controllers take DDP on the UDP port with their HTTP port's number
     })) }, null, 1));
     console.log(`dev: seeded ${CONTROLLERS.length} virtual controllers in ${dataDir}`);
+  } else {
+    // dev data from before shows: give the seeded virtual controllers their DDP port
+    const d = JSON.parse(fs.readFileSync(f("controllers.json"), "utf8"));
+    let n = 0;
+    for (const c of d.controllers || []) {
+      const seedC = CONTROLLERS.find(x => x.id === c.id);
+      if (seedC && c.ddpPort === undefined && c.host === `${emuHost}:${seedC.port}`) { c.ddpPort = seedC.port; n++; }
+    }
+    if (n) { await writeAtomic(f("controllers.json"), JSON.stringify(d, null, 1)); console.log(`dev: set the DDP port of ${n} virtual controllers`); }
   }
   if (!fs.existsSync(f("devices.json"))) {
     await writeAtomic(f("devices.json"), JSON.stringify({ devices: DEVICES.map((d, i) => ({ ...d, order: i })) }, null, 1));

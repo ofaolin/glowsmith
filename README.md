@@ -243,6 +243,33 @@ Scenes, playlists and custom effects you save in the Forge live **on each contro
   sunrise/sunset.
 - **A controller shows "Powered off".** Its Home Assistant outlet is off. Turning the controller on switches the
   outlet on first.
+- **A show plays but the lights don't change.** The frames go to UDP port 4048 on each controller. Check that
+  nothing blocks UDP between Glowsmith and the controllers (Docker's default bridge network is fine), and that
+  *Live data override* isn't on in WLED. Choppy shows are usually Wi-Fi: ESP32s cope far better than
+  ESP8266s, and Ethernet boards (e.g. WT32-ETH01) best.
+- **No sound from the server.** In Docker, give the container the sound card (in `docker-compose.yml`:
+  `devices: ["/dev/snd:/dev/snd"]` and `group_add: [audio]`, or the host's audio group id from
+  `getent group audio`). The image plays MP3s with mpg123; for other formats build it with
+  `--build-arg FFMPEG=1` (adds ffplay) or upload the song as an MP3. Without Docker, install `mpg123` or `ffmpeg`.
+  *Sound & power → Play 5 s of a song* tests it, and a USB sound card is picked with *Sound device*
+  (e.g. `hw:1,0`; `aplay -l` lists them). If the sound comes out late, raise *Sound delay*.
+- **"Couldn't reach Wikimedia Commons" (or the Internet Archive, Openverse).** *Find a song* needs the server to
+  reach them over HTTPS. You can always upload a song file instead.
+- **"Separate the instruments": where it runs.** In Chrome or Edge on a secure page (https through a reverse
+  proxy, or `http://localhost:8080` on the computer Glowsmith runs on) it runs on your computer's graphics chip,
+  about a minute a song. Otherwise (Safari, plain http, no WebGPU) your Glowsmith server does it on its CPU: a few
+  minutes a song, and it needs about 3.5 GB of free memory while it runs (a Raspberry Pi with less can't; use
+  Chrome on a computer). The first time, the server needs the internet to download the model (~300 MB, kept in
+  `DATA_DIR/stems-cache`).
+- **Your Plex.** Settings → Music: the server's address on your network (`http://<ip>:32400`) and your Plex token
+  (in Plex Web, open a song → ⋯ → Get Info → View XML: the address ends with `X-Plex-Token=…`). Glowsmith's server
+  talks to Plex; browsers never see the token. *Test connection* lists your music libraries.
+- **Visitors on the listen page.** It needs to be reachable from their phones: a guest Wi-Fi, or a reverse proxy
+  that opens only `/listen.html`, `/js/listen.js`, `/js/show-sync.js`, `/css/`, `/anvil.svg` and `/api/listen`.
+  Don't open the rest of Glowsmith to the internet: it has no login.
+- **"This sequence is zstd-compressed".** Without Docker, zstd needs Node 22.15 or newer. Or in xLights'
+  preferences, change the FSEQ version to one without zstd (V2 zlib, V2 uncompressed or V1) and save the
+  sequence again.
 - **Health check:** `http://<host>:8080/api/health` answers when the server is up (Docker's health check uses
   it), and `docker logs glowsmith` shows the log (`LOG_LEVEL=debug` for more).
 
@@ -301,8 +328,45 @@ outlet just get WLED's own on/off.
   segments. A layout can span several controllers.
 - **Schedules** — at a time or at sunrise/sunset with an offset, on chosen days, optionally only between two
   dates (e.g. Nov 15 – Jan 10, wrapping the new year). Actions: power on/off (with the outlet), a preset or
-  playlist, brightness, or any WLED state. They run on the server, in `TZ`; sunrise/sunset needs your location
+  playlist, brightness, any WLED state, or play shows / stop the show. They run on the server, in `TZ`; sunrise/sunset needs your location
   (Settings → Location). Missed runs older than 2 minutes are skipped after a restart, and nothing runs twice.
+- **Shows** — music light shows, streamed to the controllers over DDP in time with the song (their outlets are
+  switched on first; WLED goes back to its own effect when the show stops). The page is a playlist: drag shows
+  into order, *Play all* (optionally on repeat), and a player bar at the bottom; each show's song, files and
+  controllers are in its settings (click its name). Two ways to make one, *New show* or *Import from xLights*:
+  - **On a timeline here**: *New show* opens the editor; add the song there (*Song & settings*: find a free
+    one or upload yours), and press **Auto-build**: it finds the
+    song's beats, its drum hits (kick, snare, hi-hats), its sections (intro, verse, chorus…) and its loud and
+    quiet parts, and lays a first draft on every controller in a style you pick (Classic Christmas, Calm, Party,
+    Chase). **Synced** (the default) sequences it like xLights: looks change on the bars, wipes run exactly on
+    the beats, flashes hit the kick and snare, a build-up runs into every drop with a white impact on it;
+    **Relaxed** keeps long looks. **Separate the instruments** (in the editor) splits the song into vocals, drums,
+    bass, guitar, piano and the rest with an AI model (Demucs) running in your browser, on your computer's graphics
+    chip (about a minute a song; the first time, Glowsmith's server downloads the model, ~300 MB), or use tracks
+    you separated elsewhere. Then lights can follow an instrument (one sings with the vocals, its color following
+    the melody), and **Band** builds a show where each set of lights plays its own instrument. Then make it yours:
+    any WLED effect (picked from moving pictures of each one; favorites and saved looks) or a scene you saved
+    in the Forge, with brightness, fades and a beat look (pulse, flash, strobe, color step, or a chase that
+    runs from controller to controller); cues that follow the song's loudness or bass; keyframes that change
+    brightness, speed, intensity or color over a cue; lanes for all controllers or your own groups; box
+    select, copy a chorus to the next one, repeat every N bars. The preview, on strips or on your house
+    drawing, is rendered by WLED's own effect code, the same frames the lights get. *On the lights* plays it
+    from the playhead, and changes reach the lights as you make them.
+  - **In [xLights](https://xlights.org)**: *Import from xLights* and pick the `.fseq` file xLights saves; then add the song and say which
+    controller gets which channels (the same start channels as in xLights; by default every controller back to
+    back). *Test outputs* runs one rainbow across all of them in channel order, to check the order.
+
+  **Sound**: the song plays from the server's own sound output (*Sound & power → From this server*: plug a
+  low-power FM transmitter or speakers into the headphone jack or a USB sound card), or in a browser with
+  *Play the song here*; either way it stays within a few hundredths of a second of the lights. *Sound & power*
+  can also switch a Home Assistant plug (the transmitter, an amp) on with the show, and sets the FM station shown
+  on the **listen page** (`/listen.html`), where visitors can hear the music on their phones. **Schedules** can
+  play a list of shows, on repeat until a set time, and stop them.
+  **Music**: upload your own song, or *Find a song*: hand-picked Christmas recordings that are free to play
+  anywhere (Kevin MacLeod's arrangements, the US Air Force, Army, Navy and Marine bands), searches of Wikimedia
+  Commons and the Internet Archive (only what's surely free: CC0, public domain, CC BY, CC BY-SA), the community
+  (Openverse), or **your own Plex server** (Settings → Music). Free songs' credits are shown on the listen page.
+  See [About music](#about-music) below.
 - **Settings** — controllers (add, reorder, edit, outlet), Home Assistant, location, about.
 
 ### Multiple controllers and several people at once
@@ -319,6 +383,24 @@ Forge writes (scenes, playlists, custom effects, favorites) take a short lock on
 (`/glowsmith.lock`), re-read the latest file and write it back in one upload, so two people saving at once take
 turns instead of undoing each other. A copy of the previous `presets.json` is kept as
 `/glowsmith-presets-backup.json`.
+
+## About music
+
+Not legal advice; this is the US picture, and other countries differ.
+
+- **The transmitter** is its own question: FM transmitters sold for light shows are legal without a license
+  under FCC Part 15 only if they stay very weak (about 200 feet of range). Many sold online are stronger than that.
+- **The song** is the other: playing a recording to the public is a *public performance* of the song, whether it
+  goes over FM or from a speaker. What the hobby does: most home displays (xLights and Light-O-Rama alike) play
+  popular songs the owner bought (sequence vendors sell the sequence; you buy the song), and a free show at home
+  is generally treated as fine. Shows that take donations, charge admission or have sponsors get blanket
+  public-performance licenses from ASCAP and BMI (and SESAC, GMR), or are covered by a venue that has them. The **listen page** is a stream over the internet, which also needs the recording's rights.
+  Videos of your show online get matched and muted by YouTube and others.
+- **Free to play**: songs written before 1931 are in the public domain in the US (most carols: Silent Night,
+  Jingle Bells, Deck the Halls, O Holy Night…), but a *recording* of one belongs to whoever made it. Use a
+  recording its maker gave a CC0 or CC BY / CC BY-SA license (what *Find a free song* searches; keep the credit),
+  or record your own. A "free" cover of a newer song (Jingle Bell Rock, Last Christmas…) isn't free: the
+  uploader couldn't license the song itself.
 
 ## Upgrading from the old name (3.0)
 
