@@ -2,7 +2,7 @@
 import { mountShell, openCoffee } from "./shell.js";
 import { api } from "./api.js";
 import { subscribe } from "./sse.js";
-import { icon, esc, h, toast, fmt, withBusy, confirmDialog, debounce } from "./ui.js";
+import { icon, esc, h, toast, fmt, withBusy, confirmDialog, debounce, infoTip } from "./ui.js";
 import { openControllerDialog } from "./controller-dialog.js";
 import { openDeviceDialog } from "./device-dialog.js";
 import { deviceIcon, statusLabel } from "./device-util.js";
@@ -12,25 +12,24 @@ import { resolve } from "./colorsets/index.js";
 import { THEMES, getTheme, setTheme, isCollapsed, setCollapsed, getAnimatePreviews, setAnimatePreviews } from "./theme.js";
 
 const setupAgain = h("a", { class: "btn btn-subtle", href: "setup.html?step=welcome", "data-setup-again": "" }); setupAgain.innerHTML = `${icon("sparkle")}<span>Run setup again</span>`;
-const main = mountShell({ page: "settings", title: "Settings", subtitle: "Controllers, Home Assistant, your location, color sets and appearance.", actions: [setupAgain] });
+const main = mountShell({ page: "settings", title: "Settings", actions: [setupAgain] });
 const SECTIONS = [["controllers", "Controllers", "controller"], ["ha", "Home Assistant", "hub"], ["devices", "Devices", "bulb"], ["music", "Music", "music"], ["location", "Location", "pin"], ["colorsets", "Color sets", "palette"], ["appearance", "Appearance", "contrast"], ["about", "About", "info"]];
 main.insertAdjacentHTML("beforeend", `
   <div class="settings">
     <nav class="settings-nav" aria-label="Settings sections">${SECTIONS.map(([id, n, ic]) => `<a href="#${id}" data-sec="${id}">${icon(ic)}<span>${n}</span></a>`).join("")}</nav>
     <div class="settings-sections">
       <section class="settings-sec" id="controllers" aria-labelledby="h-ctl">
-        <div class="sec-head"><div><h2 id="h-ctl">Controllers</h2><p class="sec-sub">Every WLED controller Glowsmith manages. Drag to reorder.</p></div>
+        <div class="sec-head"><div><h2 id="h-ctl">Controllers</h2></div>
           <button class="btn btn-primary" type="button" data-add>${icon("plus")}<span>Add controller</span></button></div>
         <div class="list" id="ctl-list" aria-busy="true">${[0, 1].map(() => `<div class="ctl-row"><span></span><span class="sk-block" style="height:28px"></span><div><div class="sk-line" style="width:40%"></div><div class="sk-line" style="width:60%;margin-top:8px"></div></div></div>`).join("")}</div>
       </section>
       <section class="settings-sec" id="ha" aria-labelledby="h-ha">
-        <div class="sec-head"><div><h2 id="h-ha">Home Assistant</h2><p class="sec-sub">Lets Glowsmith switch smart outlets that power your controllers.</p></div></div>
+        <div class="sec-head"><div><h2 id="h-ha">Home Assistant</h2></div></div>
         <form class="card card-pad stack gap-4" id="ha-form" novalidate>
           <div class="form-grid">
             <div class="field"><label class="field-label" for="ha-url">URL</label><input id="ha-url" class="input" type="url" placeholder="http://homeassistant.local:8123" autocomplete="off" spellcheck="false"></div>
-            <div class="field"><label class="field-label" for="ha-token">Long-lived access token</label>
-              <input id="ha-token" class="input" type="password" autocomplete="new-password" spellcheck="false">
-              <div class="field-hint" id="ha-token-hint">Create one in Home Assistant: your profile → Security → Long-lived access tokens.</div></div>
+            <div class="field"><span class="field-label"><label for="ha-token">Long-lived access token</label>${infoTip("In Home Assistant: your profile → Security → Long-lived access tokens.", { label: "Where to get one" })}</span>
+              <input id="ha-token" class="input" type="password" autocomplete="new-password" spellcheck="false"></div>
           </div>
           <div id="ha-result" aria-live="polite"></div>
           <div class="row wrap"><button class="btn btn-primary" type="submit" data-ha-save>Save</button><button class="btn" type="button" data-ha-test>${icon("refresh")}<span>Test connection</span></button>
@@ -38,19 +37,17 @@ main.insertAdjacentHTML("beforeend", `
         </form>
       </section>
       <section class="settings-sec" id="devices" aria-labelledby="h-dev">
-        <div class="sec-head"><div><h2 id="h-dev">Home Assistant devices</h2><p class="sec-sub">Lights, plugs, toggles and fans switched through Home Assistant. They show on the dashboard and in schedules.</p></div>
+        <div class="sec-head"><div><h2 id="h-dev">Home Assistant devices</h2></div>
           <button class="btn btn-primary" type="button" data-add-dev>${icon("plus")}<span>Add device</span></button></div>
         <div class="list" id="dev-list" aria-busy="true"><div class="ctl-row"><span></span><span class="sk-block" style="height:12px"></span><div><div class="sk-line" style="width:40%"></div><div class="sk-line" style="width:60%;margin-top:8px"></div></div></div></div>
       </section>
       <section class="settings-sec" id="music" aria-labelledby="h-music">
-        <div class="sec-head"><div><h2 id="h-music">Music</h2><p class="sec-sub">Connect your Plex Media Server to pick songs you own for your shows (Shows → a show → Find a song → Your Plex).</p></div></div>
+        <div class="sec-head"><div><h2 id="h-music">Music</h2><p class="sec-sub">Your Plex server, for picking songs for shows.</p></div></div>
         <form class="card card-pad stack gap-4" id="plex-form" novalidate>
           <div class="form-grid">
-            <div class="field"><label class="field-label" for="plex-url">Plex server URL</label><input id="plex-url" class="input" type="url" placeholder="http://192.168.1.20:32400" autocomplete="off" spellcheck="false">
-              <div class="field-hint">Its address on your network, port 32400. Glowsmith's server talks to it; browsers don't.</div></div>
-            <div class="field"><label class="field-label" for="plex-token">Plex token</label>
-              <input id="plex-token" class="input" type="password" autocomplete="new-password" spellcheck="false">
-              <div class="field-hint" id="plex-token-hint">In Plex Web, open any song → ⋯ → Get Info → View XML: the address ends with <code>X-Plex-Token=…</code>; copy what follows.</div></div>
+            <div class="field"><label class="field-label" for="plex-url">Plex server URL</label><input id="plex-url" class="input" type="url" placeholder="http://192.168.1.20:32400" autocomplete="off" spellcheck="false"></div>
+            <div class="field"><span class="field-label"><label for="plex-token">Plex token</label>${infoTip("In Plex Web: any song → ⋯ → Get Info → View XML. Copy what follows X-Plex-Token= in the address.", { label: "Where to get it" })}</span>
+              <input id="plex-token" class="input" type="password" autocomplete="new-password" spellcheck="false"></div>
           </div>
           <div id="plex-result" aria-live="polite"></div>
           <div class="row wrap"><button class="btn btn-primary" type="submit" data-plex-save>Save</button><button class="btn" type="button" data-plex-test>${icon("refresh")}<span>Test connection</span></button>
@@ -59,7 +56,7 @@ main.insertAdjacentHTML("beforeend", `
         </form>
       </section>
       <section class="settings-sec" id="location" aria-labelledby="h-loc">
-        <div class="sec-head"><div><h2 id="h-loc">Location</h2><p class="sec-sub">Used for sunrise and sunset schedules. Stays on your server.</p></div></div>
+        <div class="sec-head"><div><h2 id="h-loc">Location</h2><p class="sec-sub">For sunrise and sunset schedules.</p></div></div>
         <form class="card card-pad stack gap-4" id="loc-form" novalidate>
           <div class="form-grid">
             <div class="field"><label class="field-label" for="lat">Latitude</label><input id="lat" class="input" inputmode="decimal" placeholder="40.7608"></div>
@@ -72,7 +69,7 @@ main.insertAdjacentHTML("beforeend", `
         </form>
       </section>
       <section class="settings-sec" id="colorsets" aria-labelledby="h-cs">
-        <div class="sec-head"><div><h2 id="h-cs">Color sets</h2><p class="sec-sub">The holidays and teams whose colors the Forge's pattern builder offers. Changes save right away.</p></div>
+        <div class="sec-head"><div><h2 id="h-cs">Color sets</h2><p class="sec-sub">Offered in the Forge's pattern builder.</p></div>
           <span class="small dim" id="cs-state" aria-live="polite"></span></div>
         <div class="tabs" role="tablist" aria-label="Color sets">
           <button class="tab" role="tab" id="cs-tab-h" aria-controls="cs-holidays" aria-selected="true" data-cstab="holidays">${icon("calendar")}<span>Holidays</span> <span class="badge" id="cs-nh"></span></button>
@@ -82,7 +79,7 @@ main.insertAdjacentHTML("beforeend", `
         <div class="card card-pad cs-panel" id="cs-teams" role="tabpanel" aria-labelledby="cs-tab-t" hidden></div>
       </section>
       <section class="settings-sec" id="appearance" aria-labelledby="h-app">
-        <div class="sec-head"><div><h2 id="h-app">Appearance</h2><p class="sec-sub">How Glowsmith looks in this browser. LED strips and layouts stay on dark in every theme, so the lights read true.</p></div></div>
+        <div class="sec-head"><div><h2 id="h-app">Appearance</h2></div></div>
         <div class="card card-pad stack gap-4">
           <div class="theme-grid" role="radiogroup" aria-labelledby="h-app-theme"><span class="sr-only" id="h-app-theme">Theme</span>
             ${THEMES.map(t => `<label class="theme-card">
@@ -97,9 +94,9 @@ main.insertAdjacentHTML("beforeend", `
               <span class="theme-check">${icon("check")}</span>
             </label>`).join("")}
           </div>
-          <div class="form-row"><div class="form-row-text"><label class="form-row-title" for="sb-compact">Compact sidebar</label><div class="form-row-sub">Show the sidebar as a rail of icons. <kbd>Ctrl</kbd> + <kbd>\\</kbd> switches it on any page.</div></div>
+          <div class="form-row"><div class="form-row-text"><label class="form-row-title" for="sb-compact">Compact sidebar</label><div class="form-row-sub"><kbd>Ctrl</kbd> + <kbd>\\</kbd> on any page</div></div>
             <input type="checkbox" class="switch" role="switch" id="sb-compact"></div>
-          <div class="form-row"><div class="form-row-text"><label class="form-row-title" for="anim-prev">Animate effect previews</label><div class="form-row-sub">Play effects in the Forge's drawing and in the effect picker, the way they run on the lights. Turn off to save battery on phones and tablets.</div></div>
+          <div class="form-row"><div class="form-row-text"><label class="form-row-title" for="anim-prev">Animate effect previews</label><div class="form-row-sub">Turn off to save battery</div></div>
             <input type="checkbox" class="switch" role="switch" id="anim-prev"></div>
         </div>
       </section>
@@ -109,7 +106,7 @@ main.insertAdjacentHTML("beforeend", `
           <img class="about-logo" src="icon.svg" alt="" width="64" height="64">
           <div class="grow stack gap-2">
             <div><b>Glowsmith</b> <span class="dim">for WLED</span> <span class="badge badge-outline" id="ver">…</span></div>
-            <p class="small dim">Scenes, schedules and layouts for every WLED controller in the house. Effects previews use WLED's own effect code (EUPL-1.2); Glowsmith is MIT licensed.</p>
+            <p class="small dim">Effect previews use WLED's own code (EUPL-1.2). Glowsmith is MIT licensed.</p>
             <dl class="kv" id="about-kv"></dl>
             <div class="row wrap small"><a href="https://github.com/ofaolin/glowsmith" target="_blank" rel="noopener">${icon("github")} Source code ${icon("external")}</a><span class="faint">·</span>
               <button class="btn btn-xs btn-subtle" type="button" data-coffee>${icon("coffee")} Buy me a coffee</button><span class="faint">·</span>
@@ -172,7 +169,7 @@ function renderControllers() {
   const box = $("#ctl-list"); box.setAttribute("aria-busy", "false");
   if (!controllers.length) {
     box.outerHTML = `<div id="ctl-list" class="empty compact"><div class="empty-art">${icon("controller", { size: 64 })}</div><div class="empty-title">No controllers yet</div>
-      <p class="empty-text">Add your WLED controllers to manage them here.</p><div class="empty-actions"><button class="btn btn-primary" type="button" data-add>${icon("search")}<span>Find controllers</span></button></div></div>`;
+      <div class="empty-actions"><button class="btn btn-primary" type="button" data-add>${icon("search")}<span>Find controllers</span></button></div></div>`;
     $("#ctl-list [data-add]").onclick = add;
     return;
   }
@@ -210,7 +207,7 @@ $("#ctl-list").addEventListener("click", async e => {
     api.controllers.status(c.id).then(s => { statuses[c.id] = s; renderControllers(); }).catch(() => {});
   }
   if (e.target.closest("[data-del]")) {
-    if (!(await confirmDialog({ title: `Remove ${c.name}?`, message: "Glowsmith stops managing it. The controller itself, its presets and settings are not changed. Schedules that use it will skip it.", confirmLabel: "Remove", danger: true }))) return;
+    if (!(await confirmDialog({ title: `Remove ${c.name}?`, message: "The controller itself isn't changed. Schedules skip it.", confirmLabel: "Remove", danger: true }))) return;
     try { await api.controllers.remove(c.id); toast(`Removed ${c.name}`); loadControllers(); } catch (err) { toast(err.message, { kind: "error" }); }
   }
 });
@@ -256,7 +253,7 @@ function renderDevices() {
     const ha = settings?.ha?.url && settings?.ha?.tokenSet;
     box.className = "empty compact card";
     box.innerHTML = `<div class="empty-art">${icon("bulb", { size: 48 })}</div><div class="empty-title">No devices yet</div>
-      <p class="empty-text">${ha ? "Add Govee or Hue lights, smart strips, plugs and fans from Home Assistant." : "Connect Home Assistant above, then add its lights, plugs and fans here."}</p>
+      <p class="empty-text">${ha ? "Lights, plugs and fans from Home Assistant." : "Connect Home Assistant first."}</p>
       ${ha ? `<div class="empty-actions"><button class="btn btn-primary" type="button" data-add-dev>${icon("plus")}<span>Add device</span></button></div>` : ""}`;
     return;
   }
@@ -292,7 +289,7 @@ main.querySelector("#devices").addEventListener("click", async e => {
   if (e.target.closest("[data-del]")) {
     const used = schedules.filter(s => s.devices?.includes(d.id));
     const names = used.slice(0, 3).map(s => `“${s.name}”`).join(", ") + (used.length > 3 ? ` and ${used.length - 3} more` : "");
-    const message = "It leaves the dashboard. Nothing changes in Home Assistant." + (used.length ? ` It's also taken out of ${fmt.plural(used.length, "schedule")}: ${names}.` : "");
+    const message = "Nothing changes in Home Assistant." + (used.length ? ` It's taken out of ${fmt.plural(used.length, "schedule")}: ${names}.` : "");
     if (!(await confirmDialog({ title: `Remove ${d.name}?`, message, confirmLabel: "Remove", danger: true }))) return;
     try { await api.devices.remove(d.id); toast(`Removed ${d.name}`); loadDevices(); } catch (err) { toast(err.message, { kind: "error" }); }
   }
@@ -333,7 +330,6 @@ async function loadSettings() {
 function renderHaState() {
   const t = settings?.ha?.tokenSet;
   $("#ha-token").placeholder = t ? "•••••••• saved (type to replace)" : "Paste the token";
-  $("#ha-token-hint").textContent = t ? "A token is saved on the server. It's never sent back to the browser." : "Create one in Home Assistant: your profile → Security → Long-lived access tokens.";
   $("#ha-state").innerHTML = !settings?.ha?.url ? "Not connected" : settings.ha.ok === false ? `<span class="bad">Last check failed</span>` : settings.ha.ok ? `<span class="good">Connected</span>` : "";
 }
 $("#ha-form").addEventListener("submit", async e => {
@@ -406,7 +402,7 @@ async function testPlex() {
 }
 $("[data-plex-test]").onclick = testPlex;
 $("[data-plex-off]").onclick = ev => withBusy(ev.currentTarget, (async () => {
-  if (!await confirmDialog({ title: "Disconnect Plex?", message: "Songs you already added to shows stay. The token is deleted from this server.", confirmLabel: "Disconnect" })) return;
+  if (!await confirmDialog({ title: "Disconnect Plex?", message: "Songs already in shows stay.", confirmLabel: "Disconnect" })) return;
   try { settings = await api.settings.put({ music: { plex: null } }); $("#plex-url").value = ""; plexOk = null; renderPlexState(); $("#plex-result").innerHTML = ""; toast("Plex disconnected"); }
   catch (e) { toast(e.message, { kind: "error" }); }
 })());
@@ -419,7 +415,7 @@ function readLoc() {
 }
 function renderSun() {
   const loc = readLoc(), box = $("#sun-today");
-  if (!loc) { box.innerHTML = `<div class="callout">${icon("info")}<div>No location set: schedules that follow sunrise or sunset won't run.</div></div>`; return; }
+  if (!loc) { box.innerHTML = `<div class="callout">${icon("info")}<div>No location set: sunrise and sunset schedules won't run.</div></div>`; return; }
   const d = new Date(), t = sunTimes(d.getFullYear(), d.getMonth() + 1, d.getDate(), loc.lat, loc.lon);
   box.innerHTML = `<div class="sun-today">
     <div class="sun-box">${icon("sunrise", { size: 32 })}<div><span>Sunrise today</span><b>${t.sunrise ? esc(fmt.time(t.sunrise)) : "—"}</b></div></div>
@@ -439,7 +435,7 @@ $("[data-clear]").onclick = () => { $("#lat").value = ""; $("#lon").value = ""; 
 $("[data-geo]").onclick = e => {
   const b = e.currentTarget;
   if (!navigator.geolocation) return toast("This browser can't share its location", { kind: "error" });
-  if (!isSecureContext) return toast("Browsers only share location over https or localhost. Type the coordinates instead (find them on a map app).", { kind: "warn", timeout: 9000 });
+  if (!isSecureContext) return toast("Location needs https or localhost. Type the coordinates instead.", { kind: "warn", timeout: 9000 });
   b.setAttribute("aria-busy", "true"); b.disabled = true;
   navigator.geolocation.getCurrentPosition(p => {
     b.removeAttribute("aria-busy"); b.disabled = false;

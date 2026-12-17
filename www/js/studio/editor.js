@@ -382,8 +382,7 @@ function renderEditor() {
   const sel = edSel();
   const a = document.activeElement, fkey = a && box.contains(a) ? a.dataset?.fkey : null;
   if (!sel.length) {
-    box.innerHTML = `<div class="ed-empty"><span class="px-label">Layer</span><p>Select a layer to choose its lights and how it looks.</p>
-      <p class="muted">Or select bulbs on the drawing and paint them, or make a layer from them.</p></div>`;
+    box.innerHTML = `<div class="ed-empty"><span class="px-label">Layer</span><p>Select a layer, or some bulbs on the drawing.</p></div>`;
     return;
   }
   const f = sel[0], multi = sel.length > 1, kinds = new Set(sel.map(kindOf)), kind = kinds.size === 1 ? kindOf(f) : null;
@@ -502,7 +501,7 @@ function effectHtml(sel, { colors = true, spacing = true, title = "" } = {}) {
 function explain(s) {
   if (!s.spc) return "";
   const per = s.grp + s.spc;
-  return `Lights <b>${s.grp} LED${s.grp > 1 ? "s" : ""} out of every ${per}</b>, starting with the first LED of each piece it covers.`;
+  return `Lights <b>${s.grp} LED${s.grp > 1 ? "s" : ""} out of every ${per}</b>.`;
 }
 function refreshExplain() { const f = edSel()[0]; if (f) document.querySelectorAll("#editor .explain").forEach(x => x.innerHTML = explain(f)); }
 function optionsHtml(sel, kind) {
@@ -519,7 +518,7 @@ function paintHtml(sel) {
   const f = sel[0], n = Object.keys(f.paint || {}).length, tool = window.studioStage?.tool;
   const used = paintColors(f).slice(0, 12), favs = store.favColors || [];
   const brush = "#" + ED.brush;
-  return `<p class="muted ed-note">Click or drag over bulbs on the drawing to paint them. Bulbs you don't paint show the layers below.</p>
+  return `<p class="muted ed-note">Click or drag over bulbs to paint them.</p>
     <div class="segmented ed-tools" role="group" aria-label="Paint tool">
       <button type="button" data-tool="paint" aria-pressed="${tool !== "erase"}">${ICO.brush} Paint</button>
       <button type="button" data-tool="erase" aria-pressed="${tool === "erase"}">${ICO.eraser} Erase</button>
@@ -537,7 +536,7 @@ function paintHtml(sel) {
 function customHtml(sel) {
   const f = sel[0], lib = typeof EFFECTS_LIB !== "undefined" ? EFFECTS_LIB || [] : [], cur = f.custom?.effectId;
   const dots = e => (e.colors || []).filter(c => c && c !== "off").slice(0, 6).map(c => `<i style="background:${esc(c)}"></i>`).join("");
-  return `<p class="muted ed-note">Your own frame-by-frame animations, saved in Glowsmith. It plays in every block along this layer's lights.</p>
+  return `<p class="muted ed-note">Your frame-by-frame animations.</p>
     <div class="ed-efflist" role="listbox" aria-label="Custom effects">${lib.length ? lib.map(e => `<button type="button" class="ed-eff${e.id === cur ? " sel" : ""}" data-eff="${esc(e.id)}" role="option" aria-selected="${e.id === cur}"><span class="dcols">${dots(e)}</span><span class="nm">${esc(e.name || "Untitled")}</span><span class="muted">${e.block || ""}${e.block ? " LEDs" : ""}</span></button>`).join("")
       : `<p class="muted">No custom effects yet.</p>`}</div>
     ${cur && !lib.some(e => e.id === cur) ? `<p class="cnote">The effect this layer used was deleted. Pick another one.</p>` : ""}
@@ -739,7 +738,7 @@ function renderTargetDlg() {
       <div class="tchips">${leds ? leds.ranges.map((r, i) => `<span class="tchip big">LEDs ${esc(fmtRanges([r]))}<button type="button" class="tx" data-tgrm="${i}" aria-label="Remove">×</button></span>`).join("") : `<span class="muted">None</span>`}</div>
       <div class="ed-ledadd"><input type="text" id="tg-led" placeholder="e.g. 0-49, 60, 100-120" inputmode="numeric" aria-label="LED ranges"><button type="button" class="mini" data-tgadd="1">Add</button></div>
     </section>
-    <p class="muted tg-sum">${tg.parts.length ? `<b>${n}</b> LED${n === 1 ? "" : "s"}.` : "Every LED."} Sections and runs stay linked: change them in Layouts and the layer follows.</p>`;
+    <p class="muted tg-sum">${tg.parts.length ? `<b>${n}</b> LED${n === 1 ? "" : "s"}.` : "Every LED."}</p>`;
 }
 $("#tgtbody").addEventListener("change", e => {
   const c = e.target.closest("[data-tk]"); if (!c) return;

@@ -31,7 +31,7 @@ export function openControllerDialog({ controller = null, onSaved, host: preHost
             <input id="cd-host" name="host" class="input" placeholder="192.168.1.50 or wled-roof.local" autocomplete="off" autocapitalize="off" spellcheck="false" value="${esc(c.host)}" required>
             <button class="btn" type="button" data-probe>Check</button>
           </div>
-          <div class="field-hint">The controller's IP address or hostname (add <code>:port</code> if it isn't 80). A DHCP reservation keeps it from changing.</div>
+          <div class="field-hint">IP address or hostname, with <code>:port</code> if not 80</div>
           <div data-probe-result></div>
         </div>
         <div class="field">
@@ -44,13 +44,12 @@ export function openControllerDialog({ controller = null, onSaved, host: preHost
             ${COLORS.map(col => `<button type="button" class="color-dot" role="radio" data-color="${col}" style="background:${col}" aria-label="${col}" aria-checked="${col === c.color}" aria-pressed="${col === c.color}"></button>`).join("")}
             <label class="color-dot" style="display:grid;place-items:center;background:var(--panel-2);color:var(--dim)" title="Custom color">${icon("palette")}<input type="color" class="sr-only" data-custom value="${esc(c.color)}" aria-label="Custom color"></label>
           </div>
-          <div class="field-hint">Used for this controller in lists and layouts.</div>
         </div>
       </section>
       <section class="stack gap-3" data-outlet-sec>
         <div class="form-row" style="min-height:0">
           <div class="form-row-text"><div class="form-row-title">Smart outlet</div>
-            <div class="form-row-sub">A Home Assistant switch that powers this controller. Glowsmith turns it on before using the lights and off after.</div></div>
+            <div class="form-row-sub">Switched on before the lights are used, off after</div></div>
           <input type="checkbox" class="switch" role="switch" data-outlet-on aria-label="Use a smart outlet" ${c.outlet ? "checked" : ""}>
         </div>
         <div class="stack gap-3" data-outlet-fields ${c.outlet ? "" : "hidden"}>
@@ -62,10 +61,10 @@ export function openControllerDialog({ controller = null, onSaved, host: preHost
           <div class="form-grid">
             <div class="field"><label class="field-label" for="cd-boot">Boot wait</label>
               <div class="input-group"><input id="cd-boot" type="number" class="input" min="5" max="180" value="${c.outlet?.bootWaitSec ?? 30}"><span class="input-addon">s</span></div>
-              <div class="field-hint">How long it may take to start.</div></div>
+</div>
             <div class="field"><label class="field-label" for="cd-off">Off delay</label>
               <div class="input-group"><input id="cd-off" type="number" class="input" min="0" max="120" value="${c.outlet?.offDelaySec ?? 5}"><span class="input-addon">s</span></div>
-              <div class="field-hint">Fade-out time before the outlet switches off.</div></div>
+</div>
           </div>
         </div>
       </section>
@@ -156,7 +155,7 @@ export function openControllerDialog({ controller = null, onSaved, host: preHost
         sel.innerHTML = `<option value="">Choose a switch…</option>` + entities.map(e => `<option value="${esc(e.entity_id)}"${e.entity_id === cur ? " selected" : ""}>${esc(e.name || e.entity_id)} · ${esc(e.entity_id)} (${esc(e.state)})</option>`).join("")
           + (cur && !entities.some(e => e.entity_id === cur) ? `<option value="${esc(cur)}" selected>${esc(cur)} (not found)</option>` : "");
         sel.disabled = false;
-        $("[data-entity-hint]").textContent = "Switches, lights and input booleans from Home Assistant.";
+        $("[data-entity-hint]").textContent = "";
       } catch (e) {
         sel.innerHTML = `<option value="${esc(c.outlet?.entity_id || "")}">${esc(c.outlet?.entity_id || "Couldn't load entities")}</option>`;
         $("[data-entity-hint]").innerHTML = `<span class="bad">Couldn't load entities: ${esc(e.message)}</span>`;
@@ -177,7 +176,7 @@ export function openControllerDialog({ controller = null, onSaved, host: preHost
     nameIn.removeAttribute("aria-invalid");
     let outlet = null;
     if (outletOn.checked) {
-      if (!sel.value) { err.textContent = "Choose the outlet's Home Assistant entity, or turn Smart outlet off."; err.hidden = false; sel.focus(); return; }
+      if (!sel.value) { err.textContent = "Choose the outlet's entity, or turn Smart outlet off."; err.hidden = false; sel.focus(); return; }
       outlet = { entity_id: sel.value, bootWaitSec: +$("#cd-boot").value || 30, offDelaySec: +$("#cd-off").value || 0 };
     }
     await withBusy(e.currentTarget, async () => {

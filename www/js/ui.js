@@ -4,6 +4,7 @@
 //   icon(name, { size = 16, label, cls }) → "<svg …>" string (crisp 16×16 pixel art, currentColor)
 //   iconEl(name, opts) → SVGElement
 //   ICON_NAMES → string[]
+//   infoTip(text, { label, pos }) → "<span …>" a small (i) with a tooltip, for a note that matters but isn't needed to act
 //   toast(msg, { kind = "info"|"success"|"error"|"warn", timeout, action: { label, onClick } }) → { close }
 //   confirmDialog({ title, message, confirmLabel, cancelLabel, danger }) → Promise<boolean>
 //   promptDialog({ title, message, label, value, placeholder, confirmLabel }) → Promise<string|null>
@@ -1315,6 +1316,10 @@ export function icon(name, { size = 16, label, cls = "" } = {}) {
   if (!body) { body = rects(bits); svgCache.set(name, body); }
   const a11y = label ? `role="img" aria-label="${esc(label)}"` : `aria-hidden="true" focusable="false"`;
   return `<svg class="icon ${cls}" ${a11y} width="${size}" height="${size}" viewBox="0 0 16 16" fill="currentColor" shape-rendering="crispEdges">${body}</svg>`;
+}
+/** a small (i) with a tooltip: one concise note that's important but not needed to act. Keyboard-focusable; read out via its label. */
+export function infoTip(text, { label = "About this", pos = "" } = {}) {
+  return `<span class="info-tip" tabindex="0" role="img" aria-label="${esc(label)}: ${esc(text)}" data-tip="${esc(text)}" data-tip-wrap${pos ? ` data-tip-pos="${esc(pos)}"` : ""}>${icon("info", { size: 12 })}</span>`;
 }
 export function iconEl(name, opts) { const t = document.createElement("template"); t.innerHTML = icon(name, opts); return t.content.firstElementChild; }
 

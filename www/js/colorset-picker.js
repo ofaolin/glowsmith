@@ -153,7 +153,7 @@ export function teamPicker(root, { selected = [], onChange } = {}) {
     $("[data-mine-n]").textContent = sel.length ? String(sel.length) : "";
     box.innerHTML = sel.length ? sel.map(id => { const t = teamById.get(id); return `<span class="csp-team-pill" data-id="${esc(id)}">${ledStrip(ledColors(t), 4)}<span class="truncate">${esc(t.full)}</span>
         <button type="button" class="csp-x" data-remove="${esc(id)}" aria-label="Remove ${esc(t.full)}">${icon("x")}</button></span>`; }).join("")
-      : `<p class="csp-hint">No teams yet. Search below, or pick a league, and tap a team to add its colors.</p>`;
+      : `<p class="csp-hint">No teams yet. Search or pick a league below.</p>`;
   }
   const card = t => `<button type="button" class="csp-team" data-id="${esc(t.id)}" aria-pressed="${sel.includes(t.id)}">
       <span class="csp-jersey" aria-hidden="true">${ledColors(t).slice(0, 4).map(c => `<i style="--c:${esc(c)}"></i>`).join("")}</span>

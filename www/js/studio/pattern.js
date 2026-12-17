@@ -102,12 +102,12 @@ function renderSetList() {
 function renderSetsHint() {
   const el = $("#psethint"); if (!el) return;
   const kinds = new Set(edSel().map(kindOf)), k = kinds.size === 1 ? [...kinds][0] : "mixed";
-  el.textContent = setGroup === WLED_PALS ? "Pick a palette: the effect draws its colors from it. The ones marked “yours” are made from the layer's colors."
-    : { pattern: "Pick a set: the pattern is redrawn with its colors, using the Quick fill numbers.",
-        effect: "Pick a set: its colors go into the effect's color slots. They stay with the layer, so other effects you try use them too.",
-        paint: "Pick a set: painted bulbs take its colors, and it becomes your quick paint colors.",
-        custom: "Pick a set: the custom effect editor opens with its colors, ready to save.",
-        mixed: "Pick a set: each selected layer uses its colors in its own way." }[k];
+  el.textContent = setGroup === WLED_PALS ? "The effect draws its colors from the palette. “Yours” are made from the layer's colors."
+    : { pattern: "Redraws the pattern with these colors.",
+        effect: "Sets the effect's colors.",
+        paint: "Recolors painted bulbs.",
+        custom: "Opens the custom effect editor with these colors.",
+        mixed: "Each selected layer uses these colors its own way." }[k];
 }
 function pickGroup(e) {
   const b = e.target.closest("[data-g]"); if (!b) return;

@@ -377,6 +377,17 @@ dialog.dialog.sheet[open] { animation: sheet-in var(--t) var(--ease); }
   [data-tip][data-tip-wrap]:hover::after, [data-tip][data-tip-wrap]:focus-visible::after { white-space: normal; width: max-content; max-width: 260px; text-align: left; }
 }
 @keyframes tip-in { from { opacity: 0; } }
+/* infoTip(): a small (i) next to a label */
+.info-tip { display: inline-flex; align-items: center; justify-content: center; vertical-align: middle; margin-inline: 4px; padding: 2px; border-radius: 50%; color: var(--dim); opacity: .85; cursor: help; text-transform: none; letter-spacing: normal; font-weight: 400; }
+.info-tip:hover, .info-tip:focus-visible { opacity: 1; }
+/* touch screens have no hover: a tap (focus) shows an info tip */
+@media (hover: none) {
+  .info-tip:focus::after {
+    content: attr(data-tip); position: absolute; z-index: 60; right: 0; bottom: calc(100% + 8px); width: max-content; max-width: min(260px, 80vw);
+    padding: 6px 9px; border-radius: var(--r-sm); background: var(--surface-tip); border: 1px solid var(--line-strong);
+    color: var(--tip-fg); font: 500 var(--fs-xs)/1.35 var(--font); white-space: normal; text-align: left; pointer-events: none; box-shadow: 0 4px 16px #0009;
+  }
+}
 
 /* ============================ forms ============================ */
 .field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }

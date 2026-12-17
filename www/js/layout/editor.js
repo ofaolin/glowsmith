@@ -155,7 +155,7 @@ async function openLayout(id) {
   const d = readDraft(id);
   if (d && JSON.stringify(M.normalizeLayout(d.layout)) !== JSON.stringify(layout)) {
     if (d.base === S.base) { layout = M.normalizeLayout(d.layout); toast("Restored changes that weren't saved yet", { kind: "info" }); setTimeout(() => scheduleSave(), 50); }
-    else showBanner("draft", `You have unsaved changes from ${new Date(d.at).toLocaleString()} for this layout, but it was changed elsewhere since.`, [
+    else showBanner("draft", `Unsaved changes from ${new Date(d.at).toLocaleString()}, but this layout was changed elsewhere since.`, [
       ["Restore my changes", () => { commit(M.normalizeLayout({ ...d.layout, id })); hideBanner(); }],
       ["Discard", () => { clearDraft(id); hideBanner(); }],
     ]);
@@ -205,7 +205,7 @@ async function layoutAction(act) {
     const a = h("a", { href: URL.createObjectURL(new Blob([JSON.stringify(L, null, 1)], { type: "application/json" })), download: `${L.name.replace(/[^\w-]+/g, "-")}.layout.json` });
     a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   } else if (act === "delete") {
-    if (!(await confirmDialog({ title: `Delete “${L.name}”?`, message: "The drawing, its runs and sections are removed for everyone. This can't be undone.", confirmLabel: "Delete layout", danger: true }))) return;
+    if (!(await confirmDialog({ title: `Delete “${L.name}”?`, message: "Its runs and sections go too, for everyone. This can't be undone.", confirmLabel: "Delete layout", danger: true }))) return;
     try {
       clearTimeout(saveTimer); isDirty = false;
       await api(`/api/layouts/${encodeURIComponent(L.id)}`, { method: "DELETE" });
@@ -284,7 +284,7 @@ function setSave(state, text) {
   const el = $("#saveState");
   el.dataset.state = state;
   el.querySelector("span").textContent = text || { idle: "", saved: "Saved", dirty: "Unsaved changes", saving: "Saving…", error: "Not saved", conflict: "Conflict" }[state];
-  el.title = state === "error" ? "Your changes are kept in this browser and saved when the server is reachable again." : "";
+  el.title = state === "error" ? "Kept in this browser until the server is back." : "";
 }
 function writeDraft() {
   const L = S.layout; if (!L || !isDirty) return;
@@ -340,22 +340,22 @@ function newRun(props) {
 
 // ------------------------------------------------------------ tools
 const TOOLS = [
-  { id: "select", key: "v", name: "Select & move", hint: "Click a run to select it, drag to move it. Drag points to reshape; double-click an edge to add a point." },
+  { id: "select", key: "v", name: "Select & move", hint: "Drag to move. Drag points to reshape; double-click an edge to add one." },
   { id: "hand", key: "h", name: "Pan", hint: "Drag to pan. Scroll or pinch to zoom." },
   "|",
-  { id: "path", key: "p", name: "Draw path", hint: "Click to add points, drag to draw freehand. Click the first point to close; <kbd>Enter</kbd> or double-click to finish. <kbd>Shift</kbd> snaps angles." },
+  { id: "path", key: "p", name: "Draw path", hint: "Click to add points or drag freehand. <kbd>Enter</kbd> or double-click finishes. <kbd>Shift</kbd> snaps angles." },
   { id: "line", key: "l", name: "Straight line", hint: "Drag to draw a line. <kbd>Shift</kbd> snaps to 15°." },
   { id: "rect", key: "r", name: "Rectangle", hint: "Drag a box for a window or door frame. <kbd>Shift</kbd> for a square." },
   { id: "arch", key: "a", name: "Arch", hint: "Drag a box for an arch (open at the bottom)." },
   { id: "circle", key: "c", name: "Circle / ellipse", hint: "Drag a box for an ellipse. <kbd>Shift</kbd> for a circle." },
-  { id: "polygon", key: "g", name: "Polygon", hint: "Drag to size a regular polygon. Sides are set in the Runs panel afterwards." },
+  { id: "polygon", key: "g", name: "Polygon", hint: "Drag to size a polygon. Set its sides in the Runs panel." },
   { id: "matrix", key: "m", name: "Matrix / panel", hint: "Drag a box for an LED matrix (16×16 by default)." },
-  { id: "bulbs", key: "b", name: "Place bulbs", hint: "Click to place bulbs one by one (in LED order). Adds to the selected placed-bulb run." },
+  { id: "bulbs", key: "b", name: "Place bulbs", hint: "Click to place bulbs in LED order." },
   { id: "trace", key: "t", name: "Trace roofline", hint: "" },
   "|",
-  { id: "skip", key: "x", name: "Hide bulbs", hint: "Click bulbs to hide/show them (e.g. LEDs hidden in a gutter). Drag to paint." },
+  { id: "skip", key: "x", name: "Hide bulbs", hint: "Click or drag over bulbs to hide or show them." },
   { id: "lasso", key: "s", name: "Select bulbs for sections", hint: "Drag a lasso around bulbs. <kbd>Shift</kbd> adds, <kbd>Alt</kbd> removes, click toggles one." },
-  { id: "identify", key: "i", name: "Identify on the lights", hint: "Click a bulb to light that single LED on the real controller. Leave this tool to restore." },
+  { id: "identify", key: "i", name: "Identify on the lights", hint: "Click a bulb to light it on the real controller." },
 ];
 function renderTools() {
   const box = $("#tools");
@@ -900,7 +900,7 @@ let traceImg = null;            // { src, img, pw, ph } the photo's pixels at pr
 function canTrace() {
   if (!S.layout) return false;
   if (S.layout.background) return true;
-  toast("Import a photo of your house first — Trace roofline finds the roof edges on it.", { action: { label: "Import photo", onClick: () => $("#photoInput").click() } });
+  toast("Import a photo of your house first.", { action: { label: "Import photo", onClick: () => $("#photoInput").click() } });
   return false;
 }
 function beginTrace() {
@@ -1442,7 +1442,7 @@ function renderEmpty() {
   e.innerHTML = "";
   const card = h("div", { class: "lp-empty-card" });
   card.innerHTML = `<div class="lp-hero" aria-hidden="true">${["#ff5a5a", "#ffb84d", "#ffe26a", "#5cf08d", "#4fd1ff", "#6a8bff", "#c46bff"].map(c => `<i style="--c:${c}"></i>`).join("")}</div>
-    <h2>Draw your lights</h2><p>Trace a roofline, a tree, a window or a matrix, place the bulbs, and map them to your controllers.</p>`;
+    <h2>Draw your lights</h2><p>Pick a starting shape.</p>`;
   const grid = h("div", { class: "lp-templates" });
   for (const t of [...TEMPLATES, BLANK]) {
     const b = h("button", { class: "lp-tpl", type: "button", html: `${templateSvg(t)}<b>${esc(t.name)}</b><span>${esc(t.hint)}</span>` });
@@ -1493,7 +1493,7 @@ function renderRunList() {
   box.append(head);
   box.append(totalsBox(M.layoutControllers(L)));
   if (!L.runs.length) {
-    box.append(h("p", { class: "dim small" }, "Nothing drawn yet. Pick a tool on the left (or add a shape) and draw where your lights are."));
+    box.append(h("p", { class: "dim small" }, "Nothing drawn yet. Pick a tool on the left."));
     return;
   }
   L.runs.forEach(r => {
@@ -1545,7 +1545,7 @@ function renderRunProps() {
   if (ov.length) {
     const w = h("div", { class: "lp-overlap", role: "note" });
     w.innerHTML = `${icon("warning")}<div><div>${ov.slice(0, 4).map(o => `LEDs <b>${o.a}–${o.b - 1}</b> are also <b>${esc(o.runName)}</b>${o.layoutId === S.layout.id ? "" : ` in <b>${esc(o.layoutName)}</b>`}`).join("<br>")}${ov.length > 4 ? `<br>…and ${ov.length - 4} more` : ""}</div>
-      <div class="dim xs">Fine if they're the same lights drawn in another view. Otherwise continue from the next free light.</div></div>`;
+      <div class="dim xs">Fine if they're the same lights drawn elsewhere.</div></div>`;
     box.append(w);
   }
   if (r.controllerId && nf !== r.start) {
@@ -1579,7 +1579,7 @@ function renderRunProps() {
   }
   if (r.shape === "path") {
     if (r.bulbs) {
-      box.append(h("div", { class: "lp-summary", html: `<b>${r.bulbs.length}</b> bulbs placed by hand. Drag them to adjust; the <b>Place bulbs</b> tool adds more.` }));
+      box.append(h("div", { class: "lp-summary", html: `<b>${r.bulbs.length}</b> bulbs placed by hand.` }));
       if (r.bulbs.length >= 2) {
         const b = h("button", { class: "btn btn-sm btn-subtle", type: "button" }, "Back to even spacing");
         b.onclick = () => up({ points: r.bulbs, bulbs: null, closed: false });
@@ -1637,7 +1637,7 @@ function sectionFromRun(r) {
 }
 async function splitRunSections(r) {
   if (!r?.count || !r.controllerId) { toast("Give the run a controller and some LEDs first", { kind: "warn" }); return; }
-  const v = await promptDialog({ title: `Split “${r.name}” into sections`, message: `Its ${r.count} LEDs (${r.start}–${r.start + r.count - 1}) are divided into equal parts, each its own section. Rename them afterwards.`, label: "How many sections", value: "2", confirmLabel: "Split" });
+  const v = await promptDialog({ title: `Split “${r.name}” into sections`, message: `LEDs ${r.start}–${r.start + r.count - 1}, in equal parts.`, label: "How many sections", value: "2", confirmLabel: "Split" });
   const n = Math.round(+v);
   if (!v || !Number.isFinite(n) || n < 1) return;
   let layout = S.layout;
@@ -1694,7 +1694,7 @@ function renderSections() {
     card.append(acts);
     wrap.append(card);
   } else {
-    const p = h("p", { class: "dim small", html: `Sections are named parts of your lights (e.g. “Left gable”, “Garage”). Select bulbs with the <b>lasso</b> ${icon("lasso")} or type LED ranges. They can become WLED segments.` });
+    const p = h("p", { class: "dim small", html: `Select bulbs with the <b>lasso</b> ${icon("lasso")} or type LED ranges.` });
     wrap.append(p);
   }
   // quick: a whole run as a section, or a run split into equal sections
@@ -1789,7 +1789,7 @@ async function applySections(cid) {
   body.innerHTML = `<p class="text-2">${esc(ctrlName(cid))} currently has <b>${st?.seg?.length || 0}</b> segment(s). They'll be replaced by these <b>${res.segments.length}</b>:</p>
     <div class="lp-seglist">${res.segments.map(s => `<span>#${s.id}</span><b>${esc(s.name)}</b><span>${s.start}–${s.stop - 1}</span>`).join("")}</div>
     ${res.warnings.length ? `<div class="callout callout-warn" style="margin-top:12px">${icon("warning")}<div>${res.warnings.map(esc).join("<br>")}</div></div>` : ""}
-    <p class="dim small" style="margin-top:12px">Effects and colors of new segments start at WLED's defaults. Save a preset on the controller afterwards to keep them.</p>`;
+    <p class="dim small" style="margin-top:12px">New segments start at WLED's defaults: save a preset to keep their look.</p>`;
   $("#applyGo").onclick = async () => {
     $("#applyGo").setAttribute("aria-busy", "true");
     try {
@@ -1834,7 +1834,7 @@ function renderAllPane() {
   const cids = [...new Set([...Object.keys(tot), ...all.flatMap(l => (l.sections || []).map(s => s.controllerId))])].filter(Boolean);
   let f = S.prefs.allCtrl && cids.includes(S.prefs.allCtrl) ? S.prefs.allCtrl : "";
   const wrap = h("div", { class: "stack" });
-  wrap.append(h("p", { class: "dim small" }, "Every run and section in every layout. LED numbers belong to the controller, so the same lights can be drawn in more than one layout."));
+  wrap.append(h("p", { class: "dim small" }, "Every run and section in every layout."));
   if (cids.length > 1) {
     const fs = h("select", { class: "select select-sm", "aria-label": "Show controller" }, h("option", { value: "" }, "All controllers"), ...cids.map(c => h("option", { value: c }, ctrlName(c))));
     fs.value = f; fs.dataset.rkey = "allctrl";
@@ -1941,7 +1941,7 @@ function renderPhotoSection(pane) {
   const imp = h("button", { class: "btn btn-sm btn-subtle", type: "button", html: `${icon("image")} ${bg ? "Replace photo" : "Import photo"}` });
   imp.onclick = () => $("#photoInput").click();
   if (!bg) {
-    box.append(h("p", { class: "dim small" }, "Take a photo of your house (or tree, window…) from the front and import it. It becomes a line drawing you can trace over — or let Trace roofline find the roof for you."));
+    box.append(h("p", { class: "dim small" }, "A photo from the front, to trace over."));
     box.append(h("div", { class: "lp-actions" }, imp));
     return;
   }
@@ -2090,8 +2090,8 @@ async function importPhoto(file) {
     if (S.tool === "trace") setTool("select");
     commit({ ...L, canvas, background: bg });
     view.fit();
-    if (!wire) toast("Photo added — couldn't make a line drawing from it, so it's shown as a photo", { kind: "warn" });
-    else toast(bg.locked ? "Photo added as a line drawing — trace your lights over it, or press T to find the roofline" : "Photo added — it's unlocked so you can move/resize it", { kind: "success" });
+    if (!wire) toast("Photo added (no line drawing)", { kind: "warn" });
+    else toast(bg.locked ? "Photo added: trace over it, or press T to find the roofline" : "Photo added — it's unlocked so you can move/resize it", { kind: "success" });
   } catch (e) { hideBusy(); toast(`Couldn't import the photo: ${e.message}`, { kind: "error" }); }
 }
 
@@ -2244,7 +2244,7 @@ async function identify(cid, led) {
     await api(`/c/${encodeURIComponent(cid)}/json/state`, { method: "POST", body: { on: true, bri: Math.max(S.ident.snapshot?.bri || 0, 128), transition: 0, seg } });
     S.ident.led = led; S.ident.used = n; S.ident.key = null;
     view.invalidate(); renderPanel();
-    renderHint(`Lit LED <b>${led}</b> on ${esc(ctrlName(cid))}. Click another bulb, or pick another tool to restore the lights.`);
+    renderHint(`Lit LED <b>${led}</b> on ${esc(ctrlName(cid))}. Pick another tool to restore.`);
     clearTimeout(S.identTimer); S.identTimer = setTimeout(endIdentify, 120000);
   } catch (e) {
     toast(`Couldn't reach ${ctrlName(cid)}: ${e.message}`, { kind: "error" });
@@ -2276,14 +2276,14 @@ async function identifyRanges(cid, ranges, key, label) {
     await api(`/c/${encodeURIComponent(cid)}/json/state`, { method: "POST", body: { on: true, bri: Math.max(S.ident.snapshot?.bri || 0, 128), transition: 0, seg } });
     Object.assign(S.ident, { key, led: null, first, last, used: Math.max(used, seg.length) });
     if (rs.length > maxseg - 2) toast(`Only the first ${maxseg - 2} of its ranges fit in this controller's segments`, { kind: "warn" });
-    renderHint(`Showing <b>${esc(label)}</b> on ${esc(ctrlName(cid))}: lit white, first and last LEDs (${first} and ${last}) flashing red. Press Esc or Identify again to restore the lights.`);
+    renderHint(`Showing <b>${esc(label)}</b> on ${esc(ctrlName(cid))}: first and last LEDs (${first}, ${last}) flash red. Esc restores.`);
     clearTimeout(S.identTimer); S.identTimer = setTimeout(endIdentify, 120000);
     renderPanel(); view.invalidate();
   } catch (e) {
     toast(`Couldn't reach ${ctrlName(cid)}: ${e.message}`, { kind: "error" });
   }
 }
-const IDENT_TIP = "Find it on the real lights: everything else goes dark, it lights white and its first and last LEDs flash red. Click again or press Esc to restore";
+const IDENT_TIP = "Light it white on the real lights, ends flashing red. Esc restores";
 async function endIdentify() {
   const id = S.ident; S.ident = null; clearTimeout(S.identTimer);
   if (!id?.snapshot) return;

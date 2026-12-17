@@ -44,7 +44,7 @@
     <span id="status" role="status" title="What the page is doing, and any errors">Connecting…</span>
   </div>
   <div class="sb-controls">
-    <span id="pwrchip" class="chip chip-warn" hidden title="The controller's power limiter is dimming the lights to stay under its current budget. Bright, white-heavy builds look dimmer on the real lights than in the preview."><svg class="icon" aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" shape-rendering="crispEdges"><path d="M9 1h3v1H9zM8 2h3v1H8zM7 3h3v1H7zM6 4h3v1H6zM5 5h3v1H5zM4 6h9v1H4zM3 7h9v1H3zM8 8h3v1H8zM7 9h3v1H7zM6 10h3v1H6zM5 11h3v1H5zM4 12h2v1H4zM3 13h1v1H3z"/></svg><span class="lg">Power-limited</span><span class="sh">Limited</span></span>
+    <span id="pwrchip" class="chip chip-warn" hidden title="The controller's power limiter is dimming the lights. Bright builds look dimmer than in the preview."><svg class="icon" aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" shape-rendering="crispEdges"><path d="M9 1h3v1H9zM8 2h3v1H8zM7 3h3v1H7zM6 4h3v1H6zM5 5h3v1H5zM4 6h9v1H4zM3 7h9v1H3zM8 8h3v1H8zM7 9h3v1H7zM6 10h3v1H6zM5 11h3v1H5zM4 12h2v1H4zM3 13h1v1H3z"/></svg><span class="lg">Power-limited</span><span class="sh">Limited</span></span>
     <button id="power" class="sb-power" aria-pressed="false" title="Turn the lights on or off">Power</button>
     <span class="hgroup sb-bri" title="Overall brightness of the lights (applies right away)"><label for="bri"><svg class="icon" aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" shape-rendering="crispEdges"><path d="M7 0h2v2H7zM2 2h2v2H2zM12 2h2v2h-2zM6 4h4v1H6zM5 5h6v1H5zM4 6h8v4H4zM0 7h2v2H0zM14 7h2v2h-2zM5 10h6v1H5zM6 11h4v1H6zM2 12h2v2H2zM12 12h2v2h-2zM7 14h2v2H7z"/></svg><span class="sr-only">Brightness</span></label><input id="bri" type="range" min="1" max="255" class="slider"></span>
     <span class="hgroup sb-fade" title="How long the lights take to fade from one look to the next, in seconds"><label for="tt">Fade</label><input id="tt" type="number" min="0" max="25" step="0.1"><span class="dim">s</span></span>
@@ -86,7 +86,7 @@
     </div>
     <div id="bulkbar" class="st-bulk" hidden></div>
     <div id="layers" class="st-layers" role="listbox" aria-label="Layers" aria-multiselectable="true"></div>
-    <p class="st-foot muted">Layers higher in the list paint over the ones below. Drag <span class="st-gripico" aria-hidden="true"></span> to reorder.</p>
+    <p class="st-foot muted">Higher layers paint over lower ones.</p>
   </aside>
 
   <!-- CENTER: the draft on the drawing, and the draft bar -->

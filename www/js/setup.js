@@ -4,7 +4,7 @@
 // the current step in settings.setupStep), so a reload carries on where it was.
 // The last step sets settings.onboarded. ?step=<id> opens a step directly.
 import { api } from "./api.js";
-import { icon, esc, h, toast, withBusy, debounce, fmt, confirmDialog } from "./ui.js";
+import { icon, esc, h, toast, withBusy, debounce, fmt, confirmDialog, infoTip } from "./ui.js";
 import { subscribe } from "./sse.js";
 import { openControllerDialog } from "./controller-dialog.js";
 import { openDeviceDialog, loadHaEntities, haCallout, entityLine } from "./device-dialog.js";
@@ -115,14 +115,13 @@ const RENDER = {
     onNext = null;
     body.innerHTML = `<div class="setup-hero">
       <div class="stack gap-5">
-        ${title("Welcome", "Let's set up your lights", "A few quick steps and Glowsmith is ready: your controllers, the smart plugs that power them, where you live for sunset schedules, and the colors you want at hand for holidays and game days.")}
+        ${title("Welcome", "Let's set up your lights", "A few quick steps. Everything saves as you go.")}
         <ul class="setup-list">
-          <li><span class="ic">${icon("controller")}</span><div><b>Controllers</b><span>Find your WLED controllers or add them by address.</span></div></li>
-          <li><span class="ic">${icon("plug")}</span><div><b>Smart outlets &amp; other lights</b><span>Optional: Home Assistant switches the power, and its Govee or Hue lights, plugs and fans join the dashboard.</span></div></li>
-          <li><span class="ic">${icon("sunset")}</span><div><b>Location</b><span>So schedules can follow sunrise and sunset.</span></div></li>
-          <li><span class="ic">${icon("palette")}</span><div><b>Holidays &amp; teams</b><span>Pick the color sets you want in the Forge.</span></div></li>
+          <li><span class="ic">${icon("controller")}</span><div><b>Controllers</b><span>Find them or add by address.</span></div></li>
+          <li><span class="ic">${icon("plug")}</span><div><b>Smart outlets &amp; other lights</b><span>Optional, through Home Assistant.</span></div></li>
+          <li><span class="ic">${icon("sunset")}</span><div><b>Location</b><span>For sunset schedules.</span></div></li>
+          <li><span class="ic">${icon("palette")}</span><div><b>Holidays &amp; teams</b><span>Color sets for the Forge.</span></div></li>
         </ul>
-        <p class="small dim">Takes about three minutes. Everything is saved as you go, and you can change it all later in Settings.</p>
       </div>
       <div class="setup-hero-art" aria-hidden="true">${heroArt()}</div></div>`;
     foot({ back: false, next: "Get started" });
@@ -130,7 +129,7 @@ const RENDER = {
 
   controllers() {
     onNext = null;
-    body.innerHTML = `${title(eyebrow(), "Add your controllers", "Every WLED controller in the house: the roofline, the tree, the windows… You can add more any time.")}
+    body.innerHTML = `${title(eyebrow(), "Add your controllers", "")}
       <div class="setup-two">
         <section class="setup-sec" aria-labelledby="sc-net">
           <div class="row" style="min-height:32px"><h2 id="sc-net" class="grow" style="font-size:var(--fs-lg)">On your network</h2>
@@ -154,7 +153,7 @@ const RENDER = {
       const c = controllers.find(x => x.id === row.dataset.id); if (!c) return;
       if (e.target.closest("[data-edit]")) openControllerDialog({ controller: c, onSaved: () => loadControllers().then(renderMine) });
       if (e.target.closest("[data-del]")) {
-        if (!(await confirmDialog({ title: `Remove ${c.name}?`, message: "Glowsmith stops managing it. The controller itself is not changed.", confirmLabel: "Remove", danger: true }))) return;
+        if (!(await confirmDialog({ title: `Remove ${c.name}?`, message: "The controller itself isn't changed.", confirmLabel: "Remove", danger: true }))) return;
         try { await api.controllers.remove(c.id); await loadControllers(); renderMine(); renderFound(); } catch (err) { toast(err.message, { kind: "error" }); }
       }
     });
@@ -164,15 +163,15 @@ const RENDER = {
   outlets() {
     onNext = null;
     const ha = settings.ha;
-    body.innerHTML = `${title(eyebrow(), "Smart outlets", "If a controller is plugged into a smart plug in Home Assistant, Glowsmith can switch the plug on before it uses the lights and off after, so “off at 11 pm” really cuts the power. Optional.")}
+    body.innerHTML = `${title(eyebrow(), "Smart outlets", "Optional: a Home Assistant plug switched on before the lights are used, off after.")}
       <section class="setup-sec" aria-labelledby="so-ha">
         <h2 id="so-ha">Home Assistant</h2>
         <form class="card card-pad stack gap-4" data-ha novalidate>
           <div class="form-grid">
             <div class="field"><label class="field-label" for="su-ha-url">URL</label><input id="su-ha-url" class="input" type="url" placeholder="http://homeassistant.local:8123" autocomplete="off" spellcheck="false" value="${esc(ha?.url || "")}"></div>
-            <div class="field"><label class="field-label" for="su-ha-token">Long-lived access token</label>
+            <div class="field"><span class="field-label"><label for="su-ha-token">Long-lived access token</label>${infoTip("In Home Assistant: your profile → Security → Long-lived access tokens.", { label: "Where to get one" })}</span>
               <input id="su-ha-token" class="input" type="password" autocomplete="new-password" spellcheck="false" placeholder="${ha?.tokenSet ? "•••••••• saved (type to replace)" : "Paste the token"}">
-              <div class="field-hint">In Home Assistant: your profile → Security → Long-lived access tokens. It stays on your server.</div></div>
+</div>
           </div>
           <div data-ha-result aria-live="polite"></div>
           <div class="row wrap"><button class="btn btn-primary" type="submit">${icon("link")}<span>Connect &amp; test</span></button></div>
@@ -205,7 +204,7 @@ const RENDER = {
 
   devices() {
     onNext = null;
-    body.innerHTML = `${title(eyebrow(), "Other lights & devices", "Govee or Hue lights, smart strips, plugs, fans: anything Home Assistant switches can sit on the dashboard next to your WLED lights and run on the same schedules. Optional.")}
+    body.innerHTML = `${title(eyebrow(), "Other lights & devices", "Optional: lights, plugs and fans from Home Assistant, on the dashboard and in schedules.")}
       <div class="setup-two">
         <section class="setup-sec" aria-labelledby="sv-ha">
           <div class="row" style="min-height:32px"><h2 id="sv-ha" class="grow" style="font-size:var(--fs-lg)">In Home Assistant</h2>
@@ -230,7 +229,7 @@ const RENDER = {
       const d = devices.find(x => x.id === row.dataset.id); if (!d) return;
       if (e.target.closest("[data-edit]")) openDeviceDialog({ device: d, onSaved: reload });
       if (e.target.closest("[data-del]")) {
-        if (!(await confirmDialog({ title: `Remove ${d.name}?`, message: "It leaves the dashboard. Nothing changes in Home Assistant.", confirmLabel: "Remove", danger: true }))) return;
+        if (!(await confirmDialog({ title: `Remove ${d.name}?`, message: "Nothing changes in Home Assistant.", confirmLabel: "Remove", danger: true }))) return;
         try { await api.devices.remove(d.id); reload(); } catch (err) { toast(err.message, { kind: "error" }); }
       }
     });
@@ -240,14 +239,14 @@ const RENDER = {
 
   location() {
     const loc = settings.location;
-    body.innerHTML = `${title(eyebrow(), "Where are your lights?", "Schedules can turn the lights on at sunset and off at sunrise. For that Glowsmith needs your rough location. It stays on your server.")}
+    body.innerHTML = `${title(eyebrow(), "Where are your lights?", "For sunrise and sunset schedules.")}
       <form class="card card-pad stack gap-4" data-loc novalidate>
         <div class="form-grid">
           <div class="field"><label class="field-label" for="su-lat">Latitude</label><input id="su-lat" class="input" inputmode="decimal" placeholder="40.7608" value="${loc ? loc.lat : ""}"></div>
           <div class="field"><label class="field-label" for="su-lon">Longitude</label><input id="su-lon" class="input" inputmode="decimal" placeholder="-111.8910" value="${loc ? loc.lon : ""}"></div>
         </div>
         <div class="row wrap"><button class="btn" type="button" data-geo>${icon("pin")}<span>Use my location</span></button>
-          <span class="small dim">or copy the coordinates from a map app.</span></div>
+          <span class="small dim">or type the coordinates</span></div>
         <div data-sun></div>
         <p class="field-error" data-loc-err role="alert" hidden></p>
       </form>`;
@@ -260,7 +259,7 @@ const RENDER = {
     };
     const renderSun = () => {
       const l = readLoc(), box = body.querySelector("[data-sun]");
-      if (!l) { box.innerHTML = l === null ? `<div class="callout">${icon("info")}<div>Without a location, schedules that follow sunrise or sunset won't run. Fixed-time schedules work either way.</div></div>` : ""; return; }
+      if (!l) { box.innerHTML = l === null ? `<div class="callout">${icon("info")}<div>Without a location, sunrise and sunset schedules won't run.</div></div>` : ""; return; }
       const d = new Date(), t = sunTimes(d.getFullYear(), d.getMonth() + 1, d.getDate(), l.lat, l.lon);
       box.innerHTML = `<div class="sun-today">
         <div class="sun-box">${icon("sunrise", { size: 32 })}<div><span>Sunrise today</span><b>${t.sunrise ? esc(fmt.time(t.sunrise)) : "—"}</b></div></div>
@@ -271,7 +270,7 @@ const RENDER = {
     body.querySelector("[data-geo]").onclick = e => {
       const b = e.currentTarget;
       if (!navigator.geolocation) return toast("This browser can't share its location", { kind: "error" });
-      if (!isSecureContext) return toast("Browsers only share location over https or localhost. Type the coordinates instead (find them in a map app).", { kind: "warn", timeout: 9000 });
+      if (!isSecureContext) return toast("Location needs https or localhost. Type the coordinates instead.", { kind: "warn", timeout: 9000 });
       b.setAttribute("aria-busy", "true"); b.disabled = true;
       navigator.geolocation.getCurrentPosition(p => {
         b.removeAttribute("aria-busy"); b.disabled = false;
@@ -297,14 +296,14 @@ const RENDER = {
 
   holidays() {
     onNext = async () => { await saveCsNow(); return true; };
-    body.innerHTML = `${title(eyebrow(), "Which holidays do you decorate for?", "Each one adds ready-made color sets to the Forge's pattern builder, listed with the next holiday first. The common US holidays are picked; add or remove whatever you like.")}<div data-picker></div>`;
+    body.innerHTML = `${title(eyebrow(), "Which holidays do you decorate for?", "Each adds color sets to the Forge.")}<div data-picker></div>`;
     holidayPicker(body.querySelector("[data-picker]"), { selected: cs.holidays, onChange: ids => { cs.holidays = ids; saveCs(); } });
     foot({ next: "Continue" });
   },
 
   teams() {
     onNext = async () => { await saveCsNow(); return true; };
-    body.innerHTML = `${title(eyebrow(), "Cheer for your teams", "Add your favorite teams and their colors show up in the Forge, ready for game day. Search by team, city or league: NFL, NBA, WNBA, MLB, NHL, MLS, NWSL, college and football clubs.")}<div data-picker></div>`;
+    body.innerHTML = `${title(eyebrow(), "Cheer for your teams", "Their colors show up in the Forge.")}<div data-picker></div>`;
     teamPicker(body.querySelector("[data-picker]"), { selected: cs.teams, onChange: ids => { cs.teams = ids; saveCs(); } });
     foot({ skip: cs.teams.length ? null : "Skip", next: "Continue" });
   },
@@ -316,7 +315,7 @@ const RENDER = {
     const hs = holidaysInOrder(cs.holidays, new Date()), ts = cs.teams.map(team).filter(Boolean);
     const first = controllers[0];
     const tile = (label, value, sub, ok) => `<div class="setup-sum ${ok ? "is-ok" : "is-skip"}"><span class="px-label">${esc(label)}</span><b>${value}</b><span>${sub}</span></div>`;
-    body.innerHTML = `${title("All set", "Glowsmith is ready", "Here's what you set up. Change any of it later in Settings.")}
+    body.innerHTML = `${title("All set", "Glowsmith is ready", "Change any of it later in Settings.")}
       <div class="setup-summary" data-summary>
         ${tile("Controllers", controllers.length, controllers.length ? esc(controllers.map(c => c.name).join(", ")) : "None yet: add one from the dashboard", controllers.length)}
         ${tile("Outlets", outlets, settings.ha?.tokenSet ? (outlets ? "Switched by Home Assistant" : "Home Assistant connected") : "Skipped", outlets)}
@@ -407,7 +406,7 @@ async function testHa() {
 }
 function renderOutlets() {
   const box = body.querySelector("[data-outlets]"); if (!box) return;
-  if (!controllers.length) { box.innerHTML = `<p class="small dim">Add a controller first; you can pick its outlet later in Settings.</p>`; return; }
+  if (!controllers.length) { box.innerHTML = `<p class="small dim">Add a controller first.</p>`; return; }
   if (!settings.ha?.tokenSet || settings.ha.ok === false || !entities) {
     box.innerHTML = `<div class="list" aria-disabled="true">${controllers.map(c => `<div class="setup-ctl"><span class="swatch" style="background:${esc(c.color)}"></span>
       <div class="setup-ctl-main"><b>${esc(c.name)}</b><span>${c.outlet ? `${icon("plug")} ${esc(c.outlet.entity_id)}` : "No outlet"}</span></div></div>`).join("")}</div>
@@ -423,8 +422,7 @@ function renderOutlets() {
       <select class="select" id="out-${esc(c.id)}" data-outlet="${esc(c.id)}"><option value="">No outlet</option>
         ${entities.map(e => `<option value="${esc(e.entity_id)}"${e.entity_id === cur ? " selected" : ""}>${esc(e.name || e.entity_id)} (${esc(e.entity_id)})</option>`).join("")}
         ${cur && !entities.some(e => e.entity_id === cur) ? `<option value="${esc(cur)}" selected>${esc(cur)} (not found)</option>` : ""}</select></div>`;
-  }).join("")}</div>
-  <p class="small dim" style="margin-top:8px">Glowsmith waits up to 30 s for a controller to boot after switching its outlet on; change that per controller in Settings.</p>`;
+  }).join("")}</div>`;
   box.querySelectorAll("[data-outlet]").forEach(sel => sel.addEventListener("change", async () => {
     const c = controllers.find(x => x.id === sel.dataset.outlet);
     const outlet = sel.value ? { entity_id: sel.value, bootWaitSec: c.outlet?.bootWaitSec ?? 30, offDelaySec: c.outlet?.offDelaySec ?? 5 } : null;

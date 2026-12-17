@@ -76,7 +76,6 @@ export function openDeviceDialog({ device = null, entities: pre = null, name: pr
             ${COLORS.map(col => `<button type="button" class="color-dot" role="radio" data-color="${col}" style="background:${col}" aria-label="${col}"></button>`).join("")}
             <label class="color-dot" style="display:grid;place-items:center;background:var(--panel-2);color:var(--dim)" title="Custom color">${icon("palette")}<input type="color" class="sr-only" data-custom value="${esc(color || COLORS[0])}" aria-label="Custom color"></label>
           </div>
-          <div class="field-hint">Marks this device on the dashboard and in schedules.</div>
         </div>
       </section>
       <p class="field-error" data-err role="alert" hidden></p>

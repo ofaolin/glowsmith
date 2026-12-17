@@ -57,7 +57,7 @@ function buildLibDlg() {
         <select id="scfolder" title="Folder to save the new scene in"></select>
         <button id="scsave" class="primary" title="Save your build as a new scene (this also sends it to the lights)"><span class="lg">Save build as scene</span><span class="sh">Save</span></button>
       </div>
-      <p class="muted libnote">A scene is a saved copy of your build, layers and all. Saving it also sends it to the lights. Scenes are stored on the controller, so WLED's own app, Home Assistant and schedules can use them.</p>
+      <p class="muted libnote">Saved on the controller, so WLED's app, Home Assistant and schedules can use them.</p>
       <div class="libbar"><span class="px-label">Saved scenes</span><span class="grow"></span><button id="scnewf" class="mini" title="Make a folder to group scenes">+ Folder</button></div>
       <div id="scenes" class="list liblist"></div>
     </section>
@@ -243,7 +243,7 @@ function renderScenes() {
       <button class="mini" data-act="ren" title="Rename this scene">✎</button>
       ${moveSelect("scenes", i)}
       <button class="mini danger" data-act="del" title="Delete this scene from the controller">×</button>
-    </span></div>`, libQ ? "No scenes match." : "No scenes saved yet. Name your build above and press Save build as scene.");
+    </span></div>`, libQ ? "No scenes match." : "No scenes saved yet.");
 }
 let playingPs = -1;
 $("#scenes").addEventListener("change", e => folderMove("scenes", e));
@@ -489,7 +489,7 @@ function renderPlaylists() {
     const scenes = sceneIds().length;
     el.innerHTML = `<div class="empty compact plempty"><div class="empty-art">${PL_ART}</div>
       <div class="empty-title">No playlists yet</div>
-      <p class="empty-text">A playlist shows your scenes one after another on a timer, and keeps going with this page closed.${scenes ? "" : " Save a scene first, then come back here."}</p>
+      <p class="empty-text">Your scenes, one after another on a timer.${scenes ? "" : " Save a scene first."}</p>
       <div class="empty-actions">${scenes ? `<button type="button" class="primary" data-pl="new">+ New playlist</button>` : `<button type="button" class="primary" data-open-lib="scenes">Go to Scenes</button>`}</div></div>`;
     return;
   }
@@ -552,8 +552,8 @@ function renderEffects() {
   const sel = typeof selectedLayers === "function" ? selectedLayers() : [];
   $("#effselnote").textContent = "";
   $("#effnote").textContent = SERVER_MODE
-    ? "Custom effects are kept in Glowsmith, not on the controller, so they don't use up its storage. Apply one to layers, or put it on the lights to play by itself (that stores its frames on the controller)."
-    : "Custom effects are stored on this controller (open the Forge from the Glowsmith server to keep them there instead).";
+    ? "Kept in Glowsmith, not on the controller. Apply one to layers, or play it by itself."
+    : "Stored on this controller.";
   renderLibTabs();
   const list = libEffList().sort((a, b) => a.name.localeCompare(b.name));
   el.innerHTML = list.map(e => {
@@ -577,7 +577,7 @@ function renderEffects() {
   // effects still kept in the controller's studio file (made before the studio library)
   const leg = SERVER_MODE ? (store.effects || []).filter(x => libMatch(x.name)) : [];
   $("#effleg").innerHTML = leg.length ? `<div class="libbar"><span class="px-label">Older effects on this controller</span></div>
-    <p class="muted libnote">Made before effects were kept in Glowsmith. Move them to the library to apply them to layers; they keep playing on the controller as they do now.</p>
+    <p class="muted libnote">Move them to the library to use them on layers.</p>
     <div class="list liblist">${leg.map(x => `<div class="row librow" data-pl="${x.pl}">
       ${effColsHtml(x.def?.colors)}<span class="nm">${esc(x.name)}</span>
       ${x.pl === fxPlayingPl ? `<span class="playing">Playing</span>` : ""}

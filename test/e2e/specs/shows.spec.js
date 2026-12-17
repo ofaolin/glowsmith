@@ -347,7 +347,7 @@ test("find a song: search by title or artist (no suggestions); Commons, the Inte
   // Your Plex, not connected yet: where to connect it
   await tab("Your Plex").click();
   await expect(f.getByRole("link", { name: /Settings/ }).first()).toHaveAttribute("href", "settings.html#music");
-  await expect(f.locator("[data-note]")).toContainText("ASCAP");
+  await expect(f.locator("[data-note]")).toHaveAttribute("data-tip", /ASCAP/);
   // use one from Commons
   await tab("Wikimedia Commons").click();
   await find("Kevin MacLeod", "By artist");

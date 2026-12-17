@@ -579,12 +579,12 @@ export function createLayoutView(el, { controllers = () => [], status = () => nu
     const b = el.querySelector(".lv-banner"); if (!b) return;
     if (editing && conflict) {
       b.hidden = false;
-      b.innerHTML = `<div class="callout callout-warn" role="alert">${icon("warning")}<div><b>Not saved: this view was changed on another device while you were editing.</b>
+      b.innerHTML = `<div class="callout callout-warn" role="alert">${icon("warning")}<div><b>Not saved: this view was changed on another device.</b>
         <div class="callout-actions"><button class="btn btn-xs" type="button" data-act="theirs">${icon("refresh")}<span>Load theirs</span></button>
         <button class="btn btn-xs btn-ghost" type="button" data-act="force">Keep mine (overwrite)</button></div></div></div>`;
     } else if (editing && remote) {
       b.hidden = false;
-      b.innerHTML = `<div class="callout" role="status">${icon("info")}<div>This view was just changed on another device. Saving will ask before overwriting it.
+      b.innerHTML = `<div class="callout" role="status">${icon("info")}<div>This view was changed on another device.
         <div class="callout-actions"><button class="btn btn-xs" type="button" data-act="theirs">${icon("refresh")}<span>Load theirs</span></button>
         <button class="btn btn-xs btn-ghost" type="button" data-act="dismiss">Keep editing</button></div></div></div>`;
     } else { b.hidden = true; b.innerHTML = ""; }
@@ -607,7 +607,7 @@ export function createLayoutView(el, { controllers = () => [], status = () => nu
     if (external) {   // the controllers this preview lights
       const on = new Set(lit()), drawn = [...new Set(comp.runs.map(r => r.controllerId).filter(Boolean))];
       const html = drawn.map(id => { const c = ctl(id); return c ? `<span class="hl-item"><span class="mini-dot" style="background:${esc(c.color || "#6aa8ff")}"></span><b class="truncate">${esc(c.name)}</b><span class="hl-state" data-state="${on.has(id) ? "online" : "off"}">${on.has(id) ? "in this show" : "not in this show"}</span></span>` : ""; }).join("")
-        || `<span class="dim small">These layouts have no lights mapped to a controller yet.</span>`;
+        || `<span class="dim small">No lights mapped to a controller yet.</span>`;
       if (box.__html !== html) { box.__html = html; box.innerHTML = html; }
       return;
     }
@@ -630,7 +630,7 @@ export function createLayoutView(el, { controllers = () => [], status = () => nu
     if (external) {
       el.hidden = false; el.className = "card lv house-invite";
       el.innerHTML = `<div class="house-invite-art" aria-hidden="true">${icon("layout", { size: 32 })}</div>
-        <div class="house-invite-text"><b>See the show on your house</b><span>Draw your roofline, tree and windows in Layouts, and the preview plays on them, as on the dashboard.</span></div>
+        <div class="house-invite-text"><b>See the show on your house</b><span>Draw your house to preview on it.</span></div>
         <div class="house-invite-actions"><a class="btn btn-sm btn-primary" href="layout.html">${icon("plus")}<span>Create a layout</span></a></div>`;
       return;
     }
@@ -642,7 +642,7 @@ export function createLayoutView(el, { controllers = () => [], status = () => nu
     el.innerHTML = `
       <div class="house-invite-art" aria-hidden="true">${icon("layout", { size: 32 })}</div>
       <div class="house-invite-text"><b>See the whole house at once</b>
-        <span>Draw your roofline, tree and windows, and watch every controller's lights live on one picture.</span></div>
+        <span>Draw your roofline, tree and windows to see every light live.</span></div>
       <div class="house-invite-actions">
         <a class="btn btn-sm btn-primary" href="layout.html">${icon("plus")}<span>Create a layout</span></a>
         <button class="icon-btn icon-btn-sm ghost" type="button" data-hide aria-label="Hide this suggestion" title="Hide">${icon("x")}</button>

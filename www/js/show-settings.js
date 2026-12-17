@@ -2,7 +2,7 @@
 // timeline editor: the controllers & LEDs table, and "Find a song"
 // (the music catalog, lib/music.js).
 import { api } from "./api.js";
-import { icon, esc, h, toast, withBusy, confirmDialog, openDialog } from "./ui.js";
+import { icon, esc, h, toast, withBusy, confirmDialog, openDialog, infoTip } from "./ui.js";
 
 const mmss = ms => { const s = Math.max(0, Math.round(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
 
@@ -20,7 +20,7 @@ export function outputsEditor(box, { show: s, outs, setOuts, controllers, ledsOf
   const warn = outputWarnings(outs, seqCh, tl, controllers);
   box.innerHTML = `
     <div class="row show-out-head"><h3 class="px-label grow" id="st-out">Controllers &amp; LEDs</h3>
-      <button class="btn btn-sm btn-ghost" type="button" data-auto data-tip="${tl ? "Every controller whose LED count is known, in dashboard order" : "Every controller, back to back from channel 1, in dashboard order"}">${icon("refresh")}<span>${tl ? "All controllers" : "Back to back"}</span></button></div>
+      <button class="btn btn-sm btn-ghost" type="button" data-auto data-tip="${tl ? "Add every controller with a known LED count" : "Every controller, back to back from channel 1"}">${icon("refresh")}<span>${tl ? "All controllers" : "Back to back"}</span></button></div>
     ${outs.length ? `<div class="show-out-table${tl ? " is-timeline" : ""}" role="table" aria-label="Controllers">
       <div class="show-out-row show-out-th" role="row"><span role="columnheader">Controller</span><span role="columnheader">Start channel</span><span role="columnheader">LEDs</span><span role="columnheader">Channels</span><span></span></div>
       ${outs.map((o, i) => {
@@ -33,8 +33,7 @@ export function outputsEditor(box, { show: s, outs, setOuts, controllers, ledsOf
           <span role="cell"><button class="icon-btn icon-btn-sm btn-ghost" type="button" data-rm aria-label="Remove ${esc(ctlName(o.controllerId))}">${icon("x")}</button></span>
         </div>`;
       }).join("")}
-    </div>` : `<p class="small dim">No controllers yet: add the ones this show plays on.</p>`}
-    ${tl && outs.length ? `<p class="small dim">Each controller is a lane on the timeline.</p>` : ""}
+    </div>` : `<p class="small dim">No controllers yet.</p>`}
     ${warn.length ? `<ul class="show-warn small">${warn.map(w => `<li>${icon("warning")}<span>${esc(w)}</span></li>`).join("")}</ul>` : ""}
     ${free.length ? `<div class="row wrap show-out-foot"><select class="select select-sm" data-add aria-label="Add a controller"><option value="">Add a controller…</option>${free.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join("")}</select></div>` : ""}`;
   const edit = fn => { const d = structuredClone(outs); fn(d); setOuts(d); };
@@ -89,8 +88,7 @@ export function findSong(showId, { onAdded } = {}) {
   d.innerHTML = `
     <div class="dialog-head"><h2 id="fs-t">Find a song</h2><button class="icon-btn ghost" type="button" data-close aria-label="Close">${icon("x")}</button></div>
     <div class="dialog-body stack gap-4">
-      <div class="segmented pl-sources" role="tablist" aria-label="Where from" data-sources><span class="small dim">Loading…</span></div>
-      <p class="small dim" data-hint></p>
+      <div class="row pl-sources-row"><div class="segmented pl-sources" role="tablist" aria-label="Where from" data-sources><span class="small dim">Loading…</span></div><span data-note></span></div>
       <form class="row wrap pl-find-q" role="search" data-form>
         <div class="search-input grow">${icon("search")}<input class="input" type="search" data-q aria-label="Search songs" placeholder="A song, an artist or an album" autocomplete="off" spellcheck="false"></div>
         <select class="select pl-field" data-field aria-label="Search by"></select>
@@ -100,7 +98,6 @@ export function findSong(showId, { onAdded } = {}) {
       <div class="stack gap-2" data-browse hidden></div>
       <ul class="pl-tracks" data-results aria-live="polite" aria-busy="false"></ul>
       <div class="row" data-more-row hidden><button class="btn btn-sm" type="button" data-more-results>More songs</button></div>
-      <p class="small dim pl-find-note" data-note></p>
     </div>`;
   document.body.append(d);
   const q = s => d.querySelector(s);
@@ -130,12 +127,12 @@ export function findSong(showId, { onAdded } = {}) {
       <button class="icon-btn pl-play" type="button" data-preview="${esc(t.id)}" data-title="${esc(t.title)}" aria-label="Listen to ${esc(t.title)}">${icon("play")}</button>
       <div class="grow pl-track-main"><b class="truncate">${esc(t.title)}</b>
         <div class="small dim truncate">${sub(t)}</div>
-        ${t.owned ? `<div class="small pl-owned">${icon("warning", { size: 12 })}<span>Probably a cover of a song that's still under copyright: not free to play in public.</span></div>` : ""}</div>
+        ${t.owned ? `<div class="small pl-owned">${icon("warning", { size: 12 })}<span>Likely a cover of a song still under copyright</span></div>` : ""}</div>
       ${t.licenseUrl ? `<a class="chip pl-lic" href="${esc(t.licenseUrl)}" target="_blank" rel="noopener" data-tip="The license">${esc(t.licenseName)}</a>` : `<span class="chip pl-lic">${esc(t.licenseName)}</span>`}
       <button class="btn btn-sm btn-primary" type="button" data-use="${esc(t.id)}" aria-label="Use ${esc(t.title)}">Use</button>
     </li>`).join("");
     if (append) ul.insertAdjacentHTML("beforeend", html);
-    else ul.innerHTML = html || (found.artists.length || found.albums.length ? "" : `<li class="small dim pl-none">No songs found${view?.q ? ` for “${esc(view.q)}”` : ""}${view?.field && view.field !== "any" ? ` in ${FIELD_NAMES[view.field].toLowerCase()}s` : ""}. Try other words, search by something else, or another source.</li>`);
+    else ul.innerHTML = html || (found.artists.length || found.albums.length ? "" : `<li class="small dim pl-none">No songs found${view?.q ? ` for “${esc(view.q)}”` : ""}${view?.field && view.field !== "any" ? ` in ${FIELD_NAMES[view.field].toLowerCase()}s` : ""}.</li>`);
     ul.hidden = !html && !!(found.artists.length || found.albums.length) && !append;
     paint();
   };
@@ -152,24 +149,23 @@ export function findSong(showId, { onAdded } = {}) {
     c.innerHTML = open ? `<button type="button" class="btn btn-sm btn-ghost" data-back>${icon("chevron-left")}<span>Back</span></button><b>${esc(open.name)}</b><span class="small dim">${view.artist ? "every song by this artist" : "the album"}</span>` : "";
   };
   const NOTES = {
-    plex: "Your own music. Playing songs you bought at a free show at home is what most light shows do; if you take donations or charge admission, you need public performance licenses (ASCAP, BMI, SESAC, GMR). Videos of your show online get matched and muted.",
-    free: "Only songs whose license lets you play them in public: CC0, public domain, CC BY, CC BY-SA. The credit is kept with the song and shown on the listen page. Uploaders can get it wrong: a “free” cover of a newer song isn't really free, because the song itself still belongs to its writers.",
+    plex: "A free show at home is usually fine. Taking donations or charging admission needs public performance licenses (ASCAP, BMI, SESAC, GMR).",
+    free: "Only songs free to play in public. A free cover of a newer song isn't: the song still belongs to its writers.",
   };
   const fieldsOf = c => c.id === "plex" || c.id === "archive" || c.id === "commons" ? ["any", "title", "artist", ...(c.id === "plex" ? ["album"] : [])] : ["any", "title", "artist"];
   const renderSources = () => {
-    q("[data-sources]").innerHTML = sources.map(x => `<button type="button" role="tab" data-src="${x.id}" aria-selected="${x.id === source}" aria-pressed="${x.id === source}">${esc(x.name)}</button>`).join("");
+    q("[data-sources]").innerHTML = sources.map(x => `<button type="button" role="tab" data-src="${x.id}" aria-selected="${x.id === source}" aria-pressed="${x.id === source}"${x.hint ? ` data-tip="${esc(x.hint)}" data-tip-wrap data-tip-pos="bottom"` : ""}>${esc(x.name)}</button>`).join("");
     const c = cur();
-    q("[data-hint]").innerHTML = c.id === "plex" && !c.configured ? `${esc(c.hint)} <a href="settings.html#music">Open Settings</a>` : esc(c.hint);
     const fs = fieldsOf(c);
     if (!fs.includes(field)) field = "any";
     q("[data-field]").innerHTML = fs.map(f => `<option value="${f}"${f === field ? " selected" : ""}>${f === "any" ? "Search by: anything" : `By ${FIELD_NAMES[f].toLowerCase()}`}</option>`).join("");
-    q("[data-note]").textContent = c.id === "plex" ? NOTES.plex : NOTES.free;
+    q("[data-note]").outerHTML = infoTip(c.id === "plex" ? NOTES.plex : NOTES.free, { label: "Playing it in public", pos: "left" }).replace("<span ", "<span data-note ");
     q("[data-form]").hidden = c.id === "plex" && !c.configured;
   };
   const prompt = () => {
     const c = cur();
     q("[data-results]").innerHTML = c.id === "plex" && !c.configured
-      ? `<li class="pl-none small dim">Connect your Plex Media Server in <a href="settings.html#music">Settings → Music</a>, then pick songs you own here.</li>`
+      ? `<li class="pl-none small dim">Connect Plex in <a href="settings.html#music">Settings → Music</a>.</li>`
       : `<li class="pl-none small dim">Search for a song, an artist${c.id === "plex" ? " or an album" : ""}.</li>`;
     q("[data-results]").hidden = false;
     q("[data-more-row]").hidden = true;
@@ -189,7 +185,7 @@ export function findSong(showId, { onAdded } = {}) {
       q("[data-more-row]").hidden = r.page >= r.pages;
     } catch (e) {
       if (my !== seq) return;
-      ul.innerHTML = `<li class="pl-none"><p class="small warn">${icon("warning")} ${esc(e.message)}</p><p class="small dim">${c.id === "plex" ? "Check the server and token in Settings → Music." : "Finding songs needs this server to reach the internet. You can still upload a song file."}</p></li>`;
+      ul.innerHTML = `<li class="pl-none"><p class="small warn">${icon("warning")} ${esc(e.message)}</p><p class="small dim">${c.id === "plex" ? "Check the server and token in Settings → Music." : "This server needs the internet for this. You can still upload a song."}</p></li>`;
       q("[data-more-row]").hidden = true;
     } finally { if (my === seq) ul.setAttribute("aria-busy", "false"); }
   };
@@ -234,7 +230,7 @@ export function findSong(showId, { onAdded } = {}) {
     const use = e.target.closest("[data-use]");
     if (use) {
       const t = tracks.find(x => x.id === use.dataset.use);
-      if (t.owned && !await confirmDialog({ title: "Still under copyright?", message: `“${t.title}” looks like a cover of a song that's still owned by its writers. Whoever uploaded it can't give you the right to play it in public.`, confirmLabel: "Use it anyway" })) return;
+      if (t.owned && !await confirmDialog({ title: "Still under copyright?", message: `“${t.title}” looks like a cover of a song its writers still own: not free to play in public.`, confirmLabel: "Use it anyway" })) return;
       preview.pause(); playingId = null; paint();
       d.querySelectorAll("[data-use]").forEach(b => { if (b !== use) b.disabled = true; });
       use.innerHTML = `<span>Adding…</span>`;

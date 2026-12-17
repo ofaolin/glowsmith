@@ -17,7 +17,7 @@ import { liveSender } from "./device-util.js";
 import { studioGroups } from "./colorsets/index.js";
 import { showsCard } from "./dashboard-shows.js";
 
-const main = mountShell({ page: "dashboard", title: "Dashboard", subtitle: "Every controller in the house, at a glance." });
+const main = mountShell({ page: "dashboard", title: "Dashboard" });
 
 const allOn = h("button", { class: "btn btn-subtle", type: "button" }); allOn.innerHTML = `${icon("power")}<span>All on</span>`;
 const allOff = h("button", { class: "btn btn-subtle", type: "button" }); allOff.innerHTML = `${icon("moon")}<span>All off</span>`;
@@ -122,7 +122,7 @@ function setupBanner(st) {
   const sw = ["#ff3030", "#30ff60", "#ffd040", "#3080ff", "#ff40c0"];
   el.innerHTML = `<span class="setup-banner-art csp-strip" aria-hidden="true">${sw.map(c => `<i style="--c:${c}"></i>`).join("")}</span>
     <div class="setup-banner-text"><b id="setup-banner-t">${resume ? "Finish setting up" : "Choose your holidays and teams"}</b>
-      <span>${resume ? "Pick up the setup where you left it." : "Pick which holidays and sports teams get ready-made color sets in the Forge."}</span></div>
+      <span>${resume ? "Pick up where you left off." : "Color sets for the Forge."}</span></div>
     <div class="setup-banner-actions"><a class="btn btn-sm btn-primary" href="${resume ? "setup.html" : "setup.html?step=holidays"}">${resume ? "Continue setup" : "Choose"}</a>
       <button class="icon-btn icon-btn-sm ghost" type="button" data-dismiss aria-label="Dismiss">${icon("x")}</button></div>`;
   el.querySelector("[data-dismiss]").onclick = async () => {
@@ -140,7 +140,7 @@ function renderCards() {
     // only Home Assistant devices so far: a slim invitation instead of the big empty state
     for (const c of cards.values()) c.destroy(); cards.clear();
     cardsEl.innerHTML = `<div class="card house-invite dash-ctl-invite" style="grid-column:1/-1"><span class="house-invite-art">${icon("controller", { size: 24 })}</span>
-      <div class="house-invite-text"><b>No WLED controllers yet</b><span>Add your WLED lights to see them here with live previews and scenes.</span></div>
+      <div class="house-invite-text"><b>No WLED controllers yet</b></div>
       <div class="house-invite-actions"><button class="btn btn-sm btn-primary" type="button" data-add>${icon("plus")}<span>Add controller</span></button></div></div>`;
     cardsEl.querySelector("[data-add]").onclick = () => openControllerDialog({ onSaved: () => loadAll() });
     return;
@@ -150,7 +150,7 @@ function renderCards() {
     cardsEl.innerHTML = `<div class="empty dash-empty" style="grid-column:1/-1">
       <div class="empty-art">${icon("controller", { size: 64 })}</div>
       <div class="empty-title">Add your first WLED controller</div>
-      <p class="empty-text">Glowsmith can find controllers on your network, or you can type an address. Add as many as you like: roofline, tree, windows…</p>
+      <p class="empty-text">Find them on your network, or type an address.</p>
       <div class="empty-actions"><button class="btn btn-primary" type="button" data-add>${icon("search")}<span>Find controllers</span></button>
         <a class="btn btn-ghost" href="settings.html#controllers">${icon("settings")}<span>Settings</span></a></div></div>`;
     cardsEl.querySelector("[data-add]").onclick = () => openControllerDialog({ onSaved: () => loadAll() });
@@ -271,8 +271,8 @@ function makeCard(ctl) {
     box.hidden = !show;
     if (!show) { box.innerHTML = ""; return; }
     const outletOff = c.outlet && s.outlet?.state === "off";
-    const text = outletOff ? "Its outlet is switched off. Turn it on with the switch above; it takes a few seconds to boot."
-      : `Can't reach it at ${c.host}. Check that it's plugged in and on the Wi-Fi.`;
+    const text = outletOff ? "Its outlet is off. Turn it on above."
+      : `Can't reach ${c.host}. Is it on and on the Wi-Fi?`;
     if (box.dataset.text === text) return;
     box.dataset.text = text;
     box.innerHTML = `<span class="ctl-off-ic" aria-hidden="true">${icon(outletOff ? "plug" : "wifi-off", { size: 24 })}</span>
@@ -408,7 +408,7 @@ function renderDevices() {
   main.querySelector("#dev-sub").textContent = devices.length ? fmt.plural(devices.length, "device") : "";
   if (!devices.length) {
     devEl.innerHTML = `<div class="card house-invite dev-invite"><span class="house-invite-art">${icon("bulb", { size: 24 })}</span>
-      <div class="house-invite-text"><b>Other lights &amp; plugs</b><span>Govee and Hue lights, smart plugs, fans: anything Home Assistant switches can sit here and in schedules.</span></div>
+      <div class="house-invite-text"><b>Other lights &amp; plugs</b><span>Lights, plugs and fans from Home Assistant.</span></div>
       <div class="house-invite-actions"><button class="btn btn-sm btn-primary" type="button" data-add-dev>${icon("plus")}<span>Add device</span></button></div></div>`;
     return;
   }

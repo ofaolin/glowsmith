@@ -127,10 +127,10 @@ export class MusicCatalog {
   sources() {
     const plex = this.plexCfg();
     return [
-      { id: "plex", name: "Your Plex", hint: plex ? "Your own music on your Plex server: search, or browse an artist or album." : "Connect your Plex server in Settings → Music to pick songs you own.", configured: !!plex },
-      { id: "commons", name: "Wikimedia Commons", hint: "Free recordings on Wikimedia Commons: public domain, CC0, CC BY and CC BY-SA." },
-      { id: "archive", name: "Internet Archive", hint: "Public-domain and openly licensed audio on the Internet Archive, most downloaded first." },
-      { id: "openverse", name: "Community", hint: "Openly licensed uploads found through Openverse (mostly Jamendo). Quality varies." },
+      { id: "plex", name: "Your Plex", hint: plex ? "Your own music" : "Connect Plex in Settings → Music", configured: !!plex },
+      { id: "commons", name: "Wikimedia Commons", hint: "Public domain, CC0, CC BY and CC BY-SA recordings" },
+      { id: "archive", name: "Internet Archive", hint: "Public-domain and openly licensed audio" },
+      { id: "openverse", name: "Community", hint: "Openly licensed uploads via Openverse. Quality varies." },
     ];
   }
 

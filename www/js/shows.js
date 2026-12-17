@@ -9,11 +9,11 @@
 import { mountShell, setPageActions, popover } from "./shell.js";
 import { api } from "./api.js";
 import { subscribe } from "./sse.js";
-import { icon, esc, h, toast, withBusy, confirmDialog, openDialog } from "./ui.js";
+import { icon, esc, h, toast, withBusy, confirmDialog, openDialog, infoTip } from "./ui.js";
 import { SongFollower } from "./show-sync.js";
 import { outputsEditor, findSong } from "./show-settings.js";
 
-const main = mountShell({ page: "shows", title: "Shows", subtitle: "Music light shows: made here on a timeline or in xLights, streamed to your controllers in sync with the song." });
+const main = mountShell({ page: "shows", title: "Shows" });
 const newBtn = h("button", { class: "btn btn-primary", type: "button" }); newBtn.innerHTML = `${icon("plus")}<span>New show</span>`;
 const soundBtn = h("button", { class: "btn", type: "button", "data-sound-settings": "" }); soundBtn.innerHTML = `${icon("speaker")}<span>Sound &amp; power</span>`;
 const importBtn = h("button", { class: "btn", type: "button", "data-import": "" }); importBtn.innerHTML = `${icon("upload")}<span>Import from xLights</span>`;
@@ -30,19 +30,13 @@ main.insertAdjacentHTML("beforeend", `
     <ol class="pl-list" id="list" aria-busy="true" aria-labelledby="pl-t"></ol>
   </section>
   <details class="card show-howto">
-    <summary class="card-head"><span class="px-label">How to make a show</span></summary>
+    <summary class="card-head"><span class="px-label">From xLights</span></summary>
     <div class="card-body small">
-      <p><b>Made here:</b> <b>New show</b> opens the timeline editor. Add its song there (upload yours, or <b>Find a song</b>: hand-picked free Christmas recordings, Wikimedia Commons, the Internet Archive, or your own Plex server), then <b>Auto-build</b> a first draft, or lay WLED effects and your saved scenes on each controller's lane yourself. The preview is rendered by WLED's own effect code, the same frames the lights get.</p>
-      <p><b>From xLights:</b></p>
       <ol>
-        <li>In <a href="https://xlights.org" target="_blank" rel="noopener">xLights</a>, add each WLED controller on the <b>Controllers</b> tab as an Ethernet controller with protocol <b>DDP</b>. Note each one's <b>start channel</b> (3 channels per LED).</li>
-        <li>Sequence your song, then save. xLights writes a <code>.fseq</code> file next to the <code>.xsq</code> in your show folder.</li>
-        <li>Here: <b>Import from xLights</b> and pick the <code>.fseq</code>. In the show's settings that open, add the song and give each controller the same start channel as in xLights. <b>Test outputs</b> runs one rainbow across them in channel order, so you can check the order.</li>
-        <li><b>Play</b>.</li>
+        <li>In <a href="https://xlights.org" target="_blank" rel="noopener">xLights</a>, add each controller as an Ethernet controller with protocol <b>DDP</b>.</li>
+        <li>Sequence your song and save: xLights writes a <code>.fseq</code> next to the <code>.xsq</code>.</li>
+        <li><b>Import from xLights</b>, then give each controller the same start channel as in xLights.</li>
       </ol>
-      <p><b>Sound outside:</b> plug an FM transmitter or speakers into this server's sound output and pick <b>Sound &amp; power → From this server</b>, or into a computer with <b>Play the song here</b> on. Visitors can also listen on their phones at <a href="listen.html">listen.html</a>. <b>Schedules</b> can play a list of shows every evening.</p>
-      <p><b>Music:</b> most home light shows play songs the owner bought, and a free show at home is generally fine. If you take donations or charge admission, you need public performance licenses (ASCAP, BMI, SESAC, GMR). <b>Find a song</b> also has recordings that are free to play anywhere: Kevin MacLeod's arrangements, US military bands, and more on Wikimedia Commons and the Internet Archive; their credit is shown on the listen page.</p>
-      <p class="dim">WLED controllers take DDP on UDP port 4048 by default. While a show plays they show its frames instead of their own effect, and they go back to it when the show stops.</p>
     </div>
   </details>
   <section class="pl-bar" id="now" aria-live="polite" aria-label="Now playing"></section>`);
@@ -92,7 +86,7 @@ function renderList() {
   renderHead();
   if (!shows.length) {
     list.innerHTML = `<li class="empty"><div class="empty-art">${icon("music", { size: 64 })}</div><div class="empty-title">No shows yet</div>
-      <p class="empty-text">Make a show here on a timeline, or bring a sequence from xLights. Glowsmith streams it to your controllers and keeps it in time with the music.</p>
+      <p class="empty-text">Make one here, or import one from xLights.</p>
       <div class="empty-actions"><button class="btn" data-imp>${icon("upload")}<span>Import from xLights</span></button><button class="btn btn-primary" data-new>${icon("plus")}<span>New show</span></button></div></li>`;
     list.querySelector("[data-new]").onclick = newShow;
     list.querySelector("[data-imp]").onclick = importXlights;
@@ -245,8 +239,8 @@ function openSettings(id) {
               <div class="grow"><div class="show-file-name" data-song-name>${esc(cr ? cr.title : au.name || "Song")}</div>
                 <div class="small dim">${cr ? `${cr.creator ? `by ${esc(cr.creator)} · ` : ""}${cr.licenseUrl ? `<a href="${esc(cr.licenseUrl)}" target="_blank" rel="noopener">${esc(cr.licenseName)}</a>` : esc(cr.licenseName)}${cr.landing ? ` · <a href="${esc(cr.landing)}" target="_blank" rel="noopener">${esc(cr.source || "source")}</a>` : ""} · ` : ""}${mb(au.size)}</div></div>
             </div>
-            ${cr ? `<p class="small dim pl-credit">Credit, shown on the listen page: ${esc(cr.attribution || `“${cr.title}” by ${cr.creator || "unknown"}, ${cr.licenseName}`)}</p>` : ""}`
-          : `<p class="small dim">${seq?.media ? `The sequence was made for <b>${esc(seq.media)}</b>.` : "MP3, M4A, OGG, WAV or FLAC."} ${tl ? "The timeline is laid out on it." : "Needed to play the song with the show."}</p>`}
+            ${cr ? `<p class="small dim pl-credit">Credit: ${esc(cr.attribution || `“${cr.title}” by ${cr.creator || "unknown"}, ${cr.licenseName}`)}</p>` : ""}`
+          : `<p class="small dim">${seq?.media ? `The sequence was made for <b>${esc(seq.media)}</b>.` : "MP3, M4A, OGG, WAV or FLAC."}</p>`}
           ${mismatch ? `<p class="small warn">The sequence was made for ${esc(seq.media)}.</p>` : ""}
           <div class="row wrap">
             <button class="btn btn-sm" type="button" data-find>${icon("search")}<span>Find a song</span></button>
@@ -257,14 +251,14 @@ function openSettings(id) {
 
         ${tl ? `<section class="pl-sec" aria-labelledby="st-tl">
           <h3 class="px-label" id="st-tl">Timeline</h3>
-          <p class="small">${nCues ? `${nCues === 1 ? "1 cue" : nCues + " cues"} on ${new Set(tl.cues.map(c => c.controllerId)).size} of ${s.outputs.length} controllers · ${mmss(tl.durationMs)}${tl.bpm ? ` · ${Math.round(tl.bpm)} BPM` : ""}` : "No cues yet."} <span class="dim">WLED effects and your scenes, laid on the song's beats.</span></p>
+          <p class="small">${nCues ? `${nCues === 1 ? "1 cue" : nCues + " cues"} on ${new Set(tl.cues.map(c => c.controllerId)).size} of ${s.outputs.length} controllers · ${mmss(tl.durationMs)}${tl.bpm ? ` · ${Math.round(tl.bpm)} BPM` : ""}` : "No cues yet."}</p>
           <div class="row wrap"><a class="btn btn-sm btn-primary" href="timeline.html?s=${encodeURIComponent(s.id)}" data-edit>${icon("wave")}<span>${nCues ? "Edit timeline" : "Start the timeline"}</span></a></div>
         </section>` : `<section class="pl-sec" aria-labelledby="st-seq">
           <h3 class="px-label" id="st-seq">Sequence</h3>
           ${seq ? `<div class="show-file-name">${esc(seq.name || "sequence.fseq")}</div>
             <div class="small dim">${mmss(seq.durationMs)} · ${seq.frames.toLocaleString()} frames · ${seq.channels.toLocaleString()} channels (${Math.floor(seq.channels / 3).toLocaleString()} LEDs) · ${mb(seq.size)}${seq.compression !== "none" ? " · " + seq.compression : ""} · FSEQ ${esc(seq.version)}</div>
             ${seq.truncated ? `<div class="small warn">The file is cut off: it plays the frames that are there.</div>` : ""}`
-          : `<p class="small dim">No sequence yet: the <code>.fseq</code> file xLights saves next to your sequence.</p>`}
+          : `<p class="small dim">No sequence yet.</p>`}
           <div class="row wrap">
             <label class="btn btn-sm show-upload">${icon("upload")}<span>${seq ? "Replace" : "Upload .fseq"}</span><input type="file" accept=".fseq" data-seq hidden></label>
             <button class="btn btn-sm" type="button" data-test ${s.outputs.length ? "" : "disabled"}>${icon(isPlaying(s, "test") ? "stop" : "sparkle")}<span>${isPlaying(s, "test") ? "Stop test" : "Test outputs"}</span></button>
@@ -353,7 +347,7 @@ function importXlights() {
       sh = await api.shows.create({ name: freeName(file.name.replace(/\.fseq$/i, "").slice(0, 80) || "xLights show"), kind: "sequence" });
       const r = await api.shows.uploadSequence(sh.id, file);
       changed(r);
-      toast(`Imported “${r.name}”: ${mmss(r.sequence.durationMs)}. Now its song and start channels.`, { kind: "success" });
+      toast(`Imported “${r.name}”: ${mmss(r.sequence.durationMs)}`, { kind: "success" });
       openSettings(r.id);
     } catch (e) {
       if (sh) { await api.shows.remove(sh.id).catch(() => {}); shows = shows.filter(x => x.id !== sh.id); renderList(); }
@@ -366,7 +360,7 @@ function importXlights() {
 importBtn.onclick = importXlights;
 
 async function remove(s) {
-  if (!await confirmDialog({ title: `Delete "${s.name}"?`, message: "Its sequence and song are deleted from the server too.", confirmLabel: "Delete", danger: true })) return;
+  if (!await confirmDialog({ title: `Delete "${s.name}"?`, message: "Its sequence and song go too.", confirmLabel: "Delete", danger: true })) return;
   try {
     await api.shows.remove(s.id); shows = shows.filter(x => x.id !== s.id);
     if (sheet?.id === s.id) sheet.dialog.close();
@@ -394,7 +388,7 @@ async function play(s, opts = {}) {
   catch (e) { toast(e.message, { kind: "error" }); }
 }
 async function test(s) {
-  try { setPlayer(await api.shows.test(s.id, 10)); toast("A rainbow runs from the first channel to the last: check that it flows across your controllers in order.", { timeout: 8000 }); }
+  try { setPlayer(await api.shows.test(s.id, 10)); toast("Testing: the rainbow should flow across your controllers in order.", { timeout: 8000 }); }
   catch (e) { toast(e.message, { kind: "error" }); }
 }
 async function stop() {
@@ -519,22 +513,22 @@ async function soundSettings() {
             <div class="field-hint" data-found>Looking for players…</div></div>
           <div class="field"><label class="field-label" for="ss-dev">Sound device</label>
             <input id="ss-dev" class="input" data-device placeholder="Default" value="${esc(cfg.device || "")}" autocomplete="off" spellcheck="false">
-            <div class="field-hint">An ALSA device like <code>hw:1,0</code> for a USB sound card; empty = the default.</div></div>
+            <div class="field-hint">e.g. <code>hw:1,0</code></div></div>
         </div>
         <div class="field"><span class="field-label">Check the sound</span>
           <div class="row wrap"><button type="button" class="btn btn-sm" data-test-sound>${icon("play")}<span>Play 5 s of a song</span></button></div></div>
       </div>
       <fieldset class="fieldset stack gap-4" data-timing><legend class="field-label">Timing</legend>
-        <p class="small">Watch the lights and listen to the clicks. If a controller flashes after the click, raise its delay until they land together. <span data-timing-all></span></p>
-        <div class="field" data-lat-f><label class="field-label" for="ss-lat">Sound delay</label>
+        <p class="small">A controller flashes after the click? Raise its delay. <span data-timing-all></span></p>
+        <div class="field" data-lat-f><span class="field-label"><label for="ss-lat">Sound delay</label>${infoTip("The lights wait this long for the sound. Negative: the song waits.", { label: "Sound delay" })}</span>
           <div class="input-group" style="max-width:170px"><input id="ss-lat" type="number" class="input" min="-5000" max="5000" step="10" data-lat value="${cfg.latencyMs || 0}"><span class="input-addon">ms</span></div>
-          <div class="field-hint">How long the sound takes to come out: the lights wait this long. Negative: the song waits.</div></div>
+</div>
         <div class="field" data-songdelay-f><label class="field-label" for="ss-sdl">Song delay in this browser</label>
           <div class="input-group" style="max-width:170px"><input id="ss-sdl" type="number" class="input" min="-5000" max="5000" step="10" data-songdelay value="${delayMs()}"><span class="input-addon">ms</span></div>
-          <div class="field-hint">The song (and the clicks) play this much later here. The same as <b>Song delay</b> next to <b>Play the song here</b>.</div></div>
-        <div class="field"><span class="field-label" id="ss-dl-l">Controller delays</span>
+</div>
+        <div class="field"><span class="field-label"><span id="ss-dl-l">Controller delays</span>${infoTip("Each controller's frames go out this much early. Saved as you change them, for every show.", { label: "Controller delays" })}</span>
           ${controllers.length ? `<ul class="list" aria-labelledby="ss-dl-l" data-delays>${controllers.map(c => delayRow(c, cfg.delays?.[c.id] || 0)).join("")}</ul>` : `<p class="small dim">No controllers yet.</p>`}
-          <div class="field-hint">How late each controller shows what it's sent (Wi-Fi, long strings): its frames go out this much early. Saved as you change them, for every show.</div></div>
+</div>
         <div class="row wrap">
           <button type="button" class="btn" data-sync-start>${icon("play")}<span>Start the sync check</span></button>
           <button type="button" class="btn" data-sync-stop hidden>${icon("stop")}<span>Stop</span></button>
@@ -543,12 +537,11 @@ async function soundSettings() {
       <div class="field"><span class="field-label" id="ss-pw-l">Switch on with a show</span>
         ${devices.length ? `<div class="ctl-pick dev-pick" role="group" aria-labelledby="ss-pw-l">${devices.map(x => `<button type="button" class="chip" data-dev="${esc(x.id)}" aria-pressed="${(cfg.power || []).includes(x.id)}"><span class="swatch" style="background:${esc(x.color)}"></span><span>${esc(x.name)}</span></button>`).join("")}</div>
           <div class="row wrap" style="margin-top:8px"><span class="small">Off</span><div class="input-group" style="max-width:150px"><input type="number" class="input" min="0" max="3600" step="10" data-off value="${cfg.powerOffSec ?? 60}" aria-label="Seconds after the last show"><span class="input-addon">s</span></div><span class="small dim">after the last show ends</span></div>`
-        : `<p class="small dim">An FM transmitter or an amp on a smart plug: add it under <a href="settings.html#devices">Settings → Home Assistant devices</a>, then pick it here.</p>`}
+        : `<p class="small dim">Add a smart plug in <a href="settings.html#devices">Settings → Home Assistant devices</a>.</p>`}
       </div>
       <div class="field"><label class="field-label" for="ss-st">FM station</label>
         <input id="ss-st" class="input" style="max-width:220px" data-station maxlength="40" placeholder="88.1 FM" value="${esc(cfg.station || "")}">
-        <div class="field-hint">Shown on the listen page for visitors: <a href="${esc(listenUrl)}" target="_blank" rel="noopener">${esc(listenUrl)}</a>.
-          For visitors outside your Wi-Fi, publish just the listen page (without opening a port): <a href="https://github.com/ofaolin/glowsmith#the-listen-page-from-outside" target="_blank" rel="noopener">how</a>.</div></div>
+        <div class="field-hint">Shown on the <a href="${esc(listenUrl)}" target="_blank" rel="noopener">listen page</a> · <a href="https://github.com/ofaolin/glowsmith#the-listen-page-from-outside" target="_blank" rel="noopener">share it outside your Wi-Fi</a></div></div>
       <p class="field-error" data-err role="alert" hidden></p>
     </div>
     <div class="dialog-foot"><button class="btn btn-subtle" type="button" data-close>Cancel</button><button class="btn btn-primary" type="button" data-save>Save</button></div>`;
@@ -562,8 +555,8 @@ async function soundSettings() {
     d.querySelectorAll("[data-sound] button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.v === (cfg.sound || "browser"))));
     q("[data-server-f]").hidden = cfg.sound !== "server";
     q("[data-sound-hint]").innerHTML = cfg.sound === "server"
-      ? "From this computer's sound output (headphone jack, USB sound card) into an FM transmitter or speakers. In Docker the container needs the sound device (see the README)."
-      : "Turn on <b>Play the song here</b> on the Shows page of the browser whose computer feeds the transmitter or speakers.";
+      ? "The server's headphone jack or USB sound card. In Docker, pass the sound device through."
+      : "Turn on <b>Play the song here</b> in the browser connected to the speakers.";
     if (cfg.sound === "server" && info?.noSoundCard) q("[data-sound-hint]").innerHTML += `<p class="small warn" style="margin-top:6px">${icon("warning", { size: 12 })} ${esc(info.noSoundCard)}</p>`;
     syncTiming();
     if (info) {
@@ -578,8 +571,8 @@ async function soundSettings() {
     q("[data-lat-f]").hidden = !server;
     q("[data-songdelay-f]").hidden = server;
     q("[data-timing-all]").textContent = server
-      ? "If they all flash before the click, raise the sound delay instead."
-      : "If they all flash before the click, lower the song delay instead (it can go below 0).";
+      ? "All flash early? Raise the sound delay."
+      : "All flash early? Lower the song delay (it can go below 0).";
     const running = player.state !== "idle" && player.mode === "sync";
     const set = (el, t) => { if (el.textContent !== t) el.textContent = t; };   // unchanged text isn't announced again
     set(q("[data-sync-start]").querySelector("span"), running ? "Start again" : "Start the sync check");

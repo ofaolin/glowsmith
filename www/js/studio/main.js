@@ -49,7 +49,7 @@ async function start() {
     await importState();
     const restored = typeof restoreDraft === "function" ? restoreDraft(savedDraft) : false;
     renderStoreViews();
-    status(restored ? "Restored your unsent draft from last time. Send to lights when ready, or Copy lights to start over" : `${info.name || "WLED"} · ${COUNT} LEDs · WLED ${info.ver}`);
+    status(restored ? "Restored your unsent changes" : `${info.name || "WLED"} · ${COUNT} LEDs · WLED ${info.ver}`);
     // the rest, in the background (still one request at a time)
     const okStore = await loadStore();
     if (typeof loadPresets === "function") await loadPresets();
@@ -99,7 +99,7 @@ function showStartupError(e) {
   box.hidden = false;
   if (CTL_UNKNOWN) {
     box.querySelector("[data-title]").textContent = "This controller isn't in Glowsmith";
-    box.querySelector("[data-msg]").textContent = "It may have been removed. Pick another one on the dashboard, or add it in Settings.";
+    box.querySelector("[data-msg]").textContent = "It may have been removed.";
     box.querySelector("[data-power]").hidden = true; $("#startup-retry").hidden = true;
     box.querySelector('a[href="index.html"]')?.classList.add("btn-primary");
     $("#status").textContent = "No controller with this id"; $("#status").classList.remove("err");
@@ -107,8 +107,8 @@ function showStartupError(e) {
     return;
   }
   box.querySelector("[data-msg]").textContent = off
-    ? "Its outlet is switched off. Turn it on to start the controller (it takes a few seconds to boot)."
-    : "The controller didn't answer: " + e.message + ". Check that it's plugged in and on the Wi-Fi.";
+    ? "Its outlet is off."
+    : "The controller didn't answer: " + e.message + ". Is it on and on the Wi-Fi?";
   box.querySelector("[data-title]").textContent = off ? `${CTL_NAME || "This controller"} is powered off` : `Can't reach ${CTL_NAME || "the controller"}`;
   box.querySelector("[data-power]").hidden = !(SERVER_MODE && CID);
 }

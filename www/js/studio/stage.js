@@ -421,7 +421,7 @@ function renderHint() {
   if (!show) return;
   hintEl.innerHTML = DIRECT || !CID
     ? `Tap or drag across the LEDs to select them, or paint them with the brush.`
-    : `Tap or drag across the LEDs to select or paint them. <a href="layout.html">Draw your lights in the layout editor</a> to see and paint them on their real shape.`;
+    : `Tap or drag across the LEDs to select or paint them. <a href="layout.html">Draw your lights</a> to see their real shape.`;
 }
 
 function makeView() {

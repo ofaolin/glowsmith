@@ -8,7 +8,7 @@ import { daysText, triggerText, actionText, actionIcon, triggerIcon, seasonText,
 import { kindOf, deviceIcon, view, QUICK_COLORS, rgbToHex, hexToRgb, kelvinGradient, WARM_WHITE_K } from "./device-util.js";
 import { presetList, cachedPresets } from "./presets.js";
 
-const main = mountShell({ page: "schedules", title: "Schedules", subtitle: "Run on the server, so they work with every browser closed." });
+const main = mountShell({ page: "schedules", title: "Schedules" });
 const newBtn = h("button", { class: "btn btn-primary", type: "button" }); newBtn.innerHTML = `${icon("plus")}<span>New schedule</span>`;
 setPageActions([newBtn]);
 
@@ -64,7 +64,7 @@ async function loadSide() {
 function renderWarn() {
   const needs = schedules.some(s => s.trigger?.type === "sun") && !settings?.location;
   $("#locwarn").innerHTML = needs ? `<div class="callout callout-warn" style="margin-bottom:var(--s5)">${icon("warning")}<div><b>Sunrise and sunset need your location.</b>
-    Schedules that follow the sun won't run until it's set. <div class="callout-actions"><a class="btn btn-sm" href="settings.html#location">${icon("pin")}<span>Set location</span></a></div></div></div>` : "";
+    <div class="callout-actions"><a class="btn btn-sm" href="settings.html#location">${icon("pin")}<span>Set location</span></a></div></div></div>` : "";
 }
 
 /* ---------------------------------------------------- list */
@@ -86,7 +86,7 @@ function renderList() {
   const box = $("#list"); box.setAttribute("aria-busy", "false");
   if (!schedules.length) {
     box.innerHTML = `<div class="empty"><div class="empty-art">${icon("calendar", { size: 64 })}</div>
-      <div class="empty-title">No schedules yet</div><p class="empty-text">Turn the lights on at sunset, play a scene on weekends, switch everything off at bedtime: the server does it even with every browser closed.</p>
+      <div class="empty-title">No schedules yet</div><p class="empty-text">Lights on at sunset, off at bedtime. They run on the server.</p>
       <div class="empty-actions"><button class="btn btn-primary" data-new>${icon("plus")}<span>New schedule</span></button></div></div>`;
     box.querySelector("[data-new]").onclick = () => openEditor();
     return;
@@ -197,7 +197,7 @@ function openEditor(orig) {
         <div class="day-chips" role="group" aria-labelledby="se-days-l">${[1, 2, 3, 4, 5, 6, 0].map(i => `<button type="button" class="chip" data-day="${i}" aria-label="${DAYS_LONG[i]}">${DAYS[i]}</button>`).join("")}</div>
         <div class="row wrap" style="margin-top:6px"><button type="button" class="btn btn-xs btn-ghost" data-days="0123456">Every day</button><button type="button" class="btn btn-xs btn-ghost" data-days="12345">Weekdays</button><button type="button" class="btn btn-xs btn-ghost" data-days="06">Weekends</button></div></div>
       <div class="field">
-        <div class="form-row" style="min-height:0"><div class="form-row-text"><div class="form-row-title">Only part of the year</div><div class="form-row-sub">For a holiday season, e.g. Nov 15 – Jan 10.</div></div>
+        <div class="form-row" style="min-height:0"><div class="form-row-text"><div class="form-row-title">Only part of the year</div><div class="form-row-sub">e.g. Nov 15 – Jan 10</div></div>
           <input type="checkbox" class="switch" role="switch" data-season-on aria-label="Only part of the year" ${s.season ? "checked" : ""}></div>
         <div class="form-grid" data-season-f ${s.season ? "" : "hidden"}>
           <div class="field"><span class="field-label">From</span><div class="row">${mSel("from", fm)}<input type="number" class="input" style="width:76px;flex:none" min="1" max="31" data-from-d value="${+fd}" aria-label="Day"></div></div>
@@ -293,10 +293,10 @@ function openEditor(orig) {
   const names = l => l.map(x => x.name).join(", ");
   function hint(t) {
     const a = s.action, out = [];
-    if (a.type === "show") return "Each show plays on its own controllers (switched on first). When it ends, they go back to what they were doing.";
-    if (a.type === "show-stop") return "Stops the show or list of shows that is playing; the lights go back to what they were doing.";
+    if (a.type === "show") return "";
+    if (a.type === "show-stop") return "";
     if (a.type === "power") {
-      if (t.ctl.length) out.push(a.on ? "WLED: switches the outlet on (if it has one), waits for it to boot, then turns the lights on." : "WLED: fades the lights off, then switches the outlet off.");
+      if (t.ctl.length) out.push(a.on ? "WLED: outlet on, then lights on." : "WLED: lights fade off, then outlet off.");
       if (t.dev.length) out.push(`Home Assistant: turns ${t.dev.length === 1 ? "it" : "them"} ${a.on ? "on" : "off"}.`);
     } else if (a.type === "brightness") {
       if (t.ctl.length || t.lights.length) out.push("Turns them on first if they're off.");
@@ -305,7 +305,6 @@ function openEditor(orig) {
       if (t.ctl.length) out.push("Turns the controller on first if it's off.");
       if (t.dev.length) out.push(`<span class="warn">WLED only: ${esc(names(t.dev))} ${t.dev.length === 1 ? "is" : "are"} skipped.</span>`);
     } else if (a.type === "light") {
-      if (t.lights.length) out.push("Turns the lights on with this look. Options a light can't do are skipped for it.");
       const skip = [...t.ctl.map(ctlName), ...t.switches.map(x => x.name)];
       if (skip.length) out.push(`<span class="warn">Home Assistant lights only: ${esc(skip.join(", "))} ${skip.length === 1 ? "is" : "are"} skipped.</span>`);
     }
@@ -367,14 +366,14 @@ function openEditor(orig) {
     lists.forEach((l, i) => (l || []).forEach(p => { if (!byId.has(p.id)) byId.set(p.id, []); byId.get(p.id).push({ ctl: s.controllers[i], name: p.name, playlist: p.playlist }); }));
     const ids = [...byId.keys()].sort((a, b) => a - b);
     const failed = s.controllers.filter((_, i) => !lists[i]);
-    if (!ids.length) { box.innerHTML = `<p class="small dim">${failed.length ? "Couldn't load presets from " + esc(failed.map(ctlName).join(", ")) + "." : "These controllers have no presets yet. Save a scene in the Forge first."}</p>`; return; }
+    if (!ids.length) { box.innerHTML = `<p class="small dim">${failed.length ? "Couldn't load presets from " + esc(failed.map(ctlName).join(", ")) + "." : "No presets yet: save a scene in the Forge."}</p>`; return; }
     if (!(s.action.ps > 0)) s.action.ps = ids[0];
     box.innerHTML = `<select class="select" data-ps aria-label="Preset">${ids.map(id => {
       const n = byId.get(id), names = [...new Set(n.map(x => x.name))];
       const all = n.length === s.controllers.length;
       return `<option value="${id}"${id === s.action.ps ? " selected" : ""}>${esc(names.join(" / "))}${n.some(x => x.playlist) ? " (playlist)" : ""} · #${id}${all ? "" : " · not on every controller"}</option>`;
     }).join("")}${byId.has(s.action.ps) ? "" : `<option value="${s.action.ps}" selected>Preset #${s.action.ps}</option>`}</select>
-    ${s.controllers.length > 1 ? `<div class="field-hint" style="margin-top:6px">WLED presets are numbered per controller; preset #${s.action.ps} is played on each one.</div>` : ""}
+    ${s.controllers.length > 1 ? `<div class="field-hint" style="margin-top:6px">Preset #${s.action.ps} plays on each controller.</div>` : ""}
     ${failed.length ? `<div class="field-hint warn">Couldn't reach ${esc(failed.map(ctlName).join(", "))}.</div>` : ""}`;
     box.querySelector("[data-ps]").onchange = e => { s.action.ps = +e.target.value; renderPresets(); sync(); };
     sync();

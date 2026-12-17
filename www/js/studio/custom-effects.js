@@ -328,7 +328,7 @@ function effDlgEl() {
     </div>
     <label class="inl" style="margin-top:8px" title="Fade from one step into the next instead of switching instantly"><input type="checkbox" id="effsmooth"> Smooth (fade between steps)</label>
     <h3 title="Every step of the animation. Tap or drag across boxes to repaint them with the selected color">4 · Frames <span class="muted" id="effcount"></span></h3>
-    <p class="muted" style="margin:0 0 6px">Fine-tune any frame: pick a color above (or the eraser), then tap or drag across a frame's boxes. Times are seconds.</p>
+    <p class="muted" style="margin:0 0 6px">Pick a color above, then tap or drag across a frame's boxes.</p>
     <div id="effframes"></div>
     <div class="btns">
       <button id="effaddfr" class="mini" title="Add a copy of the last frame at the end">+ Frame</button>
