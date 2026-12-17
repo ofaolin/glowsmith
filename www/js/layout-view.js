@@ -7,6 +7,10 @@
 //   lv.refresh()          // controllers/statuses changed: re-evaluate who streams
 //   lv.reload()           // layouts / the view changed on the server
 //
+// The timeline editor shows the same view lit by its own preview instead of the controllers:
+//   const lv = createLayoutView(el, { controllers, frames: "external", title: "Your house", lit: () => [ids] });
+//   lv.setFrame(controllerId, rgb, ledCount); lv.clearFrames(); lv.destroy();
+//
 // Live frames come from live-hub.js, so the cards' mini strips and this view
 // share ONE websocket per controller (a controller used by several layouts
 // lights all of them). Streaming pauses while the view is off-screen or the
@@ -33,7 +37,8 @@ const cleanItem = it => ({
   rotation: round(((it.rotation % 360) + 360) % 360, 2), z: it.z, showBackground: it.showBackground !== false,
 });
 
-export function createLayoutView(el, { controllers = () => [], status = () => null } = {}) {
+export function createLayoutView(el, { controllers = () => [], status = () => null, frames = "live", title = "Layout view", lit = () => [] } = {}) {
+  const external = frames === "external";    // frames come from setFrame (the editor's preview), not the controllers
   let list = null;                 // layout summaries [{ id, name, updatedAt, controllers }]
   const layouts = new Map();       // id → normalized full layout (fetched as needed)
   let saved = null;                // the server's view, or null (never saved: derived default)
@@ -46,7 +51,7 @@ export function createLayoutView(el, { controllers = () => [], status = () => nu
   el.hidden = true;
   // It was there last time: hold its place from the first frame, so the cards under it
   // don't get pushed down when the layouts arrive.
-  if (lsGet(LS_SHOWN) === "1" && !lsGet(LS_HIDE)) renderPlaceholder();
+  if (!external && lsGet(LS_SHOWN) === "1" && !lsGet(LS_HIDE)) renderPlaceholder();
 
   const ctl = id => controllers().find(c => c.id === id);
   const ledCount = id => status(id)?.info?.leds?.count || 0;
@@ -103,7 +108,7 @@ export function createLayoutView(el, { controllers = () => [], status = () => nu
   }
   function setComp(l) {
     if (!l) { for (const w of watchers.values()) w.close(); watchers.clear(); view?.destroy(); view = null; comp = null; return; }
-    const ids = new Set(l.runs.map(r => r.controllerId).filter(Boolean));
+    const ids = new Set(external ? [] : l.runs.map(r => r.controllerId).filter(Boolean));
     for (const [id, w] of watchers) if (!ids.has(id)) { w.close(); watchers.delete(id); view?.clearFrames(id); }
     for (const id of ids) if (!watchers.has(id)) {
       const w = watchLive(id, {
@@ -120,6 +125,7 @@ export function createLayoutView(el, { controllers = () => [], status = () => nu
   /** controllers/statuses changed */
   function refresh() {
     if (!comp) { if (list && !list.length && !el.classList.contains("house-invite")) renderEmpty(); return; }
+    if (external) { renderLegend(); return; }
     for (const [id, w] of watchers) {
       const s = status(id);
       const want = visible && !document.hidden && !!s?.online && s.state?.on !== false && !!ctl(id);
@@ -440,7 +446,7 @@ export function createLayoutView(el, { controllers = () => [], status = () => nu
       el.className = "card lv";
       el.innerHTML = `
         <div class="card-head lv-head">
-          <span class="px-label" id="lv-h">Layout view</span>
+          <span class="px-label" id="lv-h">${esc(title)}</span>
           <span class="lv-sub"></span>
           <span class="spacer"></span>
           <span class="lv-actions"></span>
@@ -598,6 +604,13 @@ export function createLayoutView(el, { controllers = () => [], status = () => nu
   }
   function renderLegend() {
     const box = el.querySelector(".lv-legend"); if (!box || !comp) return;
+    if (external) {   // the controllers this preview lights
+      const on = new Set(lit()), drawn = [...new Set(comp.runs.map(r => r.controllerId).filter(Boolean))];
+      const html = drawn.map(id => { const c = ctl(id); return c ? `<span class="hl-item"><span class="mini-dot" style="background:${esc(c.color || "#6aa8ff")}"></span><b class="truncate">${esc(c.name)}</b><span class="hl-state" data-state="${on.has(id) ? "online" : "off"}">${on.has(id) ? "in this show" : "not in this show"}</span></span>` : ""; }).join("")
+        || `<span class="dim small">These layouts have no lights mapped to a controller yet.</span>`;
+      if (box.__html !== html) { box.__html = html; box.innerHTML = html; }
+      return;
+    }
     const rows = [...watchers.keys()].map(id => {
       const c = ctl(id), s = status(id), w = watchers.get(id);
       if (!c) return `<span class="hl-item"><span class="mini-dot" style="background:#5d6574"></span><span class="dim">Removed controller</span></span>`;
@@ -614,6 +627,13 @@ export function createLayoutView(el, { controllers = () => [], status = () => nu
     if (box.__html !== html) { box.__html = html; box.innerHTML = html; }   // refresh() runs on every status event: skip identical rewrites
   }
   function renderEmpty() {
+    if (external) {
+      el.hidden = false; el.className = "card lv house-invite";
+      el.innerHTML = `<div class="house-invite-art" aria-hidden="true">${icon("layout", { size: 32 })}</div>
+        <div class="house-invite-text"><b>See the show on your house</b><span>Draw your roofline, tree and windows in Layouts, and the preview plays on them, as on the dashboard.</span></div>
+        <div class="house-invite-actions"><a class="btn btn-sm btn-primary" href="layout.html">${icon("plus")}<span>Create a layout</span></a></div>`;
+      return;
+    }
     lsSet(LS_SHOWN, "0");
     if (editing) exitEdit();
     if (lsGet(LS_HIDE) || !controllers().length) { el.hidden = true; el.innerHTML = ""; return; }
@@ -639,8 +659,8 @@ export function createLayoutView(el, { controllers = () => [], status = () => nu
 
   const io = new IntersectionObserver(es => { visible = es.some(e => e.isIntersecting); refresh(); }, { rootMargin: "40px" });
   document.addEventListener("visibilitychange", refresh);
-  subscribe("layouts", () => reload());
-  subscribe("views", d => {
+  const offLayouts = subscribe("layouts", () => reload());
+  const offViews = subscribe("views", d => {
     if (d?.id && d.id !== VIEW_ID) return;
     if (editing && d?.updatedAt && d.updatedAt === base) return;     // our own save
     if (!editing && d?.updatedAt && d.updatedAt === saved?.updatedAt) return;
@@ -659,6 +679,12 @@ export function createLayoutView(el, { controllers = () => [], status = () => nu
       return { corners: hs.corners.map(c), center: c(hs.center), rotate: c(hs.rotate) };
     },
   };
-  window.__layoutView = apiObj;
+  if (external) Object.assign(apiObj, {
+    /** a controller's lights from the editor's preview */
+    setFrame(id, rgb, leds) { view?.setFrame(id, rgb, leds); },
+    clearFrames(id) { view?.clearFrames(id); },
+    destroy() { offLayouts(); offViews(); io.disconnect(); ro?.disconnect(); document.removeEventListener("visibilitychange", refresh); setComp(null); el.innerHTML = ""; },
+  });
+  else window.__layoutView = apiObj;
   return apiObj;
 }

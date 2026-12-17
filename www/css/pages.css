@@ -585,8 +585,11 @@ button.dev-set:focus-visible { box-shadow: var(--focus); }
 .tle-stage-mode { position: absolute; top: 6px; right: 6px; z-index: 2; }
 .tle-stage-mode button { padding: 2px 8px; min-height: 26px; font-size: var(--fs-xs); }
 .tle-stage { padding-right: 170px; }
-.tle-house { height: clamp(180px, 28dvh, 320px); border: 1px solid var(--line); border-radius: var(--r); overflow: hidden; background: var(--canvas-bg, #0c0e13); position: relative; }
-.tle-house-msg { padding: var(--s4); padding-right: 180px; }
+/* the house: the dashboard's Layout view card (layout-view.css), lit by the preview */
+.tle-house > .lv { margin-bottom: 0; }
+.tle-house .lv-stage { height: clamp(200px, 30dvh, 400px); }
+.tle-house .lv-head { padding-right: 190px; }   /* the Strips / House switch sits over the head's right end */
+.tle-house .lv-editing .lv-stage { height: clamp(300px, 50dvh, 600px); }
 .tle-auto { --btn-bd: var(--accent); --btn-fg: var(--accent); }
 /* group lanes ("All controllers" and your groups) */
 .tle-lane.is-group .tle-head { background: color-mix(in srgb, var(--accent) 8%, var(--panel-2)); }
@@ -659,7 +662,6 @@ button.dev-set:focus-visible { box-shadow: var(--focus); }
   .tle-bar { position: static; }
   .tle-tools [data-snap] span, .tle-tools [data-add] span, .tle-tools [data-settings] span, .tle-tools [data-auto] span { display: none; }
   .tle-stage { padding-right: var(--s3); padding-top: 38px; }
-  .tle-house-msg { padding-right: var(--s4); padding-top: 40px; }
   .tle-grid3 { grid-template-columns: 1fr 1fr; }
   .tle-grid3 > :last-child { grid-column: span 2; }
 }

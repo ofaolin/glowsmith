@@ -24,7 +24,7 @@ import { autoBuild, suggestParts, STYLES, FEELS } from "./show-autobuild.js";
 import { effectDialog, colorSetDialog, drawPicture, paletteCss, saveLook, PICTURE, allColorSets, colorStrip } from "./timeline-fxpicker.js";
 import "./fx-meta.js";
 const FXM = globalThis.GLOWSMITH_FX;
-import { housePreview } from "./timeline-house.js";
+import { createLayoutView } from "./layout-view.js";
 import { outputsEditor, findSong } from "./show-settings.js";
 import { where as stemsWhere, separate as separateStems, analyze as analyzeStems, decodeStemFiles, STEM_LABELS } from "./stems.js";
 import { SongFollower } from "./show-sync.js";
@@ -62,7 +62,7 @@ const lanes = new Map();         // controllerId → { renderer, canvas, ctx, im
 let song = null;                 // { url, duration, peaks, mono, rate, energy } once decoded
 let clock = 0, lastFrameAt = 0, pvStartT = 0, pvStartAt = 0;
 let stageMode = (() => { try { return localStorage.getItem(STAGE_KEY) || "strips"; } catch { return "strips"; } })();
-let house = null, houseFor = "";
+let house = null;                 // the dashboard's Layout view, lit by the preview (made the first time House is chosen)
 let fxDlg = null;                // the effect dialog while it is open (it follows the cue as it changes)
 let baseTl = "";                // the server's timeline (JSON) that `base` stands for: a change to anything else isn't a conflict
 let outsDraft = null;            // controllers & LEDs being edited in the Show panel (not saved yet)
@@ -556,19 +556,11 @@ async function setStage(m) {
   const strips = $(".tle-stage"), hEl = $(".tle-house");
   if (!strips) return;
   if (stageMode === "strips") { strips.hidden = false; hEl.hidden = true; return; }
-  const key = order().join(",");
-  if (house && houseFor === key) { strips.hidden = true; hEl.hidden = false; drawStage(true); return; }
-  house?.destroy(); house = null; houseFor = key;
-  hEl.hidden = false; strips.hidden = true;
-  hEl.innerHTML = `<div class="tle-house-msg small dim">Loading your layouts…</div>`;
-  try {
-    const colors = Object.fromEntries(controllers.map(c => [c.id, c.color]));
-    hEl.innerHTML = "";
-    house = await housePreview(hEl, { controllerIds: order(), controllerColors: colors });
-    if (!house) {
-      hEl.innerHTML = `<div class="tle-house-msg small dim">None of your layouts has these controllers yet. Draw your house in <a href="layout.html">Layouts</a> to preview the show on it.</div>`;
-    } else drawStage(true);
-  } catch (e) { hEl.innerHTML = `<div class="tle-house-msg small warn">Couldn't load your layouts: ${esc(e.message)}</div>`; }
+  strips.hidden = true; hEl.hidden = false;
+  // the dashboard's Layout view (the same arrangement, saved as the view "main"), lit by this preview instead of the controllers
+  house ||= createLayoutView(hEl.appendChild(h("div")), { controllers: () => controllers, frames: "external", title: "Your house", lit: () => order() });
+  house.refresh();
+  drawStage(true);
 }
 function drawStage(step = false) {
   const now = performance.now();

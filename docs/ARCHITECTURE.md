@@ -1076,10 +1076,12 @@ Cue = { …, controllerId: controller id | group id | "all",
   singer's pitch as a color; every cue keeps the set of its first color
   (`cset`). Scope:
   the song or one section; replace the cues there, or keep them and fill around.
-- **Preview** (strips, or **House**: the layouts that have the show's
-  controllers, placed as in the dashboard's view `main`, drawn by `LayoutView`,
-  `www/js/timeline-house.js`) plays the song in the browser and renders at its
-  clock. **On the lights** saves, then plays from the playhead on the server
+- **Preview** (strips, or **House**: the dashboard's Layout view itself,
+  `createLayoutView(el, { frames: "external" })` in `www/js/layout-view.js`: the
+  same arrangement (view `main`), card, labels and Edit, and its ~30 fps redraw
+  cap, lit by `setFrame` from the preview instead of the controllers' live
+  streams; the legend says which controllers are in the show) plays the song in
+  the browser and renders at its clock. **On the lights** saves, then plays from the playhead on the server
   (`POST play {startMs}`); the playhead and preview follow the server, the
   song follows with `SongFollower`, and saved changes reach the lights at once
   (`player.updateTimeline`).

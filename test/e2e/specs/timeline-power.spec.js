@@ -447,14 +447,20 @@ test("instruments: separated on the Glowsmith server (Safari, plain http, no Web
   await page.evaluate(() => localStorage.removeItem("glowsmith:stems-on"));
 });
 
-test("the house preview: your layouts, or how to make one", async ({ page }) => {
+test("the house preview: the dashboard's Layout view, lit by the preview (or how to make one)", async ({ page }) => {
   await open(page);
   await page.getByRole("button", { name: "House", exact: true }).click();
   await expect(page.locator(".tle-house")).toBeVisible();
-  await until(() => page.evaluate(() => !!window.__timeline.house || /layouts/.test(document.querySelector(".tle-house")?.textContent || "")), { message: "house or hint" });
-  const has = await page.evaluate(() => !!window.__timeline.house);
-  if (has) await expect(page.locator(".tle-house canvas")).toBeVisible();
-  else await expect(page.locator(".tle-house")).toContainText("Layouts");
+  const card = page.locator(".tle-house .lv");
+  await until(() => page.evaluate(() => !!document.querySelector(".tle-house .lv-canvas canvas") || /Create a layout/.test(document.querySelector(".tle-house")?.textContent || "")), { message: "the view or the invite" });
+  if (await page.locator(".tle-house .lv-canvas canvas").count()) {
+    await expect(card.locator(".lv-head")).toContainText("Your house");
+    // the preview lights it: play a moment and the view draws frames
+    const f0 = await page.evaluate(() => window.__timeline.house.view.stats.frames);
+    await page.keyboard.press("Space");
+    await until(() => page.evaluate(f => window.__timeline.house.view.stats.frames > f + 5, f0), { message: "frames drawn" });
+    await page.keyboard.press("Space");
+  } else await expect(page.locator(".tle-house")).toContainText("Create a layout");
   await page.getByRole("button", { name: "Strips", exact: true }).click();
   await expect(page.locator(".tle-stage")).toBeVisible();
 });
