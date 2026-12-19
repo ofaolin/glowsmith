@@ -202,6 +202,7 @@ async function flushStore() {
         const st = normStore(fresh); fns.forEach(f => f(st));
         await check();
         await uploadFile(STORE_FILE, JSON.stringify(st));
+        try { sessionStorage.removeItem("glowsmith:forgeNone"); } catch {}   // the show editor remembers controllers without the file
         store = st; storePending.forEach(f => f(store));  // changes made while this was writing still show
         cacheSet("store", store); renderStoreViews();
       });
