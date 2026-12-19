@@ -120,3 +120,48 @@ test("all off / all on", async ({ page, stack }) => {
   await expect(page.locator(".toast", { hasText: /All controllers on|Everything on/ })).toBeVisible({ timeout: 60000 });
   for (const c of Object.values(stack.ctl)) await expect(card(page, c.id).locator(".ctl-state b")).toHaveText("On", { timeout: 20000 });
 });
+
+test("live strip: a solid color is drawn once, a change shows at once, a quick tab switch keeps the socket", async ({ page, stack }) => {
+  const c = stack.ctl.roof;
+  await stack.emu("roof", "/json/state", { transition: 0, seg: [{ id: 0, fx: 0, col: [[255, 0, 0]] }] });   // no fade: the frames settle at once
+  await page.goto("/");
+  await waitDashboard(page);
+  const el = card(page, c.id);
+  await expect(el.locator(".ctl-state b")).toHaveText("On", { timeout: 20000 });
+  await until(async () => (await stack.emuState("roof")).liveClient, { message: "roof live view requested" });
+  const sel = `.ctl-card[data-id="${c.id}"] canvas.led-strip`;
+  // does the strip show a color? (r, g, b: the dominant channel high, the others low)
+  const shows = (page, ch) => page.evaluate(([sel, ch]) => {
+    const cv = document.querySelector(sel), d = cv.getContext("2d").getImageData(0, 0, cv.width, cv.height).data;
+    for (let i = 0; i < d.length; i += 4) if (d[i + ch] > 200 && d[i + (ch + 1) % 3] < 60 && d[i + (ch + 2) % 3] < 60) return true;
+    return false;
+  }, [sel, ch]);
+  await until(() => shows(page, 0), { message: "red on the strip" });
+  await sleep(500);
+  // the controller keeps sending the same frame 25 times a second; the strip is not repainted for it
+  await page.evaluate(sel => {
+    window.__stripPaints = 0;
+    const P = CanvasRenderingContext2D.prototype, fr = P.fillRect;
+    P.fillRect = function (x, y, w, h) { if (this.canvas === document.querySelector(sel) && x === 0 && y === 0 && w === this.canvas.width) window.__stripPaints++; return fr.call(this, x, y, w, h); };
+  }, sel);
+  await sleep(2000);
+  expect(await page.evaluate(() => window.__stripPaints)).toBe(0);
+  // a changed color is on the strip within a frame or two
+  const t0 = Date.now();
+  await stack.emu("roof", "/json/state", { transition: 0, seg: [{ id: 0, fx: 0, col: [[0, 0, 255]] }] });
+  await until(() => shows(page, 2), { interval: 10, message: "blue on the strip" });
+  expect(Date.now() - t0, "ms from the change to the strip showing it").toBeLessThan(400);
+  // the tab hidden for a moment: the live socket stays (no reconnect when it comes back)
+  const wsCount = () => page.evaluate(id => performance.getEntriesByType("resource").filter(e => e.name.includes(`/c/${id}/ws`)).length, c.id);
+  const hide = v => page.evaluate(v => { if (v) Object.defineProperty(document, "hidden", { value: true, configurable: true }); else delete document.hidden; document.dispatchEvent(new Event("visibilitychange")); }, v);
+  const n0 = await wsCount();
+  await hide(true); await sleep(500); await hide(false); await sleep(500);
+  expect(await wsCount()).toBe(n0);
+  expect((await stack.debug()).links[c.id].ws).toBe(1);
+  // hidden for longer: the socket is released; back again, the strip shows the lights without waiting for them to change
+  await hide(true);
+  await until(async () => (await stack.debug()).links[c.id].ws === 0, { message: "live socket released while hidden" });
+  await page.evaluate(sel => { const cv = document.querySelector(sel); cv.getContext("2d").clearRect(0, 0, cv.width, cv.height); }, sel);
+  await hide(false);
+  await until(() => shows(page, 2), { message: "blue again after the tab is shown" });
+});

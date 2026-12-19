@@ -12,7 +12,7 @@
 //   withBusy(button, promiseOrFn) → result (sets aria-busy while pending)
 //   fmt.relTime(date) fmt.time(date) fmt.dateTime(date) fmt.day(date) fmt.duration(ms) fmt.plural(n, word)
 //   fmt.pct(bri) fmt.offset(min)
-//   debounce(fn, ms)  rafThrottle(fn)  sleep(ms)  clamp(v, a, b)
+//   debounce(fn, ms)  rafThrottle(fn, minMs)  sleep(ms)  clamp(v, a, b)
 //   openDialog(dialogEl) / closeDialog(dialogEl)   (scroll lock + focus restore)
 
 /* ------------------------------------------------------------------ */
@@ -1346,7 +1346,18 @@ export function h(tag, attrs = {}, ...kids) {
   return el;
 }
 export function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
-export function rafThrottle(fn) { let id = 0, args; return (...a) => { args = a; if (!id) id = requestAnimationFrame(() => { id = 0; fn(...args); }); }; }
+/** Runs fn once per animation frame with the latest arguments; `minMs` spaces runs further apart (e.g. 66 for ~15 fps). */
+export function rafThrottle(fn, minMs = 0) {
+  let id = 0, timer = 0, args, last = -1e9;
+  const run = () => { id = 0; last = performance.now(); fn(...args); };
+  return (...a) => {
+    args = a;
+    if (id || timer) return;
+    const wait = minMs - (performance.now() - last);
+    if (wait > 1) timer = setTimeout(() => { timer = 0; id = requestAnimationFrame(run); }, wait);
+    else id = requestAnimationFrame(run);
+  };
+}
 
 /** Marks a button busy while the promise runs; returns its result (rethrows). */
 export async function withBusy(btn, work) {

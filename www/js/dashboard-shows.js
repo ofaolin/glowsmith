@@ -38,7 +38,7 @@ export function showsCard(el, { soundFromServer = () => false } = {}) {
     const ready = shows.filter(s => !missing(s));
     const now = busy() ? `<div class="dsh-now" role="status">
         <div class="row dsh-now-head">${icon(player.mode === "test" ? "bolt" : "music", { size: 14 })}<b class="truncate grow">${esc(player.name || "Show")}</b><span class="small mono dim" data-time></span></div>
-        <div class="progress dsh-progress"><i data-bar></i></div>
+        <div class="progress progress-scaled dsh-progress"><i data-bar></i></div>
         <div class="row dsh-now-foot"><span class="small dim truncate grow">${player.state === "starting" ? "Starting…" : player.list ? `${player.list.index + 1} of ${player.list.count}${player.list.next ? ` · next: ${esc(player.list.next.name)}` : ""}` : player.loop ? "On repeat" : ""}</span>
           ${song.blocked && listening() ? `<button class="btn btn-xs" type="button" data-unblock>${icon("play")}<span>Start sound</span></button>` : ""}
           <button class="btn btn-xs" type="button" data-stop>${icon("stop")}<span>Stop</span></button></div></div>` : "";
@@ -56,12 +56,16 @@ export function showsCard(el, { soundFromServer = () => false } = {}) {
       </div>`;
     tick();
   }
+  // the bar is a transform (no layout, no paint on the main thread: components.css .progress-scaled); the
+  // text node is written only when the second changes
+  let timeEl = null, barEl = null, timeText = "";
   function tick() {
-    const t = el.querySelector("[data-time]"), bar = el.querySelector("[data-bar]");
-    if (!t || !busy()) return;
-    const p = position();
-    t.textContent = `${mmss(p)} / ${mmss(player.durationMs || 0)}`;
-    bar.style.width = `${player.durationMs ? Math.min(100, 100 * p / player.durationMs) : 0}%`;
+    if (!busy()) return;
+    if (!timeEl?.isConnected) { timeEl = el.querySelector("[data-time]"); barEl = el.querySelector("[data-bar]"); timeText = ""; }
+    if (!timeEl) return;
+    const p = position(), text = `${mmss(p)} / ${mmss(player.durationMs || 0)}`;
+    if (text !== timeText) { timeText = text; timeEl.textContent = text; }
+    barEl.style.transform = `scaleX(${player.durationMs ? Math.min(1, p / player.durationMs).toFixed(4) : 0})`;
   }
   const unlock = s => { if (listening() && s?.audio) song.unlock(songUrl(s)); };
   // replaced: a later play or stop overtook this request; its own state comes by SSE

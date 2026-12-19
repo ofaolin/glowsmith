@@ -217,7 +217,8 @@ function makeCard(ctl) {
     </div>`;
   const q = s => el.querySelector(s);
   const sw = q(".switch"), bri = q(".slider"), out = q("output"), cv = q("canvas"), note = q(".ctl-strip-note"), stateEl = q(".ctl-state"), nameEl = q(".ctl-name");
-  const paint = rafThrottle(() => drawStrip(cv, frame));
+  // ~15 fps is plenty for a 12 px strip (frames only come when the lights change: live.js)
+  const paint = rafThrottle(() => drawStrip(cv, frame), 66);
   // shared with the layout view: one websocket per controller (live-hub.js)
   const link = watchLive(ctl.id, {
     onFrame: f => { if (link.wanted) { frame = f; paint(); } },

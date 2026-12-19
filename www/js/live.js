@@ -10,17 +10,26 @@
 // ({"lv":true}) when it's alone; otherwise it reports "elsewhere" and checks
 // again every 10 s, taking over once the other viewer has left.
 //
+// onFrame gets each frame whose bytes differ from the previous one (WLED keeps sending a
+// static effect's unchanged frame at the same rate; nobody needs to redraw it).
+//
 //   drawStrip(canvas, rgbBytes | [[r,g,b]...], { gap })  — rAF-friendly strip painter
 
 const MAX_ACTIVE = 6;
 const active = new Set();
+/** The same LED bytes as last time? (frames are a few hundred bytes: a full compare is cheaper than a redraw) */
+export function sameFrame(a, b) {
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
 const waiting = new Set();          // wanted, but MAX_ACTIVE sockets are already open: started when one stops
 
 export class LiveLink {
   constructor(url, { onFrame, onState, onMode } = {}) {
     this.url = url; this.onFrame = onFrame; this.onState = onState; this.onMode = onMode;
     this.ws = null; this.mode = "idle"; this.want = false; this.lastMsg = 0; this.lastFrame = 0; this.lastProbe = 0; this.failures = 0;
-    this.timer = 0; this.tick = 0; this.qTimer = 0; this.lvAsked = false;
+    this.timer = 0; this.tick = 0; this.qTimer = 0; this.lvAsked = false; this.last = null;   // last = the frame bytes last handed out
   }
   setMode(m) { if (m !== this.mode) { this.mode = m; this.onMode?.(m); } }
   start() {
@@ -40,7 +49,7 @@ export class LiveLink {
   }
   take() { this.send({ lv: true }); this.lvAsked = true; this.lastFrame = performance.now(); this.setMode("live"); }
   send(o) { try { if (this.ws?.readyState === 1) this.ws.send(JSON.stringify(o)); } catch {} }
-  drop() { clearTimeout(this.qTimer); this.qTimer = 0; const w = this.ws; this.ws = null; if (w) { w.onclose = w.onmessage = w.onerror = null; try { if (w.readyState === 1 && this.lvAsked) w.send('{"lv":false}'); w.close(); } catch {} } this.lvAsked = false; }
+  drop() { clearTimeout(this.qTimer); this.qTimer = 0; this.last = null; const w = this.ws; this.ws = null; if (w) { w.onclose = w.onmessage = w.onerror = null; try { if (w.readyState === 1 && this.lvAsked) w.send('{"lv":false}'); w.close(); } catch {} } this.lvAsked = false; }
   connect() {
     if (!this.want) return;
     this.drop(); this.setMode("connecting");
@@ -75,7 +84,12 @@ export class LiveLink {
       if (b[0] !== 76) return;           // 'L'
       this.lastFrame = performance.now(); this.failures = 0;
       if (this.mode !== "live") this.setMode("live");
-      this.onFrame?.(b.subarray(b[1] === 2 ? 4 : 2));
+      const f = b.subarray(b[1] === 2 ? 4 : 2);
+      // WLED sends frames at a steady rate even when nothing changes (a solid color, a paused
+      // effect): the same bytes again are not a new frame, so nothing gets redrawn for them
+      if (sameFrame(this.last, f)) return;
+      this.last = f;
+      this.onFrame?.(f);
     };
     ws.onerror = () => {};
     ws.onclose = () => {
@@ -104,9 +118,22 @@ let stripCol = "";
 const stripBg = () => stripCol ||= getComputedStyle(document.documentElement).getPropertyValue("--strip-bg").trim() || "#05060a";
 document.addEventListener("themechange", () => { stripCol = ""; });
 
+// Each strip canvas's CSS size, kept by a ResizeObserver: reading clientWidth on every frame forces a
+// layout whenever something else on the page changed the DOM since the last one (a progress bar, a
+// status line…), and the strips are repainted many times a second.
+const sizes = new WeakMap();   // canvas → [width, height] in CSS px
+const sizer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(es => {
+  for (const e of es) { const b = e.contentBoxSize?.[0]; sizes.set(e.target, b ? [b.inlineSize, b.blockSize] : [e.contentRect.width, e.contentRect.height]); }
+}) : null;
+function stripSize(cv) {
+  let s = sizes.get(cv);
+  if (!s) { s = [cv.clientWidth, cv.clientHeight]; sizes.set(cv, s); sizer?.observe(cv); }   // read once; the observer keeps it current
+  return s;
+}
+
 /** Paint LED colors along a canvas (sized to its CSS box × devicePixelRatio). */
 export function drawStrip(cv, data, { gap = true, max } = {}) {
-  const W = cv.clientWidth, H = cv.clientHeight; if (!W || !H) return;
+  const [W, H] = stripSize(cv); if (!W || !H) return;
   const dpr = Math.min(2, devicePixelRatio || 1), w = Math.round(W * dpr), h = Math.round(H * dpr);
   if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
   const ctx = cv.getContext("2d");
