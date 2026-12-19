@@ -85,3 +85,64 @@ test("player: a looping timeline made shorter while it plays: WLED's clock keeps
   assert.ok(clocks.every((c, i) => !i || c > clocks[i - 1]), `the clock goes forward on every frame: ${clocks.map(Math.round)}`);
   assert.ok(clocks.at(-1) - clocks[0] > 250, "…at the speed of time");
 });
+
+test("player: stop returns at once; the controllers are handed back in the background; a play right after isn't undone; close waits", async t => {
+  const ctl = { id: "A", name: "A", host: "127.0.0.1", ddpPort: 5999 };
+  const handBacks = [];
+  const player = new Player({
+    shows: { get: () => mkShow("a"), audioPath: () => null },
+    controllers: { get: () => ctl, list: () => [ctl], status: () => null, ensurePowered: async () => {}, pollSoon() {},
+      link: () => ({ json: async (_p, body) => { handBacks.push(Date.now()); await wait(400); return body; } }) },
+    sender: { send() {} }, createEngine, delays: () => ({}),
+  });
+  t.after(() => player.close());
+  await player.play("a");
+  let t0 = Date.now();
+  const st = await player.stop();
+  assert.equal(st.state, "idle");
+  assert.ok(Date.now() - t0 < 200, `stop didn't wait for the hand-back (${Date.now() - t0} ms)`);
+  assert.equal(handBacks.length, 1, "the hand-back is on its way");
+  // play again right away: it plays, and keeps playing once the old hand-back lands
+  await player.play("a");
+  await wait(500);
+  assert.equal(player.status().state, "playing");
+  assert.equal(handBacks.length, 1, "no further hand-back for a controller that is streaming again");
+  // shutting down hands the run back, and the promise waits for it (bounded by the caller)
+  t0 = Date.now();
+  await player.close();
+  assert.equal(handBacks.length, 2);
+  assert.ok(Date.now() - t0 >= 350, "close waited for the hand-back");
+});
+
+test("player: a name that won't resolve doesn't hold the show; the address it last reported stands in; IPv6 is refused clearly", async t => {
+  const ctls = {
+    A: { id: "A", name: "A", host: "127.0.0.1", ddpPort: 5999 },
+    B: { id: "B", name: "B", host: "slow.local", ddpPort: 5999 },
+    C: { id: "C", name: "C", host: "[::1]", ddpPort: 5999 },
+    D: { id: "D", name: "D", host: "nope.invalid", ddpPort: 5999 },
+  };
+  const show = { ...mkShow("a"), outputs: Object.keys(ctls).map((id, i) => ({ controllerId: id, channel: 1 + i * 30, leds: 10 })) };
+  let known = null;
+  const player = new Player({
+    shows: { get: () => show, audioPath: () => null },
+    controllers: { get: id => ctls[id], list: () => Object.values(ctls), status: id => id === "B" ? known : null, ensurePowered: async () => {}, pollSoon() {}, link: () => null },
+    sender: { send() {} }, createEngine, delays: () => ({}),
+    lookup: host => host === "nope.invalid" ? Promise.reject(Object.assign(new Error("getaddrinfo ENOTFOUND nope.invalid"), { code: "ENOTFOUND" })) : new Promise(() => {}), lookupMs: 100,
+  });
+  t.after(() => player.close());
+  let t0 = Date.now();
+  let st = await player.play("a");
+  assert.ok(Date.now() - t0 < 1000, `started within the lookup's bound (${Date.now() - t0} ms)`);
+  const out = id => st.outputs.find(o => o.controllerId === id);
+  assert.equal(out("A").error, null);
+  assert.match(out("B").error, /couldn't be found in 0.1 s/);
+  assert.match(out("C").error, /IPv6/);
+  assert.match(out("D").error, /ENOTFOUND/);
+  await player.stop();
+  // the address B reported while it was online stands in when its name is slow (not when the name doesn't exist)
+  known = { online: true, info: { ip: "127.0.0.1" } };
+  st = await player.play("a");
+  assert.equal(out("B").error, null);
+  assert.equal(out("B").ip, "127.0.0.1");
+  assert.match(out("D").error, /ENOTFOUND/);
+});

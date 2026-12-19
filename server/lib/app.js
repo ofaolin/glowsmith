@@ -191,18 +191,25 @@ export function readExactly(req, n) {
     req.on("data", onData); req.on("end", onEnd); req.on("error", onErr); req.on("aborted", onAbort);
   });
 }
-/** the listen port's visitor: the address a tunnel or proxy on this computer / network says, else the socket's */
-export function clientOf(req) {
+/** the listen port's visitor: the address a tunnel or proxy on this computer / network says, else the socket's.
+ *  proxy: "cloudflare" (LISTEN_PROXY) trusts cf-connecting-ip; anything else only the last x-forwarded-for entry
+ *  (a visitor can send a cf-connecting-ip of their own through any other proxy; the last hop's entry they can't) */
+export function clientOf(req, proxy = null) {
   const peer = String(req.socket?.remoteAddress || "");
   const p = peer.replace(/^::ffff:/, "");
   const local = /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.)/.test(p) || p === "::1" || /^f[cd]/i.test(p) || /^fe80/i.test(p);
   if (local) {
-    const cf = String(req.headers["cf-connecting-ip"] || "").trim();
+    const cf = proxy === "cloudflare" ? String(req.headers["cf-connecting-ip"] || "").trim() : "";
     if (cf) return cf.slice(0, 64);
     const xff = String(req.headers["x-forwarded-for"] || "").split(",").map(x => x.trim()).filter(Boolean);
     if (xff.length) return xff.at(-1).slice(0, 64);   // the last: what the proxy in front of us added
   }
   return peer;
+}
+/** PUT's If-Match: the version the edit is based on, from `"<v>"` or `W/"<v>"` (as GET's ETag says it); null = none, or `*` */
+function ifMatch(req) {
+  const im = String(req.headers["if-match"] || "").trim().replace(/^W\//, "").replace(/^"(.*)"$/, "$1");
+  return im && im !== "*" ? im : null;
 }
 
 export function createApp(opts = {}) {
@@ -231,6 +238,9 @@ export function createApp(opts = {}) {
     // the listen page alone on its own port (for a tunnel or proxy to publish; nothing else is served there)
     listenPort: opts.listenPort ?? (Number((opts.env || process.env).LISTEN_PORT) || null),
     listenIdleMs: opts.listenIdleMs ?? null,    // tests: the listen port's idle timeout (default 30 s)
+    // what is in front of the listen port: "cloudflare" trusts its cf-connecting-ip for the per-visitor cap (see clientOf)
+    listenProxy: opts.listenProxy ?? (String((opts.env || process.env).LISTEN_PROXY || "").trim().toLowerCase() || null),
+    listenMaxConnections: opts.listenMaxConnections ?? (Number((opts.env || process.env).LISTEN_MAX_CONNECTIONS) || 256),
     audioPlayers: opts.audioPlayers || null,   // tests: { ffplay: path, ... } instead of looking on PATH
     soundDevice: opts.soundDevice || null,     // tests: () => null | "why there's no sound card" (default: lib/audio-out.js soundDeviceProblem)
     musicFetch: opts.musicFetch || null,       // tests: a fake fetch for the music catalog (lib/music.js)
@@ -844,8 +854,7 @@ export function createApp(opts = {}) {
             { etag: `W/"${v}"`, cacheKey: `layout:${b}:${v}` });
         }
         if (m === "PUT") {
-          const im = String(req.headers["if-match"] || "").trim().replace(/^W\//, "").replace(/^"(.*)"$/, "$1");
-          const l = await layouts.put(b, await readJsonBody(req, MAX_LAYOUT_BYTES), { ifMatch: im && im !== "*" ? im : null });
+          const l = await layouts.put(b, await readJsonBody(req, MAX_LAYOUT_BYTES), { ifMatch: ifMatch(req) });
           // gzipped (a layout with its photo is MBs) and cached for the GETs that follow
           return sendJsonFor(req, res, 200, l, { cacheKey: `layout:${b}:${l.updatedAt}` });
         }
@@ -867,8 +876,7 @@ export function createApp(opts = {}) {
       if (seg.length === 2) {
         if (m === "GET") return okc(effects.get(b));
         if (m === "PUT") {
-          const im = String(req.headers["if-match"] || "").trim().replace(/^W\//, "").replace(/^"(.*)"$/, "$1");
-          return ok(await effects.put(b, await readJsonBody(req, MAX_EFFECT_BYTES), { ifMatch: im && im !== "*" ? im : null }));
+          return ok(await effects.put(b, await readJsonBody(req, MAX_EFFECT_BYTES), { ifMatch: ifMatch(req) }));
         }
         if (m === "DELETE") { await effects.remove(b); return ok({ ok: true }); }
         return notAllowed();
@@ -919,7 +927,7 @@ export function createApp(opts = {}) {
       if (seg.length === 3 && c === "timeline") {
         if (m === "GET") return ok(shows.get(b).timeline || null);
         if (m !== "PUT") return notAllowed();
-        const sh = await shows.putTimeline(b, await readJsonBody(req, 4 * 1024 * 1024), { ifMatch: req.headers["if-match"]?.replace(/^"|"$/g, "") || null });
+        const sh = await shows.putTimeline(b, await readJsonBody(req, 4 * 1024 * 1024), { ifMatch: ifMatch(req) });
         player.updateTimeline(sh);
         return ok(sh);
       }
@@ -982,7 +990,7 @@ export function createApp(opts = {}) {
         let pcm;
         try { pcm = await readExactly(req, Number(req.headers["content-length"])); }
         finally { stemUpload = false; }
-        return ok(stemJobs.start(pcm, opts));
+        return ok(stemJobs.start(pcm, opts, { admitted: true }));   // the memory was checked before the song came in (the song itself takes some)
       }
       if (b === "jobs" && seg.length === 3) {
         const id = decodeSeg(c);
@@ -1113,9 +1121,8 @@ export function createApp(opts = {}) {
       if (seg.length === 2) {
         if (m === "GET") return okc(views.get(b));
         if (m === "PUT") {
-          const im = String(req.headers["if-match"] || "").trim().replace(/^W\//, "").replace(/^"(.*)"$/, "$1");
           const inm = String(req.headers["if-none-match"] || "").trim() === "*";
-          return ok(await views.put(b, await readJsonBody(req, MAX_VIEW_BYTES), { ifMatch: im && im !== "*" ? im : null, ifNoneMatch: inm }));
+          return ok(await views.put(b, await readJsonBody(req, MAX_VIEW_BYTES), { ifMatch: ifMatch(req), ifNoneMatch: inm }));
         }
         if (m === "DELETE") { await views.remove(b); return ok({ ok: true }); }
         return notAllowed();
@@ -1177,7 +1184,9 @@ export function createApp(opts = {}) {
     }
   }
 
-  const server = http.createServer({ requestTimeout: 300000, headersTimeout: 30000, keepAliveTimeout: 5000 }, (req, res) => {
+  // requestTimeout counts the whole body: a 1 GB sequence or a 200 MB song over slow Wi-Fi takes longer than minutes
+  // (2 h is as good as none); headersTimeout and the sockets' idle timeout keep a slowloris out
+  const server = http.createServer({ requestTimeout: 2 * 3600 * 1000, headersTimeout: 30000, keepAliveTimeout: 5000 }, (req, res) => {
     handle(req, res).catch(e => { log.error("unhandled:", e); try { sendError(res, e, log); } catch {} });
   });
   server.on("clientError", (err, socket) => {
@@ -1239,7 +1248,7 @@ export function createApp(opts = {}) {
       if (LISTEN_FILES.has(p)) { if (await serveStatic(req, res, p)) return; }
       else if (LISTEN_API_RE.test(p)) {
         if (!p.includes("/audio/")) return await api(req, res, url);
-        const who = clientOf(req), mine = listenByClient.get(who) || 0;
+        const who = clientOf(req, o.listenProxy), mine = listenByClient.get(who) || 0;
         if (listenStreams >= LISTEN_MAX_STREAMS || mine >= LISTEN_PER_CLIENT) throw new HttpError(503, "too many listeners right now: try again in a minute");
         listenStreams++; listenByClient.set(who, mine + 1);
         res.once("close", () => {
@@ -1256,9 +1265,11 @@ export function createApp(opts = {}) {
       sendError(res, e, log);
     }
   }
-  const listenServer = o.listenPort != null ? http.createServer({ requestTimeout: 120000, headersTimeout: 20000, keepAliveTimeout: 5000 }, (req, res) => {
+  // connectionsCheckingInterval: how often the timeouts are looked at (the default 30 s would let headersTimeout fire late)
+  const listenServer = o.listenPort != null ? http.createServer({ requestTimeout: 120000, headersTimeout: 20000, keepAliveTimeout: 5000, connectionsCheckingInterval: 5000 }, (req, res) => {
     handleListen(req, res).catch(e => { log.error("listen page:", e); try { sendError(res, e, log); } catch {} });
   }) : null;
+  if (listenServer) listenServer.maxConnections = o.listenMaxConnections;   // the internet is in front of this one
   listenServer?.on("clientError", (err, socket) => socket.destroy());
   // a visitor that stops reading (or sending) holds its stream: closed once nothing has moved for a while
   listenServer?.setTimeout(LISTEN_IDLE_MS, socket => socket.destroy());
@@ -1283,12 +1294,15 @@ export function createApp(opts = {}) {
     close(graceMs = 5000) {
       return closing ||= (async () => {
         scheduler.stop();
-        player.close();
+        // the controllers go back to their own effects (bounded: a hung one doesn't hold the shutdown)
+        const handBack = player.close();
+        stemJobs.close();
         audioOut.stop();
         dropClicks();
         if (clickDir) try { fs.rmSync(clickDir, { recursive: true, force: true }); } catch {}
         clearTimeout(powerOffTimer);
         ddp.close();
+        await Promise.race([handBack, new Promise(r => setTimeout(r, Math.min(graceMs, 3000)).unref())]);   // before the links close
         controllers.stop();
         live.stop();
         sse.close();

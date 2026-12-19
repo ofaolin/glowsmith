@@ -44,6 +44,7 @@ export const SYNC_LEAD_MS = 1000;      // the first beat: after the sound player
 const SYNC_KEEPALIVE_MS = 100;         // frames are sent when a flash starts or ends, and at least this often
 const SYNC_WHITE = 180;                // not full white: every LED at once, briefly (power supplies)
 const STATUS_EVERY_MS = 1000;
+const LOOKUP_MS = 1500;                // a name (wled.local) that doesn't resolve in this long: that controller is skipped, the others start on time
 
 export class Player {
   // shows: Shows; controllers: Controllers; sender: DdpSender;
@@ -52,8 +53,11 @@ export class Player {
   // onBusy(): something starts (power on the FM transmitter…); onIdle(): nothing plays any more
   // positions(outputs) → Map(controllerId → LED positions in the house): for Glowsmith's own effects that cross it (house-map.js)
   // delays() → { controllerId: ms } how late each controller shows its frames (read on every frame: changes apply at once)
-  constructor({ shows, controllers, sender, log, emit, activity, createEngine, audio = null, onBusy, onIdle, now = () => performance.now(), gapMs = LIST_GAP_MS, positions = null, delays = null }) {
-    Object.assign(this, { shows, controllers, sender, log, now, createEngine, audio, gapMs, positions, delays });
+  // lookup(host) → IPv4 address of a controller's name; lookupMs: how long it may take (tests)
+  constructor({ shows, controllers, sender, log, emit, activity, createEngine, audio = null, onBusy, onIdle, now = () => performance.now(), gapMs = LIST_GAP_MS, positions = null, delays = null,
+    lookup = host => dns.lookup(host, { family: 4 }).then(r => r.address), lookupMs = LOOKUP_MS }) {
+    Object.assign(this, { shows, controllers, sender, log, now, createEngine, audio, gapMs, positions, delays, lookup, lookupMs });
+    this.handBacks = new Set();   // hand-backs ({"live": false}) still on their way, from runs that were stopped
     this.emit = emit || (() => {});
     this.activity = activity || (() => {});
     this.onBusy = onBusy || (() => {});
@@ -329,11 +333,25 @@ export class Player {
       try {
         const host = parseHost(ctl.host)?.hostname;
         if (!host) throw new Error("bad address");
-        t.ip = net.isIP(host) ? host : (await dns.lookup(host, { family: 4 })).address;
+        // a name: looked up for a bounded time (mDNS can take seconds); too slow, the address the controller itself
+        // reported to the status polls does (a name that doesn't exist is an error: the host was mistyped)
+        const ip = net.isIP(host) ? host : await this.#lookup(host).catch(e => (e.timedOut && this.#knownIp(o.controllerId)) || Promise.reject(e));
+        if (net.isIP(ip) !== 4) throw new Error("IPv6 isn't supported for streaming yet: give the controller an IPv4 address");
+        t.ip = ip;
         await this.controllers.ensurePowered(o.controllerId);
       } catch (e) { t.error = e.message; }
       return t;
     }));
+  }
+  // the IPv4 address a controller reported while it was online (not WLED's own access point)
+  #knownIp(controllerId) {
+    const st = this.controllers.status?.(controllerId), ip = st?.online ? st.info?.ip : null;
+    return net.isIPv4(ip) && ip !== "0.0.0.0" && ip !== "4.3.2.1" ? ip : null;
+  }
+  #lookup(host) {
+    let t;
+    const late = new Promise((_, reject) => { t = setTimeout(() => reject(Object.assign(new Error(`${host} couldn't be found in ${this.lookupMs / 1000} s (DNS / mDNS)`), { timedOut: true })), this.lookupMs); t.unref?.(); });
+    return Promise.race([Promise.resolve().then(() => this.lookup(host)), late]).finally(() => clearTimeout(t));
   }
 
   #tick(c) {
@@ -464,11 +482,21 @@ export class Player {
     this.#emit();
     this.#idleIfDone();
     if (!handBack) return;
-    // hand the controllers back to their own effects now, not after WLED's timeout
-    const back = c.targets.filter(t => !t.error && !keep?.has(t.controllerId) && !this.streaming(t.controllerId));
-    await Promise.all(back.map(t =>
-      this.controllers.link(t.controllerId)?.json("/json/state", { live: false }, { timeoutMs: 3000, waitMs: 5000 }).catch(() => {})));
-    this.#repoll(back);
+    await this.#handBack(c.targets.filter(t => !t.error && !keep?.has(t.controllerId)));
+  }
+
+  // hand the controllers back to their own effects now, not after WLED's timeout; one a new run has taken meanwhile
+  // (play right after stop) is left in realtime mode. Tracked, so a shutdown can wait for them (close)
+  #handBack(targets) {
+    const p = (async () => {
+      const back = targets.filter(t => !this.streaming(t.controllerId));
+      await Promise.all(back.map(t => this.streaming(t.controllerId) ? null :
+        this.controllers.link(t.controllerId)?.json("/json/state", { live: false }, { timeoutMs: 3000, waitMs: 5000 }).catch(() => {})));
+      this.#repoll(back);
+    })();
+    this.handBacks.add(p);
+    p.finally(() => this.handBacks.delete(p)).catch(() => {});
+    return p;
   }
 
   #idleIfDone() {
@@ -482,21 +510,24 @@ export class Player {
     t.unref?.();
   }
 
-  /** Stop what is playing (if anything), and the list it belongs to. */
+  /** Stop what is playing (if anything), and the list it belongs to. The run ends at once (no more frames, the
+   *  song stops, the status says idle); the controllers are handed back in the background (a hung one takes seconds). */
   async stop(reason = "stopped") {
     const hadList = !!this.list;
     this.#clearList();
     this.req++;   // a start still on its way gives up
-    if (this.cur) await this.#end(reason);
+    if (this.cur) this.#end(reason).catch(e => this.log?.warn?.(`player: ${e.message}`));
     else if (hadList) { this.#emit(); this.#idleIfDone(); }
     return this.status();
   }
 
+  /** Shutting down: the run ends; → a promise of the hand-backs (the caller bounds the wait) */
   close() {
     this.req++;
     this.#clearList();
     const c = this.cur;
     this.cur = null;
-    if (c) this.#release(c);
+    if (c) { this.#release(c); this.#handBack(c.targets.filter(t => !t.error)).catch(() => {}); }
+    return Promise.all([...this.handBacks]).then(() => {}, () => {});
   }
 }

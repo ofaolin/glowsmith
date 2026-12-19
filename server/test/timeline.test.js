@@ -343,3 +343,22 @@ test("a loop started part way through goes round from the start", async t => {
   await until(() => px(a)?.[1] === 255, 2000, "green again");
   await api(s.base, "/api/player/stop", "POST", {});
 });
+
+test("timeline save with If-Match as GET's ETag says it (W/\"…\"): accepted, like the plain version", async t => {
+  const s = await startApp();
+  t.after(() => s.close());
+  const show = (await api(s.base, "/api/shows", "POST", { name: "Tagged", kind: "timeline" })).json();
+  const etag = (await api(s.base, `/api/shows/${show.id}`)).headers.etag;
+  assert.equal(etag, `W/"${show.updatedAt}"`);
+  const tl = { durationMs: 20000, bpm: null, beatOffsetMs: 0, cues: [] };
+  const put = tag => request(s.base, `/api/shows/${show.id}/timeline`, { method: "PUT", body: JSON.stringify(tl), headers: { "content-type": "application/json", "if-match": tag } });
+  let r = await put(etag);
+  assert.equal(r.status, 200, r.text());
+  const v2 = r.json().updatedAt;
+  r = await put(etag);
+  assert.equal(r.status, 409, "the old tag, weak or not, is a conflict");
+  r = await put(`"${v2}"`);
+  assert.equal(r.status, 200, r.text());
+  r = await put(`W/"${r.json().updatedAt}"`);
+  assert.equal(r.status, 200, r.text());
+});

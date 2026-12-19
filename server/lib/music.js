@@ -68,6 +68,35 @@ export function isPrivateAddress(a) {
 }
 const dnsAll = host => dns.promises.lookup(host, { all: true, verbatim: true }).then(l => l.map(x => x.address));
 
+// a song's bytes: this long for the headers, then this long without a byte arriving. An abort signal on the fetch
+// would also cut the body once it fired (a slow download, a browser pausing a preview), so the body gets its own watch.
+export const BODY_TIMEOUTS = { headersMs: 60000, stallMs: 30000 };
+/** fetch with the time limit on the headers alone: the body streams for as long as it keeps moving (see stalled) */
+async function fetchHeaders(fetchFn, url, init, ms) {
+  const ac = new AbortController();
+  const t = setTimeout(() => ac.abort(Object.assign(new Error(`no answer in ${Math.round(ms / 1000)} s`), { name: "TimeoutError" })), ms);
+  try { return await fetchFn(url, { ...init, signal: ac.signal }); } finally { clearTimeout(t); }
+}
+/** the body as a Node stream that fails (and cancels the download) when the far end sends nothing for stallMs.
+ *  The clock runs only while we're waiting on the far end: a browser that pauses a preview (buffer full) isn't a stall */
+function stalled(body, stallMs) {
+  const reader = body.getReader();
+  let timer = null;
+  const out = new Readable({
+    read() {
+      timer = setTimeout(() => out.destroy(new Error(`the download stalled (nothing for ${Math.round(stallMs / 1000)} s)`)), stallMs);
+      timer.unref?.();
+      reader.read().then(({ done, value }) => {
+        clearTimeout(timer);
+        if (done) out.push(null);
+        else out.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+      }, e => { clearTimeout(timer); out.destroy(e); });
+    },
+    destroy(err, cb) { clearTimeout(timer); reader.cancel().catch(() => {}); cb(err); },
+  });
+  return out;
+}
+
 const plexKey = v => /^\d{1,12}$/.test(String(v ?? "")) ? String(v) : null;
 const str = (v, n = 300) => typeof v === "string" ? v.slice(0, n) : null;
 const httpsUrl = v => { try { const u = new URL(v); return u.protocol === "https:" ? u.href : null; } catch { return null; } };
@@ -119,9 +148,10 @@ export function toTrack(r) {
 export class MusicCatalog {
   // fetch: injectable (tests); api / commonsApi / archive: base URLs; plex: () => settings.music.plex | null
   // lookup: host → its addresses, to refuse a file server on this network (default: DNS, with the real fetch only)
-  constructor({ fetch: f = globalThis.fetch, api = MUSIC_API, commonsApi = COMMONS_API, archive = ARCHIVE, plex = () => null, log, timeoutMs = 15000, lookup } = {}) {
+  // bodyTimeouts: { headersMs, stallMs } for a song's bytes (tests)
+  constructor({ fetch: f = globalThis.fetch, api = MUSIC_API, commonsApi = COMMONS_API, archive = ARCHIVE, plex = () => null, log, timeoutMs = 15000, lookup, bodyTimeouts = {} } = {}) {
     this.fetch = f; this.api = api.replace(/\/$/, ""); this.commonsApi = commonsApi; this.archive = archive.replace(/\/$/, "");
-    this.plexCfg = plex; this.log = log; this.timeoutMs = timeoutMs;
+    this.plexCfg = plex; this.log = log; this.timeoutMs = timeoutMs; this.bodyTimeouts = { ...BODY_TIMEOUTS, ...bodyTimeouts };
     this.lookup = lookup !== undefined ? lookup : f === globalThis.fetch ? dnsAll : null;
     const own = { commons: siteOf(this.commonsApi), archive: siteOf(this.archive), openverse: siteOf(this.api) };
     this.fileSites = Object.fromEntries(Object.entries(FILE_SITES).map(([k, v]) => [k, [...new Set([...v, own[k]].filter(Boolean))]]));
@@ -207,18 +237,18 @@ export class MusicCatalog {
     const track = await this.track(id);
     const isPlex = track.source === "plex";
     const src = isPlex ? track.file : track.file || track.url;
-    const signal = AbortSignal.timeout(180000);
+    const { headersMs, stallMs } = this.bodyTimeouts;
     let r;
     try {
       if (isPlex) {
         this.#onPlex(src);
-        r = await this.fetch(src, { headers: { "User-Agent": UA, ...this.#plexHeaders() }, redirect: "error", signal });
+        r = await fetchHeaders(this.fetch, src, { headers: { "User-Agent": UA, ...this.#plexHeaders() }, redirect: "error" }, headersMs);
       } else {
         // redirects one at a time: each place must be one of the source's file servers, over HTTPS
         let url = src;
         for (let hop = 0; ; hop++) {
           await this.#fileServerOk(track.source, url);
-          r = await this.fetch(url, { headers: { "User-Agent": UA }, redirect: "manual", signal });
+          r = await fetchHeaders(this.fetch, url, { headers: { "User-Agent": UA }, redirect: "manual" }, headersMs);
           const to = r.status >= 300 && r.status < 400 ? r.headers.get("location") : null;
           if (!to) break;
           r.body?.cancel?.().catch?.(() => {});
@@ -234,7 +264,7 @@ export class MusicCatalog {
     const ct = String(r.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
     if (ct.startsWith("text/") || ct.includes("json") || ct.includes("html")) { r.body.cancel?.().catch?.(() => {}); throw new HttpError(502, "the song's download wasn't an audio file"); }
     const size = Number(r.headers.get("content-length")) || null;
-    return { track, size, stream: Readable.fromWeb(r.body) };
+    return { track, size, stream: stalled(r.body, stallMs) };
   }
 
   // a free source's file: HTTPS, on one of its file servers, not an address on this network
@@ -444,7 +474,7 @@ export class MusicCatalog {
     if (!t) throw new HttpError(404, "that song isn't there any more");
     this.#onPlex(t.file);
     let r;
-    try { r = await this.fetch(t.file, { headers: { ...this.#plexHeaders(), ...(req.headers.range ? { Range: req.headers.range } : {}) }, redirect: "error", signal: AbortSignal.timeout(60000) }); }
+    try { r = await fetchHeaders(this.fetch, t.file, { headers: { ...this.#plexHeaders(), ...(req.headers.range ? { Range: req.headers.range } : {}) }, redirect: "error" }, this.bodyTimeouts.headersMs); }
     catch (e) { throw new HttpError(502, `couldn't reach your Plex server: ${e.cause?.code || e.message}`); }
     if (!r.ok) throw new HttpError(502, `your Plex server answered ${r.status}`);
     // only sound goes on to the browser (not a page or a file from somewhere else)
@@ -454,7 +484,7 @@ export class MusicCatalog {
     for (const [k, n] of [["content-length", "Content-Length"], ["content-range", "Content-Range"]]) { const v = r.headers.get(k); if (v) h[n] = v; }
     res.writeHead(r.status === 206 ? 206 : 200, h);
     if (req.method === "HEAD" || !r.body) { res.end(); r.body?.cancel?.().catch?.(() => {}); return; }
-    const s = Readable.fromWeb(r.body);
+    const s = stalled(r.body, this.bodyTimeouts.stallMs);   // the browser may pause a preview for a while: only a stalled Plex ends it
     s.on("error", () => res.destroy());
     res.on("close", () => s.destroy());
     s.pipe(res);

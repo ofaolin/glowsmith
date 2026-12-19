@@ -233,6 +233,7 @@ Scenes, playlists and custom effects you save in the Forge live **on each contro
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` |
 | `ALLOWED_HOSTS` | none | extra names Glowsmith may be opened by, comma-separated (`lights.example.com, .example.org`: a leading `.` allows everything under it). Without it only IP addresses, `localhost`, one-word names and names ending in `.local`, `.lan`, `.home`, `.home.arpa`, `.internal` or `.ts.net` are answered (this blocks DNS-rebinding attacks); needed behind a reverse proxy or your own domain. Not used by the listen port |
 | `LISTEN_PORT` | none | optional: the listen page alone on this port (and nothing else of Glowsmith), for a tunnel to publish: see [The listen page from outside](#the-listen-page-from-outside) |
+| `LISTEN_PROXY` | none | `cloudflare` when Cloudflare Tunnel is in front of the listen port: its `cf-connecting-ip` tells visitors apart (the per-visitor stream limit). Otherwise the proxy's last `X-Forwarded-For` entry is used |
 
 ### Troubleshooting
 
@@ -402,8 +403,8 @@ router** and your home address isn't shown. Both of these are free:
 
 - **Cloudflare Tunnel** (needs a domain on Cloudflare): your own address like `https://listen.example.com`. In the
   Cloudflare dashboard, *Zero Trust → Networks → Tunnels → Create a tunnel* (Cloudflared), copy its token, and add a
-  public hostname for the service `http://glowsmith:8081`. Put `CLOUDFLARE_TUNNEL_TOKEN=…` in a `.env` file next to
-  `docker-compose.yml` and run `docker compose --profile cloudflare up -d`. Just trying it without a domain:
+  public hostname for the service `http://glowsmith:8081`. Put `CLOUDFLARE_TUNNEL_TOKEN=…` and `LISTEN_PROXY=cloudflare`
+  in a `.env` file next to `docker-compose.yml` and run `docker compose --profile cloudflare up -d`. Just trying it without a domain:
   `docker run --rm --network glowsmith_default cloudflare/cloudflared tunnel --url http://glowsmith:8081` prints a
   temporary `https://….trycloudflare.com` address (a new one every time).
 - **Tailscale Funnel** (a free Tailscale account): `https://glowsmith-listen.<your tailnet>.ts.net`. In the Tailscale

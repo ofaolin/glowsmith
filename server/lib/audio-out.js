@@ -118,8 +118,9 @@ export function audioCommand({ file, type, startMs = 0 }, cfg = {}, found = {}, 
 
 /** One song playing at a time. */
 export class AudioOut {
-  constructor({ log, spawnImpl = spawn } = {}) {
-    this.log = log; this.spawn = spawnImpl;
+  // killMs: a player that ignores SIGTERM (SDL / ALSA wedged) gets SIGKILL this much later
+  constructor({ log, spawnImpl = spawn, killMs = 2000 } = {}) {
+    this.log = log; this.spawn = spawnImpl; this.killMs = killMs;
     this.proc = null; this.error = null; this.name = null;
   }
   get playing() { return !!this.proc; }
@@ -147,7 +148,10 @@ export class AudioOut {
   stop() {
     const p = this.proc;
     this.proc = null;
-    if (p && p.exitCode === null) { try { p.kill("SIGTERM"); } catch {} }
+    if (!p || p.exitCode !== null) return;
+    try { p.kill("SIGTERM"); } catch {}
+    // still there after a moment (wedged in the sound system): for good, or two songs would play over each other
+    setTimeout(() => { if (p.exitCode === null && p.signalCode === null) { try { p.kill("SIGKILL"); } catch {} } }, this.killMs).unref?.();
   }
 }
 

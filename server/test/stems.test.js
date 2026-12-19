@@ -172,3 +172,31 @@ test("server separation: the API (16-bit PCM in, what the lights follow out)", a
   r = await fetch(`${small.base}/api/stems/jobs`, { method: "POST", body: Buffer.from(pcm.buffer), headers: { "Content-Type": "application/octet-stream", "X-Sample-Rate": "44100", "X-Channels": "2" } });
   assert.equal(r.status, 507);
 });
+
+test("server separation: memory is checked before the song comes in (not again after), and again when its turn comes; a cap on what waits; close ends everything", async () => {
+  const assets = { prepare() {}, assets: [], status: () => ({ ready: true }) };
+  let free = 1024 ** 3;
+  const calls = [];
+  const jobs = new StemJobs({ assets, runner: fakeRunner(calls, { chunks: 2, stepMs: 20 }), totalMem: 4 * 1024 ** 3, freeMem: () => free, limits: { maxQueuedBytes: 1000 } });
+  // short of memory: refused before the upload; the same song after the upload (admitted: the upload itself took some) is taken
+  assert.throws(() => jobs.start(pcmOf(0.001), { rate: 44100, channels: 2 }), e => e.status === 503 && /short of memory/.test(e.message));
+  const a = jobs.start(new Uint8Array(400), { rate: 44100, channels: 2 }, { admitted: true });
+  // …but its turn only comes with the memory there: it fails clearly rather than swapping the box
+  await until(() => jobs.get(a.id).state === "error");
+  assert.match(jobs.get(a.id).error, /short of memory/);
+  assert.equal(calls.length, 0, "the separator never started");
+  free = 8 * 1024 ** 3;
+  // what waits in memory is capped
+  const slow = new StemJobs({ assets, runner: fakeRunner([], { chunks: 20, stepMs: 20 }), totalMem: 16 * 1024 ** 3, limits: { maxQueuedBytes: 1000 } });
+  const running = slow.start(new Uint8Array(400), { rate: 44100, channels: 2 });
+  slow.start(new Uint8Array(800), { rate: 44100, channels: 2 });   // waiting: 800 of 1000
+  assert.throws(() => slow.start(new Uint8Array(400), { rate: 44100, channels: 2 }), e => e.status === 503 && /other songs/.test(e.message));
+  assert.doesNotThrow(() => slow.start(new Uint8Array(200), { rate: 44100, channels: 2 }));
+  await until(() => slow.get(running.id).state === "separating");
+  // shutting down: the running one and the waiting ones end (a worker thread would keep the process alive)
+  slow.close();
+  assert.ok([...slow.jobs.values()].every(j => j.state === "cancelled"), [...slow.jobs.values()].map(j => j.state).join());
+  assert.deepEqual(slow.queue, []);
+  await new Promise(r => setTimeout(r, 60));
+  assert.ok([...slow.jobs.values()].every(j => j.state === "cancelled"), "nothing restarted");
+});

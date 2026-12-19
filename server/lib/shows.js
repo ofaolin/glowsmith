@@ -436,16 +436,20 @@ export class Shows {
   }
 
   // Streams the request body to `final` through a temp file; `check(tmp)` may throw to reject it.
-  // src: the stream to read (default: the request itself)
-  async #receive(req, final, limit, check, src = req) {
+  // src: the stream to read (default: the request itself). The show deleted meanwhile: the stream is
+  // dropped there and then (a catalog download would otherwise go on to its end for nothing).
+  async #receive(id, req, final, limit, check, src = req) {
     const declared = Number(req.headers["content-length"]);
     if (Number.isFinite(declared) && declared > limit) { req.closeAfterResponse = true; throw new HttpError(413, `the file is too large (max ${Math.round(limit / 1048576)} MB)`); }
     const tmp = `${final}.tmp-${crypto.randomBytes(4).toString("hex")}`;
-    let n = 0;
+    let n = 0, seen = this.store.get(), gone = false;
     const counter = new Transform({
-      transform(chunk, _enc, cb) {
+      transform: (chunk, _enc, cb) => {
         n += chunk.length;
         if (n > limit) return cb(new HttpError(413, `the file is too large (max ${Math.round(limit / 1048576)} MB)`));
+        const d = this.store.get();   // a new object whenever anything was saved: only then look for the show
+        if (d !== seen) { seen = d; gone = !d.shows.some(x => x.id === id); }
+        if (gone) return cb(new HttpError(404, "the show was deleted while its file came in"));
         cb(null, chunk);
       },
     });
@@ -482,7 +486,7 @@ export class Shows {
     if (this.get(id).kind === "timeline") throw new HttpError(409, "this show is made on its timeline: it has no sequence file");
     const name = headerName(req);
     return this.#upload(id, this.sequencePath(id), async () => {
-      const seq = await this.#receive(req, this.sequencePath(id), MAX_SEQUENCE_BYTES, (tmp, size) => {
+      const seq = await this.#receive(id, req, this.sequencePath(id), MAX_SEQUENCE_BYTES, (tmp, size) => {
         let r;
         try { r = FseqReader.open(tmp); } catch (e) { if (e instanceof FseqError) bad(e.message); throw e; }
         try {
@@ -506,7 +510,7 @@ export class Shows {
     }
     if (!AUDIO_TYPES.has(type)) { req.closeAfterResponse = true; throw new HttpError(415, "the song must be an audio file (MP3, M4A, OGG, WAV or FLAC)"); }
     return this.#upload(id, this.audioPath(id), async () => {
-      const audio = await this.#receive(req, this.audioPath(id), MAX_AUDIO_BYTES, async (tmp, size) => {
+      const audio = await this.#receive(id, req, this.audioPath(id), MAX_AUDIO_BYTES, async (tmp, size) => {
         if (type === "audio/mp4" || type === "audio/x-m4a" || type === "audio/aac") await refuseUnplayable(tmp, size);
         return { name, type, size, uploadedAt: new Date().toISOString() };
       });
@@ -520,7 +524,7 @@ export class Shows {
     if (!AUDIO_TYPES.has(type)) bad("the catalog track isn't an audio file this app plays");
     const headers = size ? { "content-length": String(size) } : {};
     return this.#upload(id, this.audioPath(id), async () => {
-      const audio = await this.#receive({ headers }, this.audioPath(id), MAX_AUDIO_BYTES,
+      const audio = await this.#receive(id, { headers }, this.audioPath(id), MAX_AUDIO_BYTES,
         (_tmp, n) => ({ name: cleanFileName(name), type, size: n, uploadedAt: new Date().toISOString(), ...(credit ? { credit } : {}) }), stream);
       return s => { s.audio = audio; };
     });

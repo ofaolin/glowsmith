@@ -21,7 +21,8 @@ import { STEM_MODEL } from "./stems.js";
 // count as used, so their "free" figure says little there); below that (a 4 GB Pi) it is only when that much is
 // free when the song starts, or the separator (and maybe the show) would be killed for memory.
 // busyThreads: the cores a separation gets while a show plays, so the show's frames keep their time.
-export const STEM_JOB_LIMITS = { maxSeconds: 30 * 60, maxQueued: 4, keepMs: 10 * 60 * 1000, minMemory: 3.5 * 1024 ** 3, roomyMemory: 6 * 1024 ** 3, minFree: 3.5 * 1024 ** 3, busyThreads: 2 };
+// maxQueuedBytes: the songs waiting their turn are kept in memory as PCM (~317 MB for 30 minutes): this much at most.
+export const STEM_JOB_LIMITS = { maxSeconds: 30 * 60, maxQueued: 4, maxQueuedBytes: 640 * 1024 ** 2, keepMs: 10 * 60 * 1000, minMemory: 3.5 * 1024 ** 3, roomyMemory: 6 * 1024 ** 3, minFree: 3.5 * 1024 ** 3, busyThreads: 2 };
 const WORKER = new URL("./stems-worker.js", import.meta.url);
 
 /** the real thing: a worker thread over the cached model. → Promise<result>; onProgress(p); signal ends the thread */
@@ -57,8 +58,15 @@ export class StemJobs {
     if (this.totalMem < this.limits.minMemory) return `this server has ${(this.totalMem / 1024 ** 3).toFixed(1)} GB of memory; separating a song needs about 3.5 GB`;
     return null;
   }
-  /** whether a song of `bytes` bytes would be taken, before any of it is read (throws the reason) */
-  admit({ rate, channels, bytes }) {
+  /** why a separation can't start right now for memory, or null (only on a small box: see minFree above) */
+  #shortOfMemory() {
+    if (this.totalMem >= this.limits.roomyMemory) return null;
+    const free = this.freeMem();
+    return free < this.limits.minFree ? `the server is short of memory right now (${(free / 1024 ** 3).toFixed(1)} GB free; separating needs about ${(this.limits.minFree / 1024 ** 3).toFixed(1)} GB): try again later, or use Chrome or Edge on a computer` : null;
+  }
+  /** whether a song of `bytes` bytes would be taken, before any of it is read (throws the reason).
+   *  memory: false skips the free-memory check (start() after the song came in: the song itself took some) */
+  admit({ rate, channels, bytes }, { memory = true } = {}) {
     const why = this.unable();
     if (why) throw new HttpError(507, `Can't separate instruments here: ${why}. Use Chrome or Edge on a computer (it separates the song itself).`);
     if (rate !== STEM_MODEL.sampleRate) throw new HttpError(400, `send the song at ${STEM_MODEL.sampleRate} Hz`);
@@ -67,15 +75,15 @@ export class StemJobs {
     const frames = Math.floor(bytes / 2 / channels);
     if (!frames || bytes % (2 * channels)) throw new HttpError(400, "that isn't 16-bit PCM");
     if (frames > this.limits.maxSeconds * rate) throw new HttpError(413, `songs up to ${this.limits.maxSeconds / 60} minutes`);
-    if (this.queue.length >= this.limits.maxQueued) throw new HttpError(503, "the server is separating other songs: try again in a few minutes");
-    if (this.totalMem < this.limits.roomyMemory) {
-      const free = this.freeMem();
-      if (free < this.limits.minFree) throw new HttpError(503, `the server is short of memory right now (${(free / 1024 ** 3).toFixed(1)} GB free; separating needs about ${(this.limits.minFree / 1024 ** 3).toFixed(1)} GB): try again later, or use Chrome or Edge on a computer`);
-    }
+    const queued = this.queue.reduce((n, id) => n + (this.jobs.get(id)?.input?.pcm.length || 0), 0);
+    if (this.queue.length >= this.limits.maxQueued || queued + bytes > this.limits.maxQueuedBytes) throw new HttpError(503, "the server is separating other songs: try again in a few minutes");
+    const short = memory ? this.#shortOfMemory() : null;
+    if (short) throw new HttpError(503, short);
     return frames;
   }
-  start(pcm, { rate, channels, bpm = null, offsetMs = 0 }) {
-    const frames = this.admit({ rate, channels, bytes: pcm.length });
+  /** admitted: admit() already said yes to this song before it was read */
+  start(pcm, { rate, channels, bpm = null, offsetMs = 0 }, { admitted = false } = {}) {
+    const frames = this.admit({ rate, channels, bytes: pcm.length }, { memory: !admitted });
     this.#sweep();
     const id = crypto.randomBytes(6).toString("hex");
     const job = { id, state: "waiting", done: 0, total: Math.ceil(frames / Math.floor(STEM_MODEL.segment * 3 / 4)), etaMs: null, created: Date.now(), finished: null,
@@ -123,6 +131,9 @@ export class StemJobs {
     try {
       for (const a of this.assets.assets) if (a.server || a.name === STEM_MODEL.file) await this.assets.ensure(a.name);
       if (j.ac.signal.aborted) return;
+      // its turn may come long after it was admitted: enough memory now, or it fails rather than swapping the box
+      const short = this.#shortOfMemory();
+      if (short) throw new Error(short);
       j.state = "loading";
       const threads = this.busy() ? Math.min(this.limits.busyThreads, this.threads) : this.threads;
       const result = await this.runner({ dir: this.assets.dir, ...j.input, threads }, p => {
@@ -142,5 +153,14 @@ export class StemJobs {
       this.running = null;
       this.#next();
     }
+  }
+  /** shutting down: every job ends (a worker thread would keep the process alive) */
+  close() {
+    for (const j of this.jobs.values()) {
+      if (["done", "error", "cancelled"].includes(j.state)) continue;
+      j.ac.abort();
+      this.#finish(j, "cancelled");
+    }
+    this.queue = [];
   }
 }

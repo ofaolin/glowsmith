@@ -38,3 +38,14 @@ test("no listen port unless asked for", async t => {
   t.after(() => s.close());
   assert.equal(s.app.listenServer, null);
 });
+
+test("the listen port: LISTEN_PROXY and LISTEN_MAX_CONNECTIONS from the environment, with their defaults", async t => {
+  const s = await startApp({ listenPort: 0, env: { LISTEN_PROXY: "Cloudflare", LISTEN_MAX_CONNECTIONS: "40" } });
+  t.after(() => s.close());
+  assert.equal(s.app.options.listenProxy, "cloudflare");
+  assert.equal(s.app.listenServer.maxConnections, 40);
+  const d = await startApp({ listenPort: 0 });
+  t.after(() => d.close());
+  assert.equal(d.app.options.listenProxy, null);
+  assert.equal(d.app.listenServer.maxConnections, 256);
+});

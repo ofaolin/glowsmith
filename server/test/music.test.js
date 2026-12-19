@@ -236,3 +236,63 @@ test("shows: the playlist order", async t => {
   r = await api(s.base, "/api/shows/order");
   assert.equal(r.status, 405);
 });
+
+const delay = ms => new Promise(r => setTimeout(r, ms));
+// the fake music world, with the song's bytes coming slowly: `chunks` of 10 bytes, one every `everyMs`; stallAfter: then nothing more
+function slowSongFetch({ chunks = 6, everyMs = 60, stallAfter = Infinity, pulls = { n: 0 }, chunkBytes = 10 } = {}) {
+  const base = fakeMusicFetch();
+  return async (url, init) => {
+    if (!new URL(url).hostname.startsWith("upload.commons")) return base(url, init);
+    let i = 0;
+    const body = new ReadableStream({
+      async pull(c) {
+        pulls.n++;
+        if (i >= stallAfter) return new Promise(() => {});   // nothing ever again
+        await delay(everyMs);
+        c.enqueue(new Uint8Array(chunkBytes).fill(i));
+        if (++i >= chunks) c.close();
+      },
+    });
+    return new Response(body, { headers: { "content-type": "audio/mpeg" } });
+  };
+}
+const JINGLE = "commons:Jingle Bells (ISRC USUAN1100187).mp3";
+
+test("a song's download: the time limit covers the headers; the body may take as long as it keeps moving; a stalled one ends", async () => {
+  const read = async stream => { const parts = []; for await (const c of stream) parts.push(c); return Buffer.concat(parts); };
+  // slower than the headers' limit, but moving: it completes
+  let m = new MusicCatalog({ fetch: slowSongFetch({ chunks: 6, everyMs: 60 }), commonsApi: FAKE.commons, bodyTimeouts: { headersMs: 100, stallMs: 150 } });
+  const { stream, size } = await m.open(JINGLE);
+  assert.equal(size, null);
+  assert.equal((await read(stream)).length, 60);
+  // one that stops moving ends with an error (and the download is cancelled with it)
+  m = new MusicCatalog({ fetch: slowSongFetch({ chunks: 6, everyMs: 20, stallAfter: 2 }), commonsApi: FAKE.commons, bodyTimeouts: { headersMs: 100, stallMs: 150 } });
+  const t0 = Date.now();
+  await assert.rejects(read((await m.open(JINGLE)).stream), /stalled/);
+  assert.ok(Date.now() - t0 < 1000, `ended promptly (${Date.now() - t0} ms)`);
+  // a reader that pauses (a browser with its preview buffer full) isn't a stall: the clock only runs while we wait on the far end
+  m = new MusicCatalog({ fetch: slowSongFetch({ chunks: 4, everyMs: 5, chunkBytes: 64 * 1024 }), commonsApi: FAKE.commons, bodyTimeouts: { headersMs: 100, stallMs: 150 } });
+  const paused = (await m.open(JINGLE)).stream;
+  const first = await new Promise(r => paused.once("readable", () => r(paused.read())));
+  assert.ok(first?.length > 0);
+  await delay(400);
+  assert.equal((await read(paused)).length + first.length, 4 * 64 * 1024);
+});
+
+test("deleting a show while its catalog song downloads: the download stops, the request says 404", async t => {
+  const pulls = { n: 0 };
+  const s = await startApp({ musicFetch: slowSongFetch({ chunks: 100, everyMs: 15, pulls }), musicCommonsApi: FAKE.commons });
+  t.after(() => s.close());
+  const show = (await api(s.base, "/api/shows", "POST", { name: "Gone", kind: "timeline" })).json();
+  const adding = api(s.base, `/api/shows/${show.id}/audio/catalog`, "POST", { trackId: JINGLE });
+  await delay(200);
+  assert.ok(pulls.n > 3 && pulls.n < 60, `downloading (${pulls.n} chunks)`);
+  assert.equal((await api(s.base, `/api/shows/${show.id}`, "DELETE")).status, 200);
+  const t0 = Date.now(), r = await adding;
+  assert.equal(r.status, 404, r.text());
+  assert.ok(Date.now() - t0 < 500, "answered as soon as the show was gone");
+  const n = pulls.n;
+  await delay(150);
+  assert.equal(pulls.n, n, "nothing more is fetched");
+  assert.deepEqual(fs.readdirSync(s.app.shows.dir), [], "no file left behind");
+});

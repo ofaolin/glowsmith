@@ -213,9 +213,13 @@ test("listen port: a visitor that stops reading is closed; each visitor has a fe
   // the stalled ones are closed once nothing has moved for listenIdleMs (the socket buffers fill first)
   await until(async () => (await request(lbase, `/api/listen/audio/${sh.id}`, { headers: { "x-forwarded-for": "203.0.113.7", range: "bytes=0-9" } })).status === 206, 8000);
   socks.forEach(x => x.destroy());
-  // who a visitor is: a proxy here may say; anyone else is their address
-  assert.equal(clientOf({ socket: { remoteAddress: "127.0.0.1" }, headers: { "cf-connecting-ip": "203.0.113.9" } }), "203.0.113.9");
+  // who a visitor is: a proxy here may say (cf-connecting-ip only with LISTEN_PROXY=cloudflare: a visitor can send
+  // that header through any other proxy); anyone else is their address
+  assert.equal(clientOf({ socket: { remoteAddress: "127.0.0.1" }, headers: { "cf-connecting-ip": "203.0.113.9" } }, "cloudflare"), "203.0.113.9");
+  assert.equal(clientOf({ socket: { remoteAddress: "127.0.0.1" }, headers: { "cf-connecting-ip": "203.0.113.9", "x-forwarded-for": "203.0.113.9, 198.51.100.7" } }), "198.51.100.7", "a forged cf-connecting-ip through Tailscale Funnel counts for nothing");
+  assert.equal(clientOf({ socket: { remoteAddress: "::ffff:10.0.0.2" }, headers: { "cf-connecting-ip": "203.0.113.9" } }), "::ffff:10.0.0.2");
   assert.equal(clientOf({ socket: { remoteAddress: "198.51.100.2" }, headers: { "x-forwarded-for": "1.2.3.4" } }), "198.51.100.2");
+  assert.equal(s.app.listenServer.maxConnections, 256, "the listen port takes so many connections at once");
 });
 
 test("/api/listen: the next show is kept, and forgotten when schedules or shows change", async t => {
@@ -242,6 +246,22 @@ test("sound test: only known players; its timer stops its own song, not a show's
   test1.stop();
   assert.equal(procs[1].exitCode, null, "the show's song plays on");
   assert.ok(out.playing);
+  // a player that ignores SIGTERM (wedged in the sound system) is killed a moment later; one that leaves isn't
+  const kills = [];
+  const stuck = (leaves) => { const p = new EventEmitter(); p.exitCode = null; p.signalCode = null;
+    p.kill = sig => { kills.push(sig); if (sig === "SIGKILL" || leaves) { p.signalCode = sig; p.emit("exit", null, sig); } }; return p; };
+  let leaves = false;
+  const out2 = new AudioOut({ spawnImpl: () => stuck(leaves), killMs: 40 });
+  out2.start({ bin: "x", args: [], name: "x" });
+  out2.stop();
+  assert.deepEqual(kills, ["SIGTERM"]);
+  await delay(80);
+  assert.deepEqual(kills, ["SIGTERM", "SIGKILL"]);
+  leaves = true; kills.length = 0;
+  out2.start({ bin: "x", args: [], name: "x" });
+  out2.stop();
+  await delay(80);
+  assert.deepEqual(kills, ["SIGTERM"], "gone on SIGTERM: no SIGKILL");
 });
 
 test("sound test via the API: a bad player is a 400, not a 500", async t => {

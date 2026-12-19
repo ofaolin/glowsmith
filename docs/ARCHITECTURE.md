@@ -875,7 +875,9 @@ optionally, its song. The server streams the show's frames to the controllers ov
 (`lib/ddp.js`, UDP, WLED's port 4048, at most 480 RGB pixels per packet, PUSH
 on a frame's last packet). WLED shows streamed pixels instead of its own effect
 ("realtime mode", `info.live`), and goes back to its effect 2.5 s after the last
-packet, or at once on `{"live": false}`, which the player sends when it stops.
+packet, or at once on `{"live": false}`, which the player sends when it stops
+(in the background: a stop answers at once, a hung controller doesn't hold it;
+`app.close()` waits for the hand-backs, bounded).
 
 ```js
 Show = { id: "sh_xxxxxx", name, kind: "sequence" | "timeline", updatedAt,   // kind missing = "sequence"
@@ -1327,7 +1329,11 @@ files it loads (`js/listen.js`, `js/show-sync.js`, four CSS files, fonts, icons)
 methods 405 (paths are matched after URL parsing, so `..` and encodings can't
 reach other files). Headers: a strict CSP (`default-src 'self'`, the inline
 theme script by its SHA-256, `frame-ancestors 'none'`), `nosniff`,
-`no-referrer`. At most 64 songs downloading at once (503 after).
+`no-referrer`. At most 64 songs downloading at once (503 after), 4 per visitor
+(`clientOf`: the socket's address; behind a proxy on this network the last
+`X-Forwarded-For` entry, or `cf-connecting-ip` only with `LISTEN_PROXY=cloudflare`,
+since any visitor can send that header through another proxy); 256 connections
+(`LISTEN_MAX_CONNECTIONS`), headers within 20 s, 30 s idle.
 Shows the FM station if set, and the song's credit (catalog songs). To open it to visitors outside your network,
 put a reverse proxy in front that passes only `/listen.html`, `/js/listen.js`,
 `/js/show-sync.js`, `/css/`, `/anvil.svg`, `/favicon*` and `/api/listen` (GET);

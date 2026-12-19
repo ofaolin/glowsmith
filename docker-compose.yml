@@ -11,6 +11,7 @@ services:
       # HA_URL: http://homeassistant.local:8123   # optional: Home Assistant for smart outlets
       # HA_TOKEN: <long-lived access token>
       # LISTEN_PORT: 8081            # the listen page alone on its own port, for a tunnel to publish (below)
+      LISTEN_PROXY: ${LISTEN_PROXY:-}   # "cloudflare" with the cloudflare profile (in the .env file): trusts its cf-connecting-ip
     ports:
       - "8080:80"                     # then open http://<this machine>:8080/
     volumes:
