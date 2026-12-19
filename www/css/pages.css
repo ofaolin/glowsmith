@@ -548,10 +548,9 @@ button.dev-set:focus-visible { box-shadow: var(--focus); }
 .tle-wave { min-height: 54px; }
 .tle-cv { position: absolute; top: 0; height: 100%; display: block; pointer-events: none; }
 .tle-lane { min-height: 46px; }
-.tle-lane .tle-track.has-beats {
-  background-image: repeating-linear-gradient(90deg, var(--canvas-grid-major) 0 1px, transparent 1px var(--bar)), repeating-linear-gradient(90deg, var(--canvas-grid) 0 1px, transparent 1px var(--beat));
-  background-position: var(--bar-off, var(--beat-off)) 0, var(--beat-off) 0;
-}
+/* the beat grid: one canvas behind the lanes (timeline.js drawGrid), sized to what's in view */
+.tle-lanes { position: relative; }
+.tle-grid { z-index: 0; }
 .tle-empty { padding: var(--s4); color: var(--text-2); }
 .tle-playhead { position: absolute; top: 0; bottom: 0; left: 0; width: 2px; margin-left: -1px; background: var(--bad); z-index: 5; pointer-events: none; }
 .tle-cue { position: absolute; top: 5px; bottom: 5px; display: flex; align-items: center; gap: 6px; padding: 0 8px; border-radius: 4px; background: var(--panel-3); border: 1px solid var(--line-strong); color: var(--text); font-size: var(--fs-xs); cursor: grab; overflow: hidden; touch-action: none; user-select: none; }
@@ -565,6 +564,7 @@ button.dev-set:focus-visible { box-shadow: var(--focus); }
 .tle-cue.is-narrow .tle-cue-name, .tle-cue.is-narrow .tle-cue-beat { display: none; }
 .tle-cue-h { position: absolute; top: 0; bottom: 0; width: 7px; cursor: ew-resize; z-index: 1; }
 .tle-cue-l { left: 0; } .tle-cue-r { right: 0; }
+.tle-cue.is-tiny .tle-cue-h { display: none; }   /* a few pixels wide: it moves as a whole (zoom in to stretch it) */
 .tle-cue:hover .tle-cue-h, .tle-cue.is-sel .tle-cue-h { background: #ffffff14; }
 .tle-fade { position: absolute; top: 0; bottom: 0; pointer-events: none; }
 .tle-fade-in { left: 0; background: linear-gradient(90deg, #000a, transparent); }

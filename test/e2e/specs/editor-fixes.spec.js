@@ -303,4 +303,101 @@ test("a show deleted (elsewhere) while it previews: the song stops, nothing brea
   await expect(page.getByText("This show was deleted.")).toBeVisible();
   expect(await page.evaluate(() => [window.__timeline.mode, window.__timeline.dirty, window.__timeline.looping])).toEqual(["idle", false, false]);
   await sleep(800);   // a frame or two later: still no errors (the guard fails the test on any)
+  // the shortcuts are off too: Space doesn't start the song again
+  await page.keyboard.press("Space"); await page.keyboard.press("n"); await sleep(300);
+  expect(await page.evaluate(() => [window.__timeline.mode, window.__timeline.looping])).toEqual(["idle", false]);
+});
+
+test("a cue selected here and deleted in another window: dragging the rest still works", async ({ page, stack }) => {
+  const lane = ctls[0].id;
+  const id = await makeShow(stack, "Stale selection", { cues: [cue("q_a", lane, 0, 2000), cue("q_b", lane, 6000, 2000)], durationMs: 20000 });
+  await open(page, id);
+  await page.locator('.tle-cue[data-cue="q_a"]').click();
+  await page.locator('.tle-cue[data-cue="q_b"]').click({ modifiers: ["Shift"] });
+  expect((await page.evaluate(() => window.__timeline.sel)).sort()).toEqual(["q_a", "q_b"]);
+  const s = await stack.api("GET", `/api/shows/${id}`);
+  await stack.api("PUT", `/api/shows/${id}/timeline`, { ...s.timeline, cues: s.timeline.cues.filter(c => c.id !== "q_a") });
+  await until(async () => (await T(page)).cues.length === 1, { message: "their timeline here" });
+  expect(await page.evaluate(() => window.__timeline.sel)).toEqual(["q_b"]);
+  const b = await page.locator('.tle-cue[data-cue="q_b"]').boundingBox();
+  await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2); await page.mouse.down();
+  await page.mouse.move(b.x + b.width / 2 + 60, b.y + b.height / 2, { steps: 5 }); await page.mouse.up();
+  await until(async () => (await T(page)).cues[0].at > 6000, { message: "moved" });
+  await saved(page);
+});
+
+test("a cue a few pixels wide is dragged as a whole, not stretched", async ({ page, stack }) => {
+  const id = await makeShow(stack, "Tiny", { cues: [cue("q_t", ctls[0].id, 5000, 200)], durationMs: 60000 });
+  await open(page, id);
+  const el = page.locator('.tle-cue[data-cue="q_t"]');
+  await expect(el).toHaveClass(/is-tiny/);
+  const b = await el.boundingBox();
+  expect(b.width).toBeLessThan(20);
+  await page.mouse.move(b.x + 1, b.y + b.height / 2); await page.mouse.down();   // where its left handle would be
+  await page.mouse.move(b.x + 61, b.y + b.height / 2, { steps: 5 }); await page.mouse.up();
+  await until(async () => (await T(page)).cues[0].at > 5000, { message: "moved" });
+  expect((await T(page)).cues[0].dur).toBe(200);
+  await saved(page);
+});
+
+test("Start and Length typed past the show's end: kept inside it, the fields show what was kept", async ({ page, stack }) => {
+  const id = await makeShow(stack, "Times", { cues: [cue("q_a", ctls[0].id, 1000, 2000)], durationMs: 20000 });
+  await open(page, id);
+  await page.locator('.tle-cue[data-cue="q_a"]').click();
+  await page.fill("#ti-at", "999"); await page.press("#ti-at", "Tab");
+  expect((await T(page)).cues[0]).toMatchObject({ at: 18000, dur: 2000 });   // the length stays: it ends at the end
+  await expect(page.locator("#ti-at")).toHaveValue("18.00");
+  await page.fill("#ti-dur", "0"); await page.press("#ti-dur", "Tab");
+  expect((await T(page)).cues[0].dur).toBe(50);
+  await expect(page.locator("#ti-dur")).toHaveValue("0.05");
+  await page.fill("#ti-dur", "999"); await page.press("#ti-dur", "Tab");
+  expect((await T(page)).cues[0]).toMatchObject({ at: 18000, dur: 2000 });
+  await expect(page.locator("#ti-dur")).toHaveValue("2.00");
+  await saved(page);
+});
+
+test("a scene cue pasted with a group lane clicked last stays on its controller's lane", async ({ page, stack }) => {
+  const lane = ctls[0].id;
+  const id = await makeShow(stack, "Scene paste", { cues: [{ ...cue("q_s", lane, 0, 2000), source: { kind: "scene", name: "Warm" } }], durationMs: 20000 });
+  await open(page, id);
+  await page.locator('.tle-cue[data-cue="q_s"]').click();
+  await page.keyboard.press("Control+c");
+  await page.click('.tle-lane[data-lane="all"] .tle-track', { position: { x: 300, y: 10 } });   // the lane clicked last, the playhead there
+  await page.keyboard.press("Control+v");
+  await until(async () => (await T(page)).cues.length === 2, { message: "pasted" });
+  const pasted = (await T(page)).cues.find(c => c.id !== "q_s");
+  expect(pasted.controllerId).toBe(lane);
+  expect(pasted.at).toBeGreaterThan(0);
+  await saved(page);
+});
+
+test("Space on a focused button presses it; it doesn't start the preview", async ({ page, stack }) => {
+  const id = await makeShow(stack, "Space", { cues: [cue("q_a", ctls[0].id, 0, 2000)] });
+  await open(page, id);
+  await page.locator("[data-snap]").focus();
+  await page.keyboard.press("Space");
+  await expect(page.locator("[data-snap]")).toHaveAttribute("aria-pressed", "false");
+  expect(await page.evaluate(() => window.__timeline.mode)).toBe("idle");
+  await page.locator(".tle-scroll").focus();
+  await page.keyboard.press("Space");
+  expect(await page.evaluate(() => window.__timeline.mode)).toBe("preview");
+  await page.keyboard.press("Space");
+});
+
+test("the song's hits and chords follow a BPM change, found off the main thread", async ({ page, stack }) => {
+  const id = await makeShow(stack, "Grid", { audio: song(16), durationMs: 16000 });
+  await open(page, id, { song: true });
+  await until(() => page.evaluate(() => !!window.__timeline.tl.hits?.song && !window.__timeline.analyzing), { message: "the hits found" });
+  expect(await page.evaluate(() => window.__timeline.worker.running)).toBe(true);   // in the worker, not here
+  await page.click("[data-settings]");
+  await page.fill("[data-bpm]", "100"); await page.press("[data-bpm]", "Tab");
+  await until(() => page.evaluate(() => window.__timeline.tl.hits?.song?.includes("|100|") && Array.isArray(window.__timeline.tl.chords)), { message: "the hits on the new grid" });
+  // two edits close together: the last grid wins (the first answer is dropped)
+  await page.fill("[data-bpm]", "110"); await page.press("[data-bpm]", "Tab");
+  await page.fill("[data-bpm]", "120"); await page.press("[data-bpm]", "Tab");
+  await until(() => page.evaluate(() => window.__timeline.tl.hits?.song?.includes("|120|") && !window.__timeline.analyzing), { message: "the last grid" });
+  await sleep(1500);
+  expect(await page.evaluate(() => window.__timeline.tl.hits.song)).toContain("|120|");
+  expect(await page.evaluate(() => window.__timeline.tl.hits.kick.length)).toBeGreaterThan(20);
+  await saved(page);
 });

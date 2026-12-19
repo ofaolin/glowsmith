@@ -6,7 +6,7 @@
 //             (it takes ~2 GB of memory; Safari reloads a tab long before that)
 //   server    otherwise on the Glowsmith server (server/lib/stems-jobs.js): the
 //             song decoded here, sent as 16-bit PCM, separated there on its CPU
-// Both use www/js/stems-analysis.js. The audio of the instruments is not kept,
+// Both use www/js/stems-analysis.js (here its listening runs in a worker, beats-worker.js). The audio of the instruments is not kept,
 // only what the lights follow (each one's loudness, its notes, the singer's pitch).
 //
 //   const w = where();                                     // { mode: "here" | "server", gpu, why, safari } (a first guess)
@@ -14,10 +14,17 @@
 //   const a = await separate(songBytes, { mix, mixRate, bpm, offsetMs, onProgress, signal });
 //            // → { analysis: { stems, hits, present }, where: "here" | "server", drums?: { rate, x } }
 import { api, request } from "./api.js";
-import { separateSong, analyze as analyzeTracks, SESSION_OPTIONS, RATE } from "./stems-analysis.js";
+import { separateSong, SESSION_OPTIONS, RATE } from "./stems-analysis.js";
+import { runInWorker } from "./beats-worker.js";
 
-export { analyze } from "./stems-analysis.js";
 const OUT_RATE = 22050;
+/** stems-analysis.js analyze(), off this thread (half a second for six tracks). The tracks and the mix stay yours: copies go over */
+export function analyze(tracks, rate, { mix, ...opts }) {
+  const copy = {}, transfer = [];
+  for (const [k, x] of Object.entries(tracks)) { copy[k] = x.slice(); transfer.push(copy[k].buffer); }
+  const m = mix.slice(); transfer.push(m.buffer);
+  return runInWorker("analyze", [copy, rate, { mix: m, ...opts }], transfer);
+}
 export const STEM_LABELS = { vocals: "Vocals", drums: "Drums", bass: "Bass", guitar: "Guitar", piano: "Piano", other: "Other" };
 
 // the graphics chip: null until asked, then whether the browser got one (WebGPU can be there with no chip to use)
@@ -112,7 +119,7 @@ async function separateHere(songBytes, { mix, mixRate, bpm, offsetMs, onProgress
     const sep = await separateSong(ort, session, L, R, { onProgress: progress, signal, pause: () => sleep(0) });
     progress({ phase: "listen" });
     await sleep(30);
-    const analysis = analyzeTracks(sep.tracks, OUT_RATE, { mix, mixRate, bpm, offsetMs, rates: sep.rates });
+    const analysis = await analyze(sep.tracks, OUT_RATE, { mix, mixRate, bpm, offsetMs, rates: sep.rates });
     return { analysis, where: "here", drums: sep.tracks.drums && analysis.present.includes("drums") ? { rate: sep.rates.drums, x: sep.tracks.drums } : null };
   } finally {
     await session.release?.();
