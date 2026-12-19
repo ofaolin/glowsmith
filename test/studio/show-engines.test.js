@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createEngine } from "../../www/engine/wled-engine.js";
-import { LaneRenderer, PROP_ENGINES, lastEvent, BEAT_ON } from "../../www/js/show-timeline.js";
+import { LaneRenderer, PROP_ENGINES, lastEvent, BEAT_ON, cueAt, cueAtSorted } from "../../www/js/show-timeline.js";
 import { renderMusicFx, validateMusicFx } from "../../www/js/music-fx.js";
 
 const solid = c => ({ seg: [{ fx: 0, col: [c, [0, 0, 0], [0, 0, 0]] }] });
@@ -86,4 +86,32 @@ test("hits on \"accent\": Glowsmith's effects follow them; beat looks don't offe
   const out = renderMusicFx(gs, { t: 10010, tc: 10010, leds: 10, pos: null, member: null, tl, seed: 1 }, new Uint8Array(30));
   assert.ok(Math.max(...out) > 100, "lit just after an accent");
   assert.equal(BEAT_ON.includes("accent"), false);
+});
+
+// the controller lanes look their cue up by binary search now (cueAtSorted, as the props do): the same answer as
+// the linear cueAt, "the last-starting cue that covers t", on overlapping cues and cues starting at the same time
+test("cueAtSorted agrees with cueAt on a random lane: overlaps, equal starts, the edges of every cue", async t => {
+  let seed = 11;
+  const rnd = n => ((seed = (seed * 1103515245 + 12345) >>> 0) % n);
+  const byStart = (a, b) => a.at - b.at || (a.id < b.id ? -1 : 1);
+  const cues = [];
+  for (let i = 0; i < 300; i++) {
+    const at = rnd(40) * 500;                              // 80 slots: many cues share a start
+    cues.push({ id: `q${String(i).padStart(3, "0")}`, controllerId: "c_a", at, dur: 50 + rnd(12000), state: solid(RED), bri: 255, beat: null, fadeIn: 0, fadeOut: 0 });
+  }
+  cues.sort(byStart);
+  const maxDur = cues.reduce((m, c) => Math.max(m, c.dur), 0);
+  const ts = new Set([-1, 0, 1]);
+  for (const c of cues) for (const d of [-1, 0, 1]) { ts.add(c.at + d); ts.add(c.at + c.dur + d); }
+  for (let i = 0; i < 2000; i++) ts.add(rnd(40000));
+  let hits = 0;
+  for (const tt of ts) { const a = cueAt(cues, tt), b = cueAtSorted(cues, tt, maxDur); assert.equal(b, a, `at ${tt}`); if (a) hits++; }
+  assert.ok(hits > 100 && hits < ts.size, "both covered and dark moments were tried");
+  // through the renderer too: its own lane, a group's and "all"'s, with the same precedence
+  const lanes = cues.map((c, i) => ({ ...c, controllerId: i % 3 === 0 ? "c_a" : i % 3 === 1 ? "g_a" : "all" }));
+  const tl = { durationMs: 60000, bpm: null, beatOffsetMs: 0, groups: [{ id: "g_a", name: "G", controllerIds: ["c_a"] }], props: [], cues: lanes };
+  const lane = await LaneRenderer.create({ createEngine, leds: 4, timeline: tl, controllerId: "c_a", order: ["c_a"] });
+  t.after(() => lane.destroy());
+  const linear = tt => cueAt(lane.own, tt) || cueAt(lane.groupCues, tt) || cueAt(lane.allCues, tt);
+  for (const tt of ts) assert.equal(lane.cueAt(tt), linear(tt), `renderer at ${tt}`);
 });

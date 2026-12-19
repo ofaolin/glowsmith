@@ -245,7 +245,7 @@ export function cueLevels(tl, c, t, member = null) {
 const hash = s => { let h = 2166136261; for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return h >>> 0; };
 
 /** the cue in a list sorted by start at t (as cueAt), by binary search: maxDur = the list's longest cue */
-function cueAtSorted(cues, t, maxDur) {
+export function cueAtSorted(cues, t, maxDur) {
   let lo = 0, hi = cues.length - 1, i = -1;
   while (lo <= hi) { const mid = (lo + hi) >> 1; if (cues[mid].at <= t) { i = mid; lo = mid + 1; } else hi = mid - 1; }
   for (; i >= 0 && cues[i].at + maxDur > t; i--) if (t < cues[i].at + cues[i].dur) return cues[i];
@@ -373,6 +373,7 @@ export class LaneRenderer {
     // a group's cues beat "all"'s: the more specific lane wins
     this.groupCues = (tl.cues || []).filter(c => c.controllerId !== ALL_LANE && groups.has(c.controllerId)).sort(byStart);
     this.allCues = laneCues(tl, ALL_LANE);
+    this.ownMax = maxDurOf(this.own); this.groupMax = maxDurOf(this.groupCues); this.allMax = maxDurOf(this.allCues);
     this.members = new Map();
     for (const g of groups) {
       const m = laneMembers(tl, g, this.order);
@@ -474,7 +475,7 @@ export class LaneRenderer {
   /** this controller's LEDs in the house (house-map.js), when they're known */
   setPositions(p) { this.positions = p || null; this.fxCtx = null; for (const s of this.props.values()) this.#propPos(s); }
   /** the cue playing on this controller as a whole at t (not its props') */
-  cueAt(t) { return cueAt(this.own, t) || cueAt(this.groupCues, t) || cueAt(this.allCues, t); }
+  cueAt(t) { return cueAtSorted(this.own, t, this.ownMax) || cueAtSorted(this.groupCues, t, this.groupMax) || cueAtSorted(this.allCues, t, this.allMax); }
   /** the cue playing on a prop at t, or null */
   propCueAt(propId, t) { const s = this.props.get(propId); return s ? cueAtSorted(s.own, t, s.ownMax || 0) || cueAtSorted(s.grp, t, s.grpMax || 0) : null; }
   render(t, clock = t) {

@@ -10,26 +10,37 @@
 //     differ by parts per million, so rarely) or the show jumped (another lap) is
 //     it started again at the right place, crossfaded over 30 ms.
 //   - an <audio> element (ElementFollower): for songs too big to decode in memory
-//     (over 60 MB) or that Web Audio can't decode. It can only be steered by
-//     jumping and by speed, both of which some browsers make audible, so it does
-//     as little of either as it can.
+//     (decoded, over 250 MB: about 10 minutes in stereo) or that Web Audio can't
+//     decode. It can only be steered by jumping and by speed, both of which some
+//     browsers make audible, so it does as little of either as it can.
 //
-//   const f = new SongFollower({ position: () => ms | null, url: () => songUrl | null, delayMs: () => 0, onBlocked });
-//   f.unlock();      // in a click handler: browsers only start sound from a click
+//   const f = new SongFollower({ position: () => ms | null, url: () => songUrl | null, delayMs: () => 0,
+//                                durationMs: () => ms | null, onBlocked, onFailed });
+//   f.unlock();      // in a click handler: browsers only start sound from a click (and retries a failed song)
 //   setInterval(() => f.sync(), 250);
 //   f.audio          // { paused, currentTime (s, what's heard now), src }: for tests and the page
+//   f.blocked        // the browser wants a click first; f.failed: the song couldn't be loaded (404, offline)
 const AC = globalThis.AudioContext || globalThis.webkitAudioContext;
-const MAX_BYTES = 60 * 1024 * 1024;
+const MAX_BYTES = 60 * 1024 * 1024;              // compressed, when the length isn't known
+const MAX_DECODED = 250 * 1024 * 1024;           // decoded (float32 per channel): a phone's tab dies well before 1 GB
+
+/** can this song be decoded in memory (BufferFollower)? Estimated from its length (durationMs, as decoded at
+ *  sampleRate × channels × 4 bytes), else from its compressed bytes; a decoded buffer: its own figures */
+export function fitsInMemory({ durationMs = null, bytes = null, sampleRate = 48000, channels = 2 }) {
+  if (durationMs > 0) return (durationMs / 1000) * sampleRate * channels * 4 <= MAX_DECODED;
+  return !(bytes > MAX_BYTES);
+}
 
 export class SongFollower {
   constructor(opts) {
     this.o = opts;
-    const relay = () => opts.onBlocked?.(this.blocked);
-    this.el = new ElementFollower({ ...opts, onBlocked: relay });
-    this.wa = AC && !opts.audio ? new BufferFollower({ ...opts, onBlocked: relay }) : null;
+    const relay = () => opts.onBlocked?.(this.blocked), relayFail = () => opts.onFailed?.(this.failed);
+    this.el = new ElementFollower({ ...opts, onBlocked: relay, onFailed: relayFail });
+    this.wa = AC && !opts.audio ? new BufferFollower({ ...opts, onBlocked: relay, onFailed: relayFail }) : null;
   }
   #element(u) { return !this.wa || this.wa.unusable(u); }
   get blocked() { const u = this.o.url(); return u && !this.#element(u) ? this.wa.blocked : this.el.blocked; }
+  get failed() { const u = this.o.url(); return u && !this.#element(u) ? this.wa.failed : this.el.failed; }
   get audio() { const u = this.o.url(); return u && !this.#element(u) ? this.wa.view : this.el.audio; }
   unlock(u = this.o.url()) {
     if (!u) return;
@@ -48,14 +59,15 @@ export class SongFollower {
 const LEAD_S = 0.1, DRIFT_S = 0.05, JUMP_S = 1, FADE_S = 0.03, WINDOW = 16, TRIM = 3;
 
 export class BufferFollower {
-  constructor({ position, url, delayMs = () => 0, onBlocked = () => {}, context = null }) {
-    Object.assign(this, { position, url, delayMs, onBlocked });
+  constructor({ position, url, delayMs = () => 0, durationMs = () => null, onBlocked = () => {}, onFailed = () => {}, context = null }) {
+    Object.assign(this, { position, url, delayMs, durationMs, onBlocked, onFailed });
     this.ctx = context;
-    this.song = null;          // { url, buf, error, big, loading }
+    this.song = null;          // { url, buf, error, big, failed, loading, abort }
     this.node = null;          // { src, gain, base }: song time heard = heardNow - base
     this.offs = [];
     this.clk = []; this.clkEst = 0;  // the show's clock against this page's: position - performance.now(), smoothed
     this.blocked = false;
+    this.failed = false;       // the song couldn't be fetched (after retries): unlock() tries again
     const self = this;
     this.view = {
       get paused() { return !self.node; },
@@ -79,21 +91,40 @@ export class BufferFollower {
     c.resume?.().catch(() => {});
     try { const s = c.createBufferSource(); s.buffer = c.createBuffer(1, 1, c.sampleRate); s.connect(c.destination); s.start(); } catch {}
     if (this.blocked) { this.blocked = false; this.onBlocked(false); }
+    if (this.song?.failed) this.song = null;           // a tap tries the song again
     if (u) this.#load(u);
   }
+  #fail(song) { if (this.song !== song) return; song.failed = true; if (!this.failed) { this.failed = true; this.onFailed(true); } }
   #load(u) {
     if (this.song?.url === u) return this.song;
     this.stop();
-    const song = this.song = { url: u, buf: null, error: null, big: false };
+    this.song?.abort?.();
+    if (this.failed) { this.failed = false; this.onFailed(false); }
+    const song = this.song = { url: u, buf: null, error: null, big: false, failed: false };
+    // a long song (a medley, an hour's mix) would decode to hundreds of MB: the element streams it instead
+    if (!fitsInMemory({ durationMs: this.durationMs(), sampleRate: this.ctx?.sampleRate })) { song.big = true; return song; }
     const ac = new AbortController();
+    song.abort = () => ac.abort();
     song.loading = (async () => {
-      const r = await fetch(u, { signal: ac.signal });
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      if (Number(r.headers.get("content-length")) > MAX_BYTES) { song.big = true; ac.abort(); return; }
+      let r;
+      for (let i = 0; ; i++) {   // a flaky network or a server starting up: three tries; a 4xx is final
+        try { r = await fetch(u, { signal: ac.signal }); if (r.ok || r.status < 500 || i >= 2) break; }
+        catch (e) { if (i >= 2 || ac.signal.aborted) throw e; }
+        await new Promise(res => setTimeout(res, 1000 * (i + 1)));
+      }
+      if (!r.ok) throw Object.assign(new Error(`HTTP ${r.status}`), { fetch: true });
+      if (!fitsInMemory({ bytes: Number(r.headers.get("content-length")) })) { song.big = true; ac.abort(); return; }
       const bytes = await r.arrayBuffer();
       if (this.song !== song) return;
-      song.buf = await new Promise((res, rej) => { const p = this.#context().decodeAudioData(bytes, res, rej); p?.catch?.(rej); });
-    })().catch(e => { if (!song.big && this.song === song) song.error = e?.message || "can't decode it"; });
+      const buf = await new Promise((res, rej) => { const p = this.#context().decodeAudioData(bytes, res, rej); p?.catch?.(rej); });
+      // longer than it said (or a show shorter than its song): don't keep what won't fit, play it from the element
+      if (!fitsInMemory({ durationMs: buf.duration * 1000, sampleRate: buf.sampleRate, channels: buf.numberOfChannels })) { song.big = true; return; }
+      song.buf = buf;
+    })().catch(e => {
+      if (song.big || this.song !== song) return;
+      if (e?.fetch || e?.name === "TypeError") this.#fail(song);   // not there (404), or the network: nothing can play it
+      else song.error = e?.message || "can't decode it";           // not a format Web Audio reads: the element may
+    });
     return song;
   }
   // the context time being heard right now (what comes out of the speakers, not what's being computed)
@@ -195,34 +226,44 @@ const SEEK_S = 0.5, RETRY_S = 0.12, START_S = 0.04, STOP_S = 0.01;
 const SEEK_GAP_MS = 3000, SETTLE_MS = 400, STALL_MS = 4000;
 
 export class ElementFollower {
-  constructor({ position, url, delayMs = () => 0, onBlocked = () => {}, audio = new Audio(), now = () => performance.now() }) {
-    Object.assign(this, { position, url, delayMs, onBlocked, audio, now });
+  constructor({ position, url, delayMs = () => 0, onBlocked = () => {}, onFailed = () => {}, audio = new Audio(), now = () => performance.now() }) {
+    Object.assign(this, { position, url, delayMs, onBlocked, onFailed, audio, now });
     audio.preload = "auto";
     audio.preservesPitch = true;
     if ("webkitPreservesPitch" in audio) audio.webkitPreservesPitch = true;
     this.blocked = false;
+    this.failed = false;       // the song couldn't be loaded (404, offline): left alone until unlock() tries again
     this.lead = 0.15;          // s: how far ahead to jump (learned)
     this.landing = null;       // after a jump: { at, ct } until the song is moving again
     this.lastSeek = -Infinity;
     this.settleUntil = 0;
     this.nudging = false;
+    audio.addEventListener?.("error", () => { if (audio.error) this.#fail(); });
   }
-  #src(u) {
+  #fail() {
+    if (this.failed) return;
+    this.failed = true; this.landing = null;
+    if (!this.audio.paused) this.audio.pause();     // a media error leaves it "playing" (paused === false) in silence
+    this.onFailed(true);
+  }
+  // again (from a click, after a failure): setting src again, even the same one, makes the browser load it again
+  #src(u, again = false) {
     const abs = new URL(u, location.href).href;
-    if (this.audio.src !== abs) { this.audio.src = abs; this.landing = null; this.lastSeek = -Infinity; }
+    if (this.audio.src !== abs || again) { this.audio.src = abs; this.landing = null; this.lastSeek = -Infinity; }
+    if (again && this.failed) { this.failed = false; this.onFailed(false); }
   }
   /** start (and pause) the song from a click, so later syncs may play it (u: the song about to play) */
   unlock(u = this.url()) {
     if (!u) return;
-    this.#src(u);
+    this.#src(u, this.failed);
     this.audio.play().then(() => { if (this.position() === null) this.audio.pause(); }).catch(() => {});
     if (this.blocked) { this.blocked = false; this.onBlocked(false); }
   }
   /** in a click, silently: allowed to play later, in case Web Audio can't take this song */
   prime(u) {
     const a = this.audio;
-    if (!a.paused) return;
-    this.#src(u);
+    if (!a.paused && !this.failed) return;
+    this.#src(u, this.failed);
     a.muted = true;
     a.play().then(() => { a.pause(); a.muted = false; }).catch(() => { a.muted = false; });
   }
@@ -237,14 +278,16 @@ export class ElementFollower {
   sync(force = false) {
     const pos = this.position(), u = this.url();
     if (pos === null || !u) { this.stop(); return; }
-    this.#src(u);
     const a = this.audio, now = this.now();
+    if (a.src !== new URL(u, location.href).href) this.#src(u, true);   // another song (a failure was the last one's)
+    else if (a.error) this.#fail();
+    if (this.failed) return;                   // until a click tries it again
     const want = Math.max(0, (pos - this.delayMs()) / 1000);
     if (a.paused) {
       if (this.blocked && !force) return;      // waiting for a click
       this.#jump(want);
       a.play().then(() => { if (this.blocked) { this.blocked = false; this.onBlocked(false); } })
-        .catch(() => { this.landing = null; if (!this.blocked) { this.blocked = true; this.onBlocked(true); } });
+        .catch(() => { this.landing = null; if (a.error) this.#fail(); else if (!this.blocked) { this.blocked = true; this.onBlocked(true); } });
       return;
     }
     if (force) { this.#jump(want); return; }

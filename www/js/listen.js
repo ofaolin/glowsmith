@@ -18,13 +18,17 @@ const song = new SongFollower({
   position: () => wanted && st?.song ? position() : null,
   url: () => st?.showId && st.song ? `api/listen/audio/${encodeURIComponent(st.showId)}?v=${encodeURIComponent(st.songVersion || "")}` : null,
   delayMs: delay,
+  durationMs: () => st?.durationMs || null,   // the show's length: a long one is streamed, not decoded whole
   onBlocked: () => render(),
+  onFailed: () => render(),
 });
 
 // How often to ask: every second while the clock estimate settles (a show starting, another song, a jump),
 // near a show's start or a song's end; then every few seconds (hundreds of phones ask the same server that
 // sends the lights their frames). Not while the page is hidden, unless its song is playing (to stop with the show).
 let settled = 0, pollTimer = 0, polling = false;
+// a request that hangs (a stalled connection, a captive portal, the server restarting) is given up after 5 s
+const timeoutSignal = ms => { if (AbortSignal.timeout) return AbortSignal.timeout(ms); const ac = new AbortController(); setTimeout(() => ac.abort(), ms); return ac.signal; };
 function nextPoll() {
   if (document.hidden) return wanted && st?.state === "playing" ? 10000 : null;
   if (!st || st.state === "offline" || st.state === "starting" || settled < 6) return 1000;
@@ -43,18 +47,18 @@ async function poll() {
   clearTimeout(pollTimer);
   const t0 = performance.now();
   try {
-    const r = await fetch("api/listen", { cache: "no-store" });
+    const r = await fetch("api/listen", { cache: "no-store", signal: timeoutSignal(5000) });
     if (!r.ok) throw new Error(String(r.status));
     const j = await r.json();
     const t1 = performance.now(), rtt = t1 - t0;
     const off = j.positionMs + rtt / 2 - t1;
-    if (j.state !== st?.state || j.showId !== st?.showId) settled = 0;
-    if (j.state !== "playing" || clockOff === null || j.showId !== st?.showId || Math.abs(off - clockOff) > 400) { clockOff = j.state === "playing" ? off : null; settled = 0; }
+    if (j.state !== st?.state || j.showId !== st?.showId) settled = 0;   // only a change starts the quick polls over
+    if (j.state !== "playing") { clockOff = null; settled++; }
+    else if (clockOff === null || Math.abs(off - clockOff) > 400) { clockOff = off; settled = 0; }
     else { clockOff += (off - clockOff) * (rtt < 80 ? 0.3 : rtt < 250 ? 0.1 : 0.03); settled++; }
-    if (j.state !== "playing") settled++;
     st = j;
   } catch { st = { state: "offline" }; settled = 0; }
-  polling = false;
+  finally { polling = false; }
   render();
   schedulePoll();
 }
@@ -79,13 +83,13 @@ function render() {
   const playing = st?.state === "playing", starting = st?.state === "starting";
   $("[data-station]").hidden = !st?.station;
   $("[data-station]").textContent = st?.station ? `Tune your radio to ${st.station}, or listen here.` : "";
-  $(".show-eq").classList.toggle("is-on", playing && wanted);
+  $(".show-eq").classList.toggle("is-on", playing && wanted && !song.failed);
   const up = st?.upcoming;
   $("[data-name]").textContent = st?.state === "offline" ? "Can't reach the show right now" : playing || starting ? st.name
     : st?.next ? `Next: ${st.next}` : up ? `The next show starts ${whenText(up.at)}` : "No show is scheduled right now";
   const extra = [st?.next ? `next: ${st.next}` : "", st?.until ? `shows until ${untilText(st.until)}` : ""].filter(Boolean).join(" · ");
   $("[data-sub]").textContent = st?.state === "offline" ? "Trying again…" : starting ? "Starting…"
-    : playing ? `${st.song ? (wanted ? (song.blocked ? "Tap Listen to start the sound" : "Playing with the lights") : "Tap Listen to hear the music") : "This show has no music"}${extra ? ` · ${extra}` : ""}`
+    : playing ? `${st.song ? (wanted ? (song.failed ? "Couldn't load the song" : song.blocked ? "Tap Listen to start the sound" : "Playing with the lights") : "Tap Listen to hear the music") : "This show has no music"}${extra ? ` · ${extra}` : ""}`
     : st?.next ? "The music starts with it. Leave this page open."
     : up ? `${up.count > 1 ? `${up.count} shows, starting with “${up.name}”` : `“${up.name}”`}. Leave this page open: the music starts with it.`
     : "Check back later: the music plays here when a show is on.";
@@ -94,8 +98,8 @@ function render() {
   if (playing) p.style.setProperty("--p", `${(position() / st.durationMs) * 100}%`);
   const b = $("[data-listen]");
   b.disabled = !st || st.state === "offline";
-  b.textContent = wanted ? (song.blocked ? "Start the sound" : "Stop listening") : "Listen here";
-  b.setAttribute("aria-pressed", String(wanted && !song.blocked));
+  b.textContent = wanted ? (song.failed ? "Try again" : song.blocked ? "Start the sound" : "Stop listening") : "Listen here";
+  b.setAttribute("aria-pressed", String(wanted && !song.blocked && !song.failed));
   $("[data-delay]").textContent = `${delay() > 0 ? "+" : ""}${delay()} ms`;
   renderCredit();
 }
@@ -123,7 +127,7 @@ function renderCredit() {
 }
 
 $("[data-listen]").onclick = () => {
-  if (wanted && !song.blocked) { wanted = false; song.stop(); }
+  if (wanted && !song.blocked && !song.failed) { wanted = false; song.stop(); }
   else { wanted = true; song.unlock(); song.sync(true); }
   render();
 };
@@ -136,4 +140,4 @@ setInterval(() => { if (st?.upcoming && st.state === "idle") render(); }, 20000)
 poll();
 
 // for e2e tests
-window.__listen = { song, get st() { return st; }, position, get wanted() { return wanted; } };
+window.__listen = { song, get st() { return st; }, position, nextPoll, get wanted() { return wanted; } };

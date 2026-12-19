@@ -258,6 +258,51 @@ test("the song plays in the browser and follows the show", async ({ page, stack 
   await page.getByLabel("Play the song here").uncheck();
 });
 
+// the listen page (listen.html) on an idle evening: it asks every second until the state has settled, then every
+// 5 s (hundreds of phones ask the same server); a request that hangs is given up and the page recovers
+test("listen page: an idle phone settles to a poll every 5 s; a hung request is given up within seconds", async ({ newPage }) => {
+  const p = await newPage();
+  let n = 0, hang = false;
+  const idle = { state: "idle", name: null, showId: null, positionMs: 0, durationMs: 0, song: false, songVersion: null, credit: null, next: null, until: null, upcoming: null, station: null };
+  await p.route("**/api/listen", r => { n++; if (hang) return; r.fulfill({ json: { ...idle, at: Date.now() } }); });
+  await p.goto("/listen.html");
+  await expect(p.locator("[data-name]")).toHaveText("No show is scheduled right now");
+  await until(() => p.evaluate(() => window.__listen.nextPoll() === 5000), { timeout: 12000, message: "the slow poll" });
+  const before = n;
+  await sleep(6500);
+  expect(n - before, "polls in 6.5 s once settled").toBeLessThanOrEqual(2);
+  // a request that never answers (a captive portal, the server restarting): offline within ~5 s, then trying again
+  hang = true;
+  await until(() => n > before + 1, { message: "the next poll" });
+  await expect(p.locator("[data-name]")).toHaveText("Can't reach the show right now", { timeout: 7000 });
+  await expect(p.getByRole("button", { name: "Listen here" })).toBeDisabled();
+  hang = false;
+  await expect(p.locator("[data-name]")).toHaveText("No show is scheduled right now", { timeout: 3000 });
+  await expect(p.getByRole("button", { name: "Listen here" })).toBeEnabled();
+});
+
+test("listen page: a song that can't be loaded says so; a tap tries again", async ({ newPage, stack, guard }) => {
+  guard.allowNetwork();   // the 404s below
+  const p = await newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  let gone = true;
+  await p.route("**/api/listen/audio/**", r => (gone ? r.fulfill({ status: 404, body: "gone" }) : r.continue()));
+  await p.goto("/listen.html");
+  const show = (await stack.api("GET", "/api/shows")).shows.find(s => s.name === "Carol of the Bells");
+  await stack.api("POST", `/api/shows/${show.id}/play`, { startMs: 1000 });
+  await expect(p.locator("[data-name]")).toHaveText("Carol of the Bells");
+  await p.getByRole("button", { name: "Listen here" }).click();
+  await expect(p.locator("[data-sub]")).toContainText("Couldn't load the song");
+  await expect(p.getByRole("button", { name: "Try again" })).toBeEnabled();
+  expect(await p.evaluate(() => window.__listen.song.audio.paused)).toBe(true);
+  gone = false;
+  await p.getByRole("button", { name: "Try again" }).click();
+  await until(() => p.evaluate(() => !window.__listen.song.audio.paused), { message: "playing after the retry" });
+  await expect(p.locator("[data-sub]")).toContainText("Playing with the lights");
+  await expect(p.getByRole("button", { name: "Stop listening" })).toBeVisible();
+  await stack.api("POST", "/api/player/stop", {});
+  await until(() => p.evaluate(() => window.__listen.song.audio.paused), { message: "song paused" });
+});
+
 test("the dashboard: start a show, see it playing, stop it", async ({ page, stack }) => {
   await page.goto("/");
   const card = page.locator("#showsCard");

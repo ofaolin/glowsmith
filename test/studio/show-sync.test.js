@@ -60,7 +60,7 @@ test("a jittery clock (±30 ms): no jumps after the start, few speed changes", a
 });
 
 // ------------------------------------------------------------------ Web Audio (BufferFollower)
-const { BufferFollower } = await import("../../www/js/show-sync.js");
+const { BufferFollower, fitsInMemory } = await import("../../www/js/show-sync.js");
 // a fake AudioContext on the fake clock: its clock may run a little fast (rate), output 20 ms late
 function fakeContext(clock, { rate = 1, latency = 0.02 } = {}) {
   const starts = [];
@@ -73,7 +73,7 @@ function fakeContext(clock, { rate = 1, latency = 0.02 } = {}) {
     createBuffer: () => ({}),
     createGain: () => ({ gain: param(), connect() {} }),
     createBufferSource() { return { connect() {}, start(when, offset) { starts.push({ when, offset }); }, stop() {} }; },
-    decodeAudioData: (bytes, ok) => { const b = { duration: 240 }; ok?.(b); return Promise.resolve(b); },
+    decodeAudioData: (bytes, ok) => { const b = { duration: 240, sampleRate: 48000, numberOfChannels: 2 }; ok?.(b); return Promise.resolve(b); },
   };
   return ctx;
 }
@@ -120,4 +120,142 @@ test("Web Audio: a sound card clock 0.1% fast: put back now and then, never far 
   const r = await runWA({ seconds: 300, rate: 1.001 });
   assert.ok(r.starts >= 3 && r.starts <= 8, `${r.starts} starts in 5 minutes`);
   assert.ok(r.worst < 60, `${Math.round(r.worst)} ms off`);
+});
+
+// ------------------------------------------------------------------ what gets decoded whole (C2) and a song that can't load (C3)
+test("fitsInMemory: decoded size, from the length when known (sampleRate × channels × 4), else compressed bytes", () => {
+  assert.equal(fitsInMemory({ durationMs: 3 * 60000 }), true, "a 3-minute song");
+  assert.equal(fitsInMemory({ durationMs: 10 * 60000, sampleRate: 48000, channels: 2 }), true, "10 min stereo 48 kHz: 230 MB");
+  assert.equal(fitsInMemory({ durationMs: 11.5 * 60000, sampleRate: 48000, channels: 2 }), false, "11.5 min: 265 MB");
+  assert.equal(fitsInMemory({ durationMs: 20 * 60000 }), false, "a 20-minute medley");
+  assert.equal(fitsInMemory({ durationMs: 20 * 60000, sampleRate: 44100, channels: 1 }), true, "20 min mono 44.1 kHz: 212 MB");
+  assert.equal(fitsInMemory({ durationMs: 60 * 60000, bytes: 1000 }), false, "an hour: the length counts, not the small file");
+  assert.equal(fitsInMemory({ bytes: 59 * 1024 * 1024 }), true, "no length known: the old 60 MB cap on the file");
+  assert.equal(fitsInMemory({ bytes: 61 * 1024 * 1024 }), false);
+  assert.equal(fitsInMemory({}), true);
+  assert.equal(fitsInMemory({ durationMs: 0, bytes: NaN }), true, "nothing known: try it");
+});
+
+async function settle() { for (let i = 0; i < 8; i++) await new Promise(r => setImmediate(r)); }
+function withFetch(fn, body) {
+  const real = globalThis.fetch;
+  globalThis.fetch = fn;
+  return body().finally(() => { globalThis.fetch = real; });
+}
+
+test("Web Audio: a long show's song isn't downloaded or decoded here (the element streams it); a decoded one that's bigger than it said is dropped", async () => {
+  let fetched = 0;
+  await withFetch(async () => { fetched++; return { ok: true, headers: { get: () => "1000" }, arrayBuffer: async () => new ArrayBuffer(8) }; }, async () => {
+    const clock = { now: 0 }, ctx = fakeContext(clock);
+    const long = new BufferFollower({ position: () => 1000, url: () => "/long.mp3", durationMs: () => 25 * 60000, context: ctx });
+    long.unlock("/long.mp3");
+    await settle();
+    assert.equal(fetched, 0, "not fetched");
+    assert.equal(long.unusable("/long.mp3"), true, "handed to the element");
+    assert.equal(long.failed, false);
+    // the show says 3 minutes but the song decodes to 20: dropped, to the element
+    ctx.decodeAudioData = (bytes, ok) => { const b = { duration: 1200, sampleRate: 48000, numberOfChannels: 2, length: 1200 * 48000 }; ok?.(b); return Promise.resolve(b); };
+    const big = new BufferFollower({ position: () => 1000, url: () => "/big.mp3", durationMs: () => 3 * 60000, context: ctx });
+    big.unlock("/big.mp3");
+    await settle();
+    assert.equal(fetched, 1);
+    assert.equal(big.unusable("/big.mp3"), true, "dropped after decoding");
+    assert.equal(big.song.buf, null);
+    big.sync();
+    assert.equal(big.view.paused, true, "nothing plays from Web Audio");
+    // a short one is decoded and plays (the smooth path)
+    ctx.decodeAudioData = (bytes, ok) => { const b = { duration: 240, sampleRate: 48000, numberOfChannels: 2 }; ok?.(b); return Promise.resolve(b); };
+    const short = new BufferFollower({ position: () => 1000, url: () => "/short.mp3", durationMs: () => 4 * 60000, context: ctx });
+    short.unlock("/short.mp3");
+    await settle();
+    assert.equal(short.unusable("/short.mp3"), false);
+    assert.ok(short.song.buf);
+  });
+});
+
+test("Web Audio: a song that 404s (or a network that's down, after retries) is `failed`, not handed to the element; unlock() tries again", async () => {
+  const realTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (fn, ms, ...a) => realTimeout(fn, Math.min(ms, 1), ...a);   // the retry waits, shortened
+  try {
+    let calls = 0;
+    const failures = [];
+    await withFetch(async () => { calls++; return { ok: false, status: 404, headers: { get: () => null } }; }, async () => {
+      const ctx = fakeContext({ now: 0 });
+      const f = new BufferFollower({ position: () => 1000, url: () => "/gone.mp3", context: ctx, onFailed: v => failures.push(v) });
+      f.unlock("/gone.mp3");
+      await settle();
+      assert.equal(calls, 1, "a 404 is final: no retries");
+      assert.equal(f.failed, true);
+      assert.equal(f.unusable("/gone.mp3"), false, "the element would only 404 too");
+      assert.deepEqual(failures, [true]);
+      f.sync(); f.sync();
+      assert.equal(calls, 1, "left alone until a click");
+      // a tap: tried again, and this time it's there
+      globalThis.fetch = async () => { calls++; return { ok: true, headers: { get: () => "1000" }, arrayBuffer: async () => new ArrayBuffer(8) }; };
+      f.unlock("/gone.mp3");
+      await settle();
+      assert.equal(calls, 2);
+      assert.equal(f.failed, false);
+      assert.deepEqual(failures, [true, false]);
+      assert.ok(f.song.buf);
+    });
+    // the network: three tries, then failed
+    calls = 0;
+    await withFetch(async () => { calls++; throw new TypeError("Failed to fetch"); }, async () => {
+      const f = new BufferFollower({ position: () => 1000, url: () => "/x.mp3", context: fakeContext({ now: 0 }) });
+      f.unlock("/x.mp3");
+      await new Promise(r => realTimeout(r, 30));
+      assert.equal(calls, 3);
+      assert.equal(f.failed, true);
+    });
+    // a server that's starting up (503), then there
+    calls = 0;
+    await withFetch(async () => (++calls < 2 ? { ok: false, status: 503, headers: { get: () => null } } : { ok: true, headers: { get: () => "1000" }, arrayBuffer: async () => new ArrayBuffer(8) }), async () => {
+      const f = new BufferFollower({ position: () => 1000, url: () => "/y.mp3", context: fakeContext({ now: 0 }) });
+      f.unlock("/y.mp3");
+      await new Promise(r => realTimeout(r, 30));
+      assert.equal(calls, 2);
+      assert.equal(f.failed, false);
+      assert.ok(f.song.buf);
+    });
+  } finally { globalThis.setTimeout = realTimeout; }
+});
+
+test("<audio>: a media error (404) is `failed` and the element is paused, not left 'playing' in silence; a click loads it again", async () => {
+  const clock = { now: 0 };
+  const audio = fakeAudio(clock, { stallMs: 0 });
+  audio.error = null;
+  const listeners = {};
+  audio.addEventListener = (k, fn) => { listeners[k] = fn; };
+  let loads = 0;
+  Object.defineProperty(audio, "src", { get() { return this._src || ""; }, set(v) { this._src = v; loads++; this.error = null; } });
+  const failures = [];
+  const f = new SongFollower({ position: () => 20000 + clock.now, url: () => "/song.mp3", audio, now: () => clock.now, onFailed: v => failures.push(v) });
+  f.unlock();
+  await Promise.resolve();
+  f.sync();
+  assert.equal(audio.paused, false);
+  // the browser gives up on the file: paused stays false, error is set, "error" fires
+  audio.error = { code: 4 };
+  listeners.error();
+  assert.equal(f.failed, true);
+  assert.equal(audio.paused, true, "paused");
+  assert.deepEqual(failures, [true]);
+  const before = loads;
+  for (let i = 0; i < 10; i++) { clock.now += 250; f.sync(); }
+  assert.equal(loads, before, "not loaded again and again");
+  assert.equal(audio.paused, true);
+  // a tap: loaded again (the same src, set again), playing
+  f.unlock();
+  await Promise.resolve();
+  assert.equal(loads, before + 1, "loaded again");
+  assert.equal(f.failed, false);
+  assert.deepEqual(failures, [true, false]);
+  clock.now += 250; f.sync();
+  assert.equal(audio.paused, false);
+  // a.error set without the event (seen on a sync): the same
+  audio.error = { code: 2 };
+  clock.now += 250; f.sync();
+  assert.equal(f.failed, true);
+  assert.equal(audio.paused, true);
 });

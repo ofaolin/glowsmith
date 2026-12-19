@@ -477,13 +477,16 @@ const song = new SongFollower({
   position: () => listening() && playingShow()?.audio ? position() : null,
   url: () => songUrl(playingShow() || shows.find(x => x.id === player.showId)),
   delayMs,
+  durationMs: () => playingShow()?.durationMs || null,
   onBlocked: () => renderNow(),
+  onFailed: () => renderNow(),
 });
 
 function listenControls() {
   return `<label class="check small"><input type="checkbox" data-listen ${listening() ? "checked" : ""}> Play the song here</label>
     <label class="small row show-delay" ${listening() ? "" : "hidden"}>Song delay <input class="input input-sm" type="number" step="10" value="${delayMs()}" data-delay aria-label="Song delay in milliseconds"> ms</label>
-    ${song.blocked && listening() ? `<button class="btn btn-sm" data-unblock>${icon("play")}<span>Start sound</span></button>` : ""}`;
+    ${listening() && song.failed ? `<span class="small">${icon("warning")} Couldn't load the song</span><button class="btn btn-sm" data-unblock>${icon("refresh")}<span>Try again</span></button>`
+      : listening() && song.blocked ? `<button class="btn btn-sm" data-unblock>${icon("play")}<span>Start sound</span></button>` : ""}`;
 }
 function bindListen(el) {
   const cb = el.querySelector("[data-listen]");

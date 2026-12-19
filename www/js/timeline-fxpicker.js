@@ -56,15 +56,23 @@ export const stripEffect = fxdata => !M.isAudio(fxdata) && !M.is2D(fxdata);
 
 // ---------- the Forge's shared file on the show's controllers (/glowsmith.json): favorite effects, My sets
 const forgeFiles = new Map();   // controller id → Promise<{ favFx, mySets }>
+// a controller without the file: remembered for this tab (10 min), so the two 404s aren't asked on every load
+const NONE_KEY = "glowsmith:forgeNone", NONE_MS = 10 * 60000;
+const noneAt = id => { try { return JSON.parse(sessionStorage.getItem(NONE_KEY) || "{}")[id] || 0; } catch { return 0; } };
+const rememberNone = id => { try { const m = JSON.parse(sessionStorage.getItem(NONE_KEY) || "{}"); m[id] = Date.now(); sessionStorage.setItem(NONE_KEY, JSON.stringify(m)); } catch {} };
 function forgeStore(ids = []) {
   const one = id => {
     if (!forgeFiles.has(id)) forgeFiles.set(id, (async () => {
+      if (Date.now() - noneAt(id) < NONE_MS) return { favFx: [], mySets: [] };
+      let missing = 0;
       for (const f of ["/glowsmith.json", "/wled-studio.json"]) {
         try {
           const r = await fetch(`/c/${encodeURIComponent(id)}${f}`, { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(5000) });
           if (r.ok) { const d = await r.json(); return { favFx: Array.isArray(d?.favFx) ? d.favFx : [], mySets: Array.isArray(d?.mySets) ? d.mySets : [] }; }
+          if (r.status === 404) missing++;
         } catch {}
       }
+      if (missing === 2) rememberNone(id);
       return { favFx: [], mySets: [] };
     })());
     return forgeFiles.get(id);
@@ -226,16 +234,34 @@ export function effectDialog({ createEngine, FX, FXDATA = [], paletteEngine, seg
     <div class="dialog-foot"><span class="small dim grow" data-cur></span><button class="btn btn-primary" type="button" data-close>Done</button></div>`;
   document.body.append(d);
   const list = d.querySelector("[data-list]");
-  const io = new IntersectionObserver(entries => {
-    for (const e of entries) if (e.isIntersecting) {
-      io.unobserve(e.target);
-      if (e.target.dataset.gspic) drawMusicPicture(e.target, musicPic(e.target.dataset.gspic));
-      else drawPicture(e.target, createEngine, +e.target.dataset.pic, cur);
+  // a row is only its shell (its name and 🔒, the same height) until it scrolls into view: then its star, picture
+  // and swatch are made and the picture drawn (the first few at once, before the dialog shows)
+  let favs = new Set();
+  const fill = row => {
+    delete row.dataset.lazy;
+    if (row.dataset.gs) {
+      const k = row.dataset.gs;
+      row.innerHTML = `<button type="button" class="tle-pick-star" data-star="gs:${k}" aria-pressed="${favs.has("gs:" + k)}" aria-label="Favorite ${esc(MUSIC_FX[k].name)}">${icon(favs.has("gs:" + k) ? "star-filled" : "star", { size: 12 })}</button>
+        <canvas width="${LEDS}" height="${ROWS}" data-gspic="${k}" aria-hidden="true"></canvas>
+        <span class="nm"><span class="truncate">${esc(MUSIC_FX[k].name)}</span><span class="tle-pick-hint truncate">${esc(MUSIC_FX[k].hint)}</span></span>
+        <span class="tle-pick-tag tle-pick-music" data-tip="Glowsmith's own: drawn from the song's notes, drums and loudness">${icon("music", { size: 12 })}</span>`;
+      drawMusicPicture(row.querySelector("canvas"), musicPic(k));
+    } else {
+      const i = +row.dataset.fx, n = FX[i];
+      row.innerHTML = `<button type="button" class="tle-pick-star" data-star="${i}" aria-pressed="${favs.has(i)}" aria-label="Favorite ${esc(n)}">${icon(favs.has(i) ? "star-filled" : "star", { size: 12 })}</button>
+        <canvas width="${LEDS}" height="${ROWS}" data-pic="${i}" aria-hidden="true"></canvas>
+        <span class="nm truncate">${esc(n)}</span>
+        ${fixed(i) ? `<span class="tle-pick-tag" data-tip="${esc(M.MODE_TIP.fixed)}">🔒</span><span class="tle-pick-fixed" style="background:${M.fixedCss(n)}" aria-hidden="true"></span>` : ""}`;
+      drawPicture(row.querySelector("canvas"), createEngine, i, cur);
     }
-  }, { root: list, rootMargin: "120px" });
+  };
+  const io = new IntersectionObserver(entries => {
+    for (const e of entries) if (e.isIntersecting) { io.unobserve(e.target); if (e.target.dataset.lazy) fill(e.target); }
+  }, { root: list, rootMargin: "600px" });   // about a screen ahead
+  const EAGER = 12;   // rows made before the dialog shows: more than fit its list (a search: every match)
   const inCat = (c, favs) => all.filter(([i]) => c === "all" || (c === "fav" ? favs.has(i) : catOf(i) === c));
   const render = () => {
-    const favs = favorites(forgeFav);
+    favs = favorites(forgeFav);
     d.querySelector("[data-cats]").innerHTML = CATS.map(([c, n]) => {
       const k = c === "looks" ? savedLooks().length : inCat(c, favs).length + musicIn(c, favs).length;
       return k || c === "fav" || c === "looks" || c === "music" ? `<button type="button" class="tle-pick-g" data-cat="${c}" aria-pressed="${c === cat && !q}">${esc(n)}<span class="n">${k}</span></button>` : "";
@@ -257,19 +283,13 @@ export function effectDialog({ createEngine, FX, FXDATA = [], paletteEngine, seg
     let shown = q ? all.filter(([, n]) => n.toLowerCase().includes(q)) : inCat(cat === "looks" ? "all" : cat, favs);
     if (hide) shown = shown.filter(([i]) => !fixed(i) || i === cur.fx);
     const music = q ? musicFind(q) : musicIn(cat, favs);
-    const musicRows = music.map(k => `<div class="tle-pick-row tle-pick-gs" role="option" tabindex="0" data-gs="${k}" aria-selected="${musicSel() === k}" aria-label="${esc(MUSIC_FX[k].name)}" aria-description="${esc(MUSIC_FX[k].hint)}">
-        <button type="button" class="tle-pick-star" data-star="gs:${k}" aria-pressed="${favs.has("gs:" + k)}" aria-label="Favorite ${esc(MUSIC_FX[k].name)}">${icon(favs.has("gs:" + k) ? "star-filled" : "star", { size: 12 })}</button>
-        <canvas width="${LEDS}" height="${ROWS}" data-gspic="${k}" aria-hidden="true"></canvas>
-        <span class="nm"><span class="truncate">${esc(MUSIC_FX[k].name)}</span><span class="tle-pick-hint truncate">${esc(MUSIC_FX[k].hint)}</span></span>
-        <span class="tle-pick-tag tle-pick-music" data-tip="Glowsmith's own: drawn from the song's notes, drums and loudness">${icon("music", { size: 12 })}</span></div>`).join("");
-    list.innerHTML = musicRows + (shown.length ? shown.map(([i, n]) => `<div class="tle-pick-row" role="option" tabindex="0" data-fx="${i}" aria-selected="${!scene && !gs && i === (cur.fx ?? 0)}" aria-label="${esc(n)}">
-        <button type="button" class="tle-pick-star" data-star="${i}" aria-pressed="${favs.has(i)}" aria-label="Favorite ${esc(n)}">${icon(favs.has(i) ? "star-filled" : "star", { size: 12 })}</button>
-        <canvas width="${LEDS}" height="${ROWS}" data-pic="${i}" aria-hidden="true"></canvas>
-        <span class="nm truncate">${esc(n)}</span>
-        ${fixed(i) ? `<span class="tle-pick-tag" data-tip="${esc(M.MODE_TIP.fixed)}">🔒</span><span class="tle-pick-fixed" style="background:${M.fixedCss(n)}" aria-hidden="true"></span>` : ""}</div>`).join("")
+    const musicRows = music.map(k => `<div class="tle-pick-row tle-pick-gs" role="option" tabindex="0" data-gs="${k}" data-lazy aria-selected="${musicSel() === k}" aria-label="${esc(MUSIC_FX[k].name)}" aria-description="${esc(MUSIC_FX[k].hint)}">
+        <span class="nm"><span class="truncate">${esc(MUSIC_FX[k].name)}</span><span class="tle-pick-hint truncate">${esc(MUSIC_FX[k].hint)}</span></span></div>`).join("");
+    list.innerHTML = musicRows + (shown.length ? shown.map(([i, n]) => `<div class="tle-pick-row" role="option" tabindex="0" data-fx="${i}" data-lazy aria-selected="${!scene && !gs && i === (cur.fx ?? 0)}" aria-label="${esc(n)}">
+        <span class="nm truncate">${esc(n)}</span>${fixed(i) ? `<span class="tle-pick-tag">🔒</span>` : ""}</div>`).join("")
       : music.length || cat === "music" ? "" : `<p class="small dim tle-pick-none">${cat === "fav" && !q ? "No favorites yet: ★ an effect." : "No effect by that name."}</p>`);
     if (musicOnly && !music.length) list.innerHTML = `<p class="small dim tle-pick-none">No effect by that name.</p>`;
-    list.querySelectorAll("canvas[data-pic], canvas[data-gspic]").forEach(cv => io.observe(cv));
+    list.querySelectorAll("[data-lazy]").forEach((row, k) => (q || k < EAGER ? fill(row) : io.observe(row)));
     reveal(list, list.querySelector('[aria-selected="true"]'));
   };
   d.querySelectorAll("[data-close]").forEach(b => b.onclick = () => d.close());
@@ -296,7 +316,8 @@ export function effectDialog({ createEngine, FX, FXDATA = [], paletteEngine, seg
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
     const rows = [...list.querySelectorAll(".tle-pick-row")], i = rows.indexOf(document.activeElement);
     if (i < 0) return;
-    e.preventDefault(); rows[Math.max(0, Math.min(rows.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)))]?.focus();
+    const to = rows[Math.max(0, Math.min(rows.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)))];
+    e.preventDefault(); if (to?.dataset.lazy) fill(to); to?.focus();
   });
   render();
   openDialog(d);
