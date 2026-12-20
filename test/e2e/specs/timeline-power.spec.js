@@ -498,6 +498,7 @@ test("the house preview: the dashboard's Layout view, lit by the preview (or how
     await expect(card.locator(".lv-head")).toContainText("Your house");
     // the preview lights it: play a moment and the view draws frames
     const f0 = await page.evaluate(() => window.__timeline.house.view.stats.frames);
+    await page.evaluate(() => document.activeElement?.blur());   // Space on the focused House button would press it
     await page.keyboard.press("Space");
     await until(() => page.evaluate(f => window.__timeline.house.view.stats.frames > f + 5, f0), { message: "frames drawn" });
     await page.keyboard.press("Space");
