@@ -85,7 +85,6 @@ function stalled(body, stallMs) {
   const out = new Readable({
     read() {
       timer = setTimeout(() => out.destroy(new Error(`the download stalled (nothing for ${Math.round(stallMs / 1000)} s)`)), stallMs);
-      timer.unref?.();
       reader.read().then(({ done, value }) => {
         clearTimeout(timer);
         if (done) out.push(null);

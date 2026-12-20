@@ -114,10 +114,10 @@ test("rafThrottle with a minimum spacing runs with the latest arguments, at most
   const runs = [];
   const paint = rafThrottle(x => runs.push(x), 66);
   const t0 = performance.now();
-  for (let i = 0; performance.now() - t0 < 300; i++) { paint(i); await new Promise(r => setTimeout(r, 3)); }
+  let i = 0;
+  for (; performance.now() - t0 < 300; i++) { paint(i); await new Promise(r => setTimeout(r, 3)); }
   await new Promise(r => setTimeout(r, 90));
   assert.ok(runs.length >= 3 && runs.length <= 6, `ran ${runs.length} times in ~300 ms (expected 4-5)`);
-  const lastCall = runs[runs.length - 1];
-  assert.ok(lastCall >= 60, `the last run used a late argument (${lastCall})`);
+  assert.equal(runs[runs.length - 1], i - 1, "the last run used the last argument");
   delete globalThis.requestAnimationFrame;
 });

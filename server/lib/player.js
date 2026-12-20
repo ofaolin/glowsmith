@@ -350,7 +350,7 @@ export class Player {
   }
   #lookup(host) {
     let t;
-    const late = new Promise((_, reject) => { t = setTimeout(() => reject(Object.assign(new Error(`${host} couldn't be found in ${this.lookupMs / 1000} s (DNS / mDNS)`), { timedOut: true })), this.lookupMs); t.unref?.(); });
+    const late = new Promise((_, reject) => { t = setTimeout(() => reject(Object.assign(new Error(`${host} couldn't be found in ${this.lookupMs / 1000} s (DNS / mDNS)`), { timedOut: true })), this.lookupMs); });
     return Promise.race([Promise.resolve().then(() => this.lookup(host)), late]).finally(() => clearTimeout(t));
   }
 
